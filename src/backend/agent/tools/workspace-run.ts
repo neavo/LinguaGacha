@@ -27,19 +27,22 @@ const STDOUT_KIB = inlineStdoutBytes / 1024; // 内联 stdout 预览配额（KiB
 const STDERR_KIB = inlineStderrBytes / 1024; // 内联 stderr 预览配额（KiB）
 
 /** 注册 `workspace_run` 工具：执行工作区脚本、按需刷新技能并投影执行记录与图片。 */
-export function create_agent_workspace_run_tool(options: {
-  run: (
-    request: Readonly<{
-      script: string;
-      timeoutMs: number;
-      callId: string;
-      conversationId: ConversationId;
-    }>, // `callId` 与 `conversationId` 关联界面工具条目与子代理目录
-    signal: AbortSignal,
-  ) => ReturnType<AgentWorkspacePort["run"]>;
-  refresh_skills?: () => Promise<unknown>;
-  restricted?: boolean; // 子代理受限模式：收窄权限说明与接口声明，跳过技能刷新
-}): ToolRegistration {
+export function create_agent_workspace_run_tool(
+  options: {
+    run: (
+      request: Readonly<{
+        script: string;
+        timeoutMs: number;
+        callId: string;
+        conversationId: ConversationId;
+      }>, // `callId` 与 `conversationId` 关联界面工具条目与子代理目录
+      signal: AbortSignal,
+    ) => ReturnType<AgentWorkspacePort["run"]>;
+  } & (
+    | { restricted: true; refresh_skills?: never }
+    | { restricted?: false; refresh_skills: () => Promise<unknown> }
+  ),
+): ToolRegistration {
   const restricted = options.restricted === true;
   // 按运行模式构造目录权限表：受限子代理仅可写专属目录，并只读主代理指定的 `work/` 文件。
   const directory_rows = restricted

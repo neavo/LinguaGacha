@@ -11,7 +11,7 @@ export const AGENT_WORKSPACE_SUBAGENTS_ROOT = `${AGENT_WORKSPACE_WORK_ROOT}/suba
 export const AGENT_WORKSPACE_RUNTIME_POLICY = Object.freeze({
   defaultTimeoutSeconds: 180, // 覆盖绝大多数处理，超时且无法通过修改脚本解决时由 Agent 调大
   minTimeoutSeconds: 30, // 低于常见的环境准备耗时没有意义
-  maxTimeoutSeconds: 3600, // 同一工程的脚本依次执行，卡死的脚本最多挡住本工程后续执行这么久
+  maxTimeoutSeconds: 3600, // 单次执行的时限上限，含环境准备时间
   // 两路分别限额，超限时各自平分头尾预览预算。
   inlineStdoutBytes: 16 * 1024,
   inlineStderrBytes: 8 * 1024,

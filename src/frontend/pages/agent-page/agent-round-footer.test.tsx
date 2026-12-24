@@ -1,8 +1,8 @@
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTokenSpeedSnapshot } from "@shared/agent";
-import { AgentRoundFooter, AgentRoundSpeed } from "./agent-round-footer";
+import { AgentRoundFooter } from "./agent-round-footer";
 
 const mocks = vi.hoisted(() => ({
   transport: "ready" as "ready" | "disconnected" | "restoring" | "restore_failed",
@@ -35,16 +35,16 @@ describe("AgentRoundFooter", () => {
     mocks.speed = null;
   });
 
-  async function render_footer(user: RoundEntry, live_speed?: ReactNode): Promise<HTMLDivElement> {
+  async function render_footer(user: RoundEntry): Promise<HTMLDivElement> {
     if (host === null) {
       host = document.body.appendChild(document.createElement("div"));
       root = createRoot(host);
     }
-    await act(async () => root?.render(<AgentRoundFooter user={user} live_speed={live_speed} />));
+    await act(async () => root?.render(<AgentRoundFooter user={user} />));
     return host;
   }
 
-  it("运行态按主会话或注入速度订阅显示实时速率、断线时隐藏，终态按均速有无控制分隔符", async () => {
+  it("只展示在线且属于当前回合的实时速度，结束后改用该回合的均速", async () => {
     const running_round: RoundEntry = {
       kind: "user_message",
       id: "round-1",
@@ -56,35 +56,25 @@ describe("AgentRoundFooter", () => {
       averageTokensPerSecond: null,
     };
 
-    // 1. 主会话运行态匹配回合 ID 时展示实时速度，断线立即隐藏。
-    mocks.speed = { roundId: "round-1", tokensPerSecond: 42.5 };
+    mocks.speed = { roundId: "previous", tokensPerSecond: 42.5 };
     const view = await render_footer(running_round);
-    expect(view.querySelector(".agent-round-footer__speed")?.textContent).toContain("42.50 T/S");
+    const speed = () => view.querySelector(".agent-round-footer__speed");
+    expect(speed()).toBeNull();
 
+    mocks.speed = { roundId: running_round.id, tokensPerSecond: 42.5 };
+    await render_footer(running_round);
+    expect(speed()).not.toBeNull();
     mocks.transport = "disconnected";
     await render_footer(running_round);
-    expect(view.querySelector(".agent-round-footer__speed")).toBeNull();
+    expect(speed()).toBeNull();
 
-    // 2. 传入自定义 live_speed（如子代理局部订阅）时替代主会话订阅。
-    mocks.transport = "ready";
-    await render_footer(running_round, <AgentRoundSpeed speed={99.1} />);
-    expect(view.querySelector(".agent-round-footer__speed")?.textContent).toContain("99.10 T/S");
-
-    // 3. 终态展示均速；均速为 null 时连同分隔符一起省略。
+    // 结算不依赖实时流，即使断线也能读取持久化均速。
     await render_footer({
       ...running_round,
       status: "success",
       endedAt: 5000,
       averageTokensPerSecond: 65.4,
     });
-    expect(view.querySelector(".agent-round-footer__speed")?.textContent).toContain("65.40 T/S");
-
-    await render_footer({
-      ...running_round,
-      status: "stopped",
-      endedAt: 5000,
-      averageTokensPerSecond: null,
-    });
-    expect(view.querySelector(".agent-round-footer__speed")).toBeNull();
+    expect(speed()?.textContent).toContain("65.4");
   });
 });

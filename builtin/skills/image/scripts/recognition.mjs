@@ -83,11 +83,58 @@ function format_manifest(ids) {
   );
 }
 
-/**
- * 在同父目录创建临时暂存目录，写出 `session.json`、逐项 `inputs/<id>.json` 与 `requests/*.json`，
- * 全部写完后原子重命名发布；请求数大于 4 时自动附带探针与余量清单。
- */
-function publish_session(directory, { requests, session }) {
+/** 每张图集编码后立即写入请求文件，内存只保留整册的切片索引。 */
+function write_inputs(dirs, inputsDir) {
+  const batches = []; // 按入参顺序记录各扫描目录的图集数，供读取阶段 1:1 回填。
+  const sheets = {}; // `requestId` -> 所属批次与切片索引的元数据映射。
+  let nextIndex = 0; // 跨扫描目录递增的图集请求序号。
+
+  for (const [batchIndex, scanDir] of dirs.entries()) {
+    const recognizeDir = path.join(scanDir, "recognize");
+    const indexPath = path.join(recognizeDir, "index.json");
+    if (!existsSync(indexPath)) {
+      throw new Error(`Missing image recognition index: ${indexPath}`);
+    }
+    const index = JSON.parse(readFileSync(indexPath, "utf8"));
+    const sourceSheets = index?.sheets;
+    if (!sourceSheets || typeof sourceSheets !== "object" || Array.isArray(sourceSheets)) {
+      throw new Error(`Invalid image recognition index: ${indexPath}`);
+    }
+    const sourceIds = Object.keys(sourceSheets);
+    batches.push({ directory: scanDir, sheets: sourceIds.length });
+
+    for (const sourceSheetId of sourceIds) {
+      const info = sourceSheets[sourceSheetId];
+      if (typeof info?.sheetFile !== "string" || !info.sheetFile.trim()) {
+        throw new Error(`Invalid recognition sheet entry: ${sourceSheetId}`);
+      }
+      const tiles = info.tiles ?? {};
+      const imageBlock = read_sheet_image_block(path.resolve(recognizeDir, info.sheetFile));
+      nextIndex++;
+      const requestId = `s${String(nextIndex).padStart(4, "0")}`;
+      sheets[requestId] = { batchIndex, sourceSheetId, tiles };
+      const payload = {
+        messages: [
+          { role: "system", content: RECOGNITION_SYSTEM_PROMPT },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: `切片编号：${Object.keys(tiles).join(",")}` },
+              imageBlock,
+            ],
+          },
+        ],
+      };
+      if (nextIndex === 1) mkdirSync(inputsDir);
+      writeFileSync(path.join(inputsDir, `${requestId}.json`), JSON.stringify(payload), "utf8");
+    }
+  }
+  return { batches, sheets };
+}
+
+/** 按扫描顺序原子发布识字会话。图集较多时，另附首张探针和余量清单。 */
+export function createRecognition(scanDirs, directory) {
+  const dirs = normalize_scan_dirs(scanDirs);
   if (typeof directory !== "string" || !directory.trim()) {
     throw new Error("Recognition session directory must be a non-empty path");
   }
@@ -98,26 +145,20 @@ function publish_session(directory, { requests, session }) {
   const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`); // 同父目录临时暂存目录，写完后原子重命名。
   try {
     mkdirSync(stage, { recursive: true });
+    const session = write_inputs(dirs, path.join(stage, "inputs"));
+    const ids = Object.keys(session.sheets);
     writeFileSync(path.join(stage, SESSION_FILE), JSON.stringify(session, null, 2), "utf8");
 
     let requestFile = null; // 全量图集请求清单路径。
     let probeRequestFile = null; // 超过 4 张图集时的单张探针清单路径。
     let restRequestFile = null; // 探针通过后的余量请求清单路径。
-    if (requests.length > 0) {
-      const stageInputsDir = path.join(stage, "inputs");
+    if (ids.length) {
       const stageRequestsDir = path.join(stage, "requests");
-      const finalRequestsDir = path.join(target, "requests"); // 返回路径按最终发布目录计算。
-      mkdirSync(stageInputsDir, { recursive: true });
-      mkdirSync(stageRequestsDir, { recursive: true });
-
-      const ids = []; // 顺序汇总已落盘请求编号，供生成总清单与探针/余量清单。
-      for (const { id, payload } of requests) {
-        writeFileSync(path.join(stageInputsDir, `${id}.json`), JSON.stringify(payload), "utf8");
-        ids.push(id);
-      }
+      mkdirSync(stageRequestsDir);
+      /** 清单先写入临时目录，返回值使用发布后的路径。 */
       const write_stage_manifest = (name, subset) => {
         writeFileSync(path.join(stageRequestsDir, name), format_manifest(subset), "utf8");
-        return path.join(finalRequestsDir, name);
+        return path.join(target, "requests", name);
       };
       requestFile = write_stage_manifest("all.json", ids);
       if (ids.length >= PROBE_MIN_REQUESTS) {
@@ -127,19 +168,25 @@ function publish_session(directory, { requests, session }) {
     }
 
     renameSync(stage, target);
-    return { directory: target, requestFile, probeRequestFile, restRequestFile };
+    return {
+      directory: target,
+      requestFile,
+      probeRequestFile,
+      restRequestFile,
+      sheets: ids.length,
+      batches: session.batches,
+    };
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
 }
 
 /** 按顺序读取并解析一份或多份 `batch_llm_request` 结果索引，统一处理协议错误、丢图哨兵与 JSON 解析。 */
-function read_result_entries(resultFiles, knownIds) {
+function* read_result_entries(resultFiles, sheets) {
   const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
   if (!Array.isArray(files) || files.length === 0) {
     throw new Error("Expected one or more batch_llm_request result files");
   }
-  const parsedEntries = []; // 保留多批读取顺序，调用方按序覆盖得到每项最新结算状态。
   for (const file of files) {
     const resultPath = path.resolve(file);
     const resultDir = path.dirname(resultPath);
@@ -148,29 +195,29 @@ function read_result_entries(resultFiles, knownIds) {
       throw new Error(`Invalid batch_llm_request result index: ${resultPath}`);
     }
     for (const entry of batch.requests) {
-      if (!knownIds.has(entry.id)) {
+      if (typeof entry.id !== "string" || !Object.hasOwn(sheets, entry.id)) {
         throw new Error(`Unknown recognition sheet request ID in result file: ${entry.id}`);
       }
       if (entry.status === "unfinished" || !entry.result_file) {
         const failed = entry.status === "failed";
-        parsedEntries.push({
+        yield {
           id: entry.id,
           status: failed ? "failed" : "unfinished",
           reason: failed ? "missing_result_file" : "unfinished",
           detail: null,
           value: null,
-        });
+        };
         continue;
       }
       const item = JSON.parse(readFileSync(path.resolve(resultDir, entry.result_file), "utf8"));
       if (item.status !== "succeeded" || item.response?.format !== "messages") {
-        parsedEntries.push({
+        yield {
           id: entry.id,
           status: "failed",
           reason: "request_failed",
           detail: summarize_detail(typeof item.error === "string" ? item.error : "request_failed"),
           value: null,
-        });
+        };
         continue;
       }
       const parsed = parse_json_object(item.response.text);
@@ -179,16 +226,15 @@ function read_result_entries(resultFiles, knownIds) {
         : parsed.value._error === "no_image"
           ? "no_image"
           : null;
-      parsedEntries.push({
+      yield {
         id: entry.id,
         status: "succeeded",
         reason,
         detail: reason ? summarize_detail(parsed.rawText) : null,
         value: reason ? null : parsed.value,
-      });
+      };
     }
   }
-  return parsedEntries;
 }
 
 /** 中日文与全角标点跨行直接相连，其余语言（含空格分词的拉丁/谚文）按词界补空格；与 layout.py 一致。 */
@@ -273,64 +319,6 @@ function write_retry_manifest(requestsDir, sheetIds) {
 }
 
 /**
- * 汇总单个或多个扫描目录的识字图集索引，直接读取磁盘图集编码为 `batch_llm_request` 请求载荷，
- * 并原子发布统一识字会话与清单（超过 4 张自动附带探针与余量清单）。
- */
-export function createRecognition(scanDirs, directory) {
-  const dirs = normalize_scan_dirs(scanDirs); // 去重后的扫描目录列表。
-  const batches = []; // 按入参顺序记录各扫描目录的图集数，供读取阶段 1:1 回填。
-  const sheets = {}; // `requestId` -> 所属批次与切片索引的元数据映射。
-  const requests = []; // 待发布到 `inputs/<id>.json` 的请求载荷列表。
-  let nextIndex = 0; // 跨扫描目录递增的图集请求序号。
-
-  for (let batchIndex = 0; batchIndex < dirs.length; batchIndex++) {
-    const scanDir = dirs[batchIndex];
-    const recognizeDir = path.join(scanDir, "recognize");
-    const indexPath = path.join(recognizeDir, "index.json");
-    if (!existsSync(indexPath)) {
-      throw new Error(`Missing image recognition index: ${indexPath}`);
-    }
-    const index = JSON.parse(readFileSync(indexPath, "utf8"));
-    const sourceSheets = index?.sheets;
-    if (!sourceSheets || typeof sourceSheets !== "object" || Array.isArray(sourceSheets)) {
-      throw new Error(`Invalid image recognition index: ${indexPath}`);
-    }
-    const sourceIds = Object.keys(sourceSheets);
-    batches.push({ directory: scanDir, sheets: sourceIds.length });
-
-    for (const sourceSheetId of sourceIds) {
-      const info = sourceSheets[sourceSheetId];
-      if (typeof info?.sheetFile !== "string" || !info.sheetFile.trim()) {
-        throw new Error(`Invalid recognition sheet entry: ${sourceSheetId}`);
-      }
-      const tiles = info.tiles ?? {};
-      const imageBlock = read_sheet_image_block(path.resolve(recognizeDir, info.sheetFile));
-      nextIndex++;
-      const requestId = `s${String(nextIndex).padStart(4, "0")}`;
-      sheets[requestId] = { batchIndex, sourceSheetId, tiles };
-      requests.push({
-        id: requestId,
-        payload: {
-          messages: [
-            { role: "system", content: RECOGNITION_SYSTEM_PROMPT },
-            {
-              role: "user",
-              content: [
-                { type: "text", text: `切片编号：${Object.keys(tiles).join(",")}` },
-                imageBlock,
-              ],
-            },
-          ],
-        },
-      });
-    }
-  }
-
-  const published = publish_session(directory, { requests, session: { batches, sheets } });
-  return { ...published, sheets: requests.length, batches };
-}
-
-/**
  * 解析并合并一份或多份 `batch_llm_request` 结果索引，按原扫描目录分发有效区域并按需生成统一重试清单。
  * 脚本仅做确定性协议解析并保留原始错误或异常回复摘要，是否回退主控由主控结合 `noImage` 与 `issues` 裁决。
  */
@@ -345,9 +333,9 @@ export function readRecognition(directory, resultFiles) {
   const requestIds = Object.keys(sheets);
 
   const latestByRequest = new Map(); // 已提交图集的最新批次状态、原因与摘要。
-  const resolvedText = new Map(); // 跨批累积的合法区域原文（`batchIndex/pageId/regionId` -> 字符串）。
+  const resolvedText = new Map(); // 每次重试共用会话中的切片对象，跨批同名页和区域互不覆盖。
 
-  for (const entry of read_result_entries(resultFiles, new Set(requestIds))) {
+  for (const entry of read_result_entries(resultFiles, sheets)) {
     if (entry.reason !== null) {
       latestByRequest.set(entry.id, {
         status: entry.status,
@@ -363,7 +351,7 @@ export function readRecognition(directory, resultFiles) {
     for (const [cid, tile] of Object.entries(sheet.tiles)) {
       const value = entry.value[cid];
       if (typeof value === "string") {
-        resolvedText.set(`${sheet.batchIndex}/${tile.pageId}/${tile.regionId}`, value);
+        resolvedText.set(tile, value);
       } else {
         missingKeys.push(cid);
       }
@@ -388,7 +376,6 @@ export function readRecognition(directory, resultFiles) {
   const droppedEmptyBubbles = []; // 全局被判空气泡明细，供主控排查连体子格或异常空页。
   const issues = []; // 未完全结算的异常图集摘要。
   const unresolved = []; // 缺失有效文本的区域明细，严禁填占位符。
-  const retryRequestIds = []; // 跨批次汇总的待补跑图集请求编号。
   let recognized = 0; // 全局有效非空区域总数。
   let resolvedSheets = 0; // 全局已完整解出全部切片的图集数。
   let pendingSheets = 0; // 尚未出现在任何结果文件中的图集数（如仅检查探针时）。
@@ -406,9 +393,8 @@ export function readRecognition(directory, resultFiles) {
     const isNoImage = state.reason === "no_image"; // 最新批次命中丢图哨兵时不沿用旧批缓存。
     let sheetComplete = !isNoImage;
     for (const tile of tiles) {
-      const key = `${sheet.batchIndex}/${tile.pageId}/${tile.regionId}`;
-      if (!isNoImage && resolvedText.has(key)) {
-        const rawText = resolvedText.get(key);
+      const rawText = resolvedText.get(tile);
+      if (!isNoImage && rawText !== undefined) {
         const text =
           tile.dense === true
             ? rawText.replace(/\r\n?/gu, "\n").trim()
@@ -460,15 +446,17 @@ export function readRecognition(directory, resultFiles) {
         directory: batchDirectory,
         sourceSheetId: sheet.sourceSheetId,
       });
-      retryRequestIds.push(requestId);
     }
   }
 
   // 命中丢图哨兵属于通道能力问题，不生成局部补跑清单，交主控整体回退或停止。
   const noImage = issues.some((issue) => issue.reason === "no_image");
   const retryRequestFile =
-    !noImage && retryRequestIds.length > 0
-      ? write_retry_manifest(path.join(root, "requests"), retryRequestIds)
+    !noImage && issues.length > 0
+      ? write_retry_manifest(
+          path.join(root, "requests"),
+          issues.map(({ requestId }) => requestId),
+        )
       : null;
 
   return {

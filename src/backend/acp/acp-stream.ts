@@ -472,7 +472,7 @@ class Binding {
 
 /** 同一 SDK 分支只增量发送消息，工程重开或上下文改写后重建 ACP 会话。 */
 export class AcpStreams {
-  private readonly bindings = new Map<string | symbol, Binding>(); // 带工具的流按对话登记，无工具流各自登记。
+  private readonly bindings = new Map<string | symbol, Binding>(); // 带工具的流按 Pi 会话登记，无工具流各自登记。
   private disposed = false; // 服务关闭标记，阻止释放后新建流
 
   /** 注入客户端租约入口、应用版本读取器与非致命错误上报器。 */
@@ -495,10 +495,10 @@ export class AcpStreams {
         const tools = getCurrentTools(context.messages);
         const session_id = options?.sessionId;
         const warm = !!session_id && options.cacheRetention !== "none" && tools.length > 0;
-        // 每个 Pi 会话持有独立 sessionId，按 sessionId 隔离绑定避免父子并发互杀独占进程。
-        const key = tools.length ? (session_id ?? chat_id) : Symbol();
+        // 工程副本保留 Pi 的 `sessionId`，只有本机 `chatId` 能区分副本与原工程。
+        const key = tools.length ? JSON.stringify([chat_id, session_id]) : Symbol();
         const messages = context.messages.filter((m) => m.role !== "system");
-        const identity = tools.length ? JSON.stringify([session_id, warm, tools]) : "";
+        const identity = tools.length ? JSON.stringify([warm, tools]) : "";
         const boundary = read_boundary(session_id);
         let recover: ReadonlySet<string> | undefined;
 
@@ -571,10 +571,12 @@ export class AcpStreams {
     };
   }
 
-  /** 释放单个 Pi 会话（如短命子代理）独占的 ACP 进程与工具桥。 */
-  async close_provider_session(session_id: string) {
+  /** 分叉和子代理结算只释放对应的 Pi 会话，保留同一对话的其他绑定。 */
+  async close_provider_session(chat_id: string, session_id: string) {
     await this.close_bindings(
-      [...this.bindings.values()].filter((binding) => binding.session_id === session_id),
+      [...this.bindings.values()].filter(
+        (binding) => binding.chat_id === chat_id && binding.session_id === session_id,
+      ),
     );
   }
 

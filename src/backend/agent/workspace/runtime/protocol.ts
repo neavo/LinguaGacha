@@ -80,8 +80,7 @@ export type AgentWorkspaceRuntimeParentMessage =
       skillDirectories: Readonly<Record<string, string>>; // 当前生效技能名到包根目录绝对路径的映射
       uv: UvConfiguration;
       modelsDirectory: string;
-      restricted?: boolean; // 子代理受限模式：屏蔽 `writeChanges` / `setDoing` 并注入专属目录
-      workDirectory?: string; // 子代理专属可写目录的绝对路径
+      workDirectory?: string; // 仅子代理传入专属目录的绝对路径，运行时据此收窄 `ws` 能力。
     }
   | {
       type: "response";

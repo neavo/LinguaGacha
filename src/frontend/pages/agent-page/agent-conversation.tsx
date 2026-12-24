@@ -92,7 +92,7 @@ import { AgentReferenceLabel } from "./agent-mention-token";
 import { AgentSubagentViewport } from "./agent-subagent-view";
 import { useAgentSubagentSession } from "./use-agent-subagent";
 import { AgentTimeline } from "./agent-timeline";
-import { useAgentFollowLatest } from "./agent-scroll";
+import { useAgentViewport } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
 import {
   useAgentTimelineWindow,
@@ -337,8 +337,9 @@ export function AgentConversation({
   active_subagent_id?: string | null;
   on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 }): JSX.Element {
-  const viewing_subagent = active && active_subagent_id != null; // 仅在对话面板前台且选中子代理时进入只读视角
-  const main_active = active && !viewing_subagent; // 主对话时间线前台态，决定分窗、滚动监听与快捷键归属
+  const subagent = useAgentSubagentSession(active ? active_subagent_id : null);
+  const viewing_subagent = subagent !== null;
+  const main_active = active && !viewing_subagent; // 保活的主时间线只在前台接管滚动与快捷键
   const { t } = useI18n();
   const { navigate_to_route } = useAppNavigation();
   const { active_project } = useDesktopState();
@@ -357,32 +358,13 @@ export function AgentConversation({
   const lifecycle = useProjectLifecycle();
   const agent_actions = useAgentChatActions();
   const model_selection = useModelSelection(active);
-  const subagent = useAgentSubagentSession(viewing_subagent ? active_subagent_id : null);
   const page_ref = useRef<HTMLDivElement | null>(null);
-  const conversation_ref = useRef<HTMLElement | null>(null);
-  const conversation_content_ref = useRef<HTMLDivElement | null>(null);
-  const subagent_conversation_ref = useRef<HTMLElement | null>(null); // 子代理滚动视口节点，供共享跟随开关控制
   const composer_ref = useRef<AgentComposerHandle | null>(null);
   const [preview_project_path, set_preview_project_path] = useState<string | null>(null);
-  const {
-    following: follow_latest,
-    follow_content: follow_conversation_content,
-    scroll_to_end: scroll_conversation_to_end,
-    scroll_to_top: scroll_conversation_to_top,
-    activate: activate_conversation_follow,
-    deactivate: deactivate_conversation_follow,
-    handle_scroll: handle_conversation_scroll,
-  } = useAgentFollowLatest(initial_reading?.follow_latest ?? true);
-  const {
-    following: subagent_follow_latest,
-    follow_content: follow_subagent_content,
-    scroll_to_end: scroll_subagent_to_end,
-    activate: activate_subagent_follow,
-    deactivate: deactivate_subagent_follow,
-    handle_scroll: handle_subagent_scroll,
-  } = useAgentFollowLatest(true); // 解构稳定回调，避免快捷键与切换回调随每次渲染重建
-  const [follow_reset_revision, set_follow_reset_revision] = useState(0);
-  const [subagent_follow_reset_revision, set_subagent_follow_reset_revision] = useState(0); // 子代理重新开启跟随时复位思考折叠态
+  const main = useAgentViewport(main_active, initial_reading?.follow_latest ?? true);
+  const child = useAgentViewport(subagent?.load_state === "ready");
+  const { activate: activate_subagent_follow } = child;
+  const viewport = viewing_subagent ? child : main;
   const [fork_round_id, set_fork_round_id] = useState<string | null>(null); // 弹窗绑定轮次身份，提交时由后端重新校验
   const [pending_thinking_off_action, set_pending_thinking_off_action] =
     useState<PendingThinkingOffAction | null>(null);
@@ -395,10 +377,10 @@ export function AgentConversation({
     if (pending_thinking_off_action !== null) set_pending_thinking_off_action(null);
   }
 
-  // 切入新的子代理视口时默认开启贴底跟随，不沿用上一只子代理的手动滚动位。
+  // 切入新子会话时清除上一个视口的滚动基线，快照就绪后自动贴底。
   useLayoutEffect(() => {
     if (!viewing_subagent) return;
-    activate_subagent_follow(subagent_conversation_ref.current);
+    activate_subagent_follow(null);
   }, [active_subagent_id, activate_subagent_follow, viewing_subagent]);
 
   const persist_reading = useCallback(
@@ -417,45 +399,25 @@ export function AgentConversation({
     initial_reading,
     round_ids: timeline.roundIds,
     round_entry_counts: timeline.roundEntryCounts,
-    conversation_ref,
-    activate_follow: activate_conversation_follow,
-    deactivate_follow: deactivate_conversation_follow,
-    scroll_to_top: scroll_conversation_to_top,
+    conversation_ref: main.conversation_ref,
+    activate_follow: main.activate,
+    deactivate_follow: main.deactivate,
+    scroll_to_top: main.scroll_to_top,
     on_reading_change: persist_reading,
   });
 
-  const active_follow_latest = viewing_subagent ? subagent_follow_latest : follow_latest; // 共享底栏跟随开关的当前激活态
-  const follow_latest_disabled = viewing_subagent && subagent?.load_state !== "ready"; // 子代理未就绪时禁用跟随开关与快捷键
+  const follow_latest_disabled = viewing_subagent && subagent.load_state !== "ready";
 
-  /** 页面级快捷键与底栏按钮共享同一条跟随切换入口，按当前激活视口分发。 */
-  const toggle_follow_latest = useCallback((): void => {
-    if (viewing_subagent) {
-      if (subagent_follow_latest) {
-        deactivate_subagent_follow();
-        return;
-      }
-      set_subagent_follow_reset_revision((revision) => revision + 1);
-      activate_subagent_follow(subagent_conversation_ref.current);
-      return;
+  /** 只有主时间线分窗，需要在切换跟随时固定阅读位置或重置窗口。 */
+  function toggle_follow_latest(): void {
+    if (viewport.following) {
+      viewport.deactivate();
+      if (main_active) timeline_window.pin_current_position();
+    } else {
+      if (main_active) timeline_window.reset_to_latest();
+      viewport.resume();
     }
-    if (follow_latest) {
-      deactivate_conversation_follow();
-      timeline_window.pin_current_position();
-      return;
-    }
-    set_follow_reset_revision((revision) => revision + 1);
-    timeline_window.reset_to_latest();
-    activate_conversation_follow(conversation_ref.current);
-  }, [
-    activate_conversation_follow,
-    activate_subagent_follow,
-    deactivate_conversation_follow,
-    deactivate_subagent_follow,
-    follow_latest,
-    subagent_follow_latest,
-    timeline_window,
-    viewing_subagent,
-  ]);
+  }
 
   useActionShortcut({
     action: "follow_latest",
@@ -494,25 +456,6 @@ export function AgentConversation({
     set_active_inline_edit(null);
   }
 
-  /** 开启跟随时在布局阶段归底。后续内容变化由统一观察入口接管。 */
-  useLayoutEffect(() => {
-    const conversation = conversation_ref.current;
-    if (main_active && conversation !== null && follow_latest)
-      scroll_conversation_to_end(conversation);
-  }, [main_active, follow_latest, scroll_conversation_to_end]);
-
-  // 外层只有一个显式滚动写入者。图片、详情与流式内容的尺寸变化共用同一观察入口。
-  useLayoutEffect(() => {
-    const conversation = conversation_ref.current;
-    const content = conversation_content_ref.current;
-    if (!main_active || conversation === null || content === null) return;
-    const observer = new ResizeObserver(() => follow_conversation_content(conversation));
-    observer.observe(conversation);
-    observer.observe(content);
-    follow_conversation_content(conversation);
-    return () => observer.disconnect();
-  }, [main_active, follow_conversation_content]);
-
   /** 命令失败只投影为页面 Toast，不写回共享会话状态。 */
   const show_command_error = useCallback(
     (error: unknown, fallback_key: LocaleKey): void => {
@@ -521,9 +464,7 @@ export function AgentConversation({
     [t],
   );
 
-  const displayed_model_binding = viewing_subagent
-    ? (subagent?.model ?? controls.model)
-    : controls.model; // 子代理视角展示其启动模型绑定，加载期间回退主对话模型
+  const displayed_model_binding = subagent?.model ?? controls.model;
   const chat_selection = useMemo(
     () => resolve_chat_selection(model_selection.snapshot, displayed_model_binding),
     [model_selection.snapshot, displayed_model_binding],
@@ -837,8 +778,7 @@ export function AgentConversation({
   );
 
   const composer_locked =
-    !active ||
-    viewing_subagent ||
+    !main_active ||
     lifecycle.busy ||
     active_inline_edit !== null ||
     input_transition.locked ||
@@ -851,7 +791,7 @@ export function AgentConversation({
   const follow_latest_label = t("agent_page.action.follow_latest");
   const follow_latest_status = t("app.tooltip.value", {
     TITLE: follow_latest_label,
-    VALUE: t(active_follow_latest ? "app.state.enabled" : "app.state.disabled"),
+    VALUE: t(viewport.following ? "app.state.enabled" : "app.state.disabled"),
   });
   const follow_latest_control = (
     <Tooltip>
@@ -864,7 +804,7 @@ export function AgentConversation({
             variant="outline"
             disabled={follow_latest_disabled}
             aria-label={follow_latest_label}
-            aria-pressed={active_follow_latest}
+            aria-pressed={viewport.following}
             aria-keyshortcuts={get_shortcut_aria_keys("follow_latest")}
             onClick={toggle_follow_latest}
           >
@@ -919,19 +859,19 @@ export function AgentConversation({
         />
       ) : null}
       <section
-        ref={conversation_ref}
+        ref={main.conversation_ref}
         className="agent-page__conversation"
         aria-label={t("agent_page.title")}
         hidden={viewing_subagent}
-        data-following={follow_latest || undefined}
+        data-following={main.following || undefined}
         onScroll={(event) => {
           if (main_active) {
-            const following_now = handle_conversation_scroll(event.currentTarget);
+            const following_now = main.handle_scroll(event.currentTarget);
             timeline_window.handle_scroll(event.currentTarget, following_now);
           }
         }}
       >
-        <div ref={conversation_content_ref} className="agent-page__conversation-content">
+        <div ref={main.content_ref} className="agent-page__conversation-content">
           {controls.transport === "restore_failed" ? (
             <AppContentState status="error" on_retry={agent_actions.reconnect} />
           ) : agent_restoring ? (
@@ -952,7 +892,7 @@ export function AgentConversation({
               visible_round_ids={timeline_window.visible_round_ids}
               compact_available={compactable === true}
               on_compact={compact_context}
-              follow_reset_revision={follow_reset_revision}
+              follow_reset_revision={main.reset_revision}
               on_continue={is_running || compacting ? undefined : continue_latest_round}
               on_edit={start_edit}
               render_entry_editor={render_entry_editor}
@@ -974,7 +914,7 @@ export function AgentConversation({
       {conversation_started && !viewing_subagent ? (
         <AgentRoundNavigator
           active={main_active}
-          conversation_ref={conversation_ref}
+          conversation_ref={main.conversation_ref}
           on_jump={timeline_window.jump_to_round}
         />
       ) : null}
@@ -983,12 +923,7 @@ export function AgentConversation({
           key={`${chat_id}:${subagent.id}`}
           session={subagent}
           skills={skills}
-          conversation_ref={subagent_conversation_ref}
-          follow_latest={subagent_follow_latest}
-          follow_reset_revision={subagent_follow_reset_revision}
-          follow_content={follow_subagent_content}
-          scroll_to_end={scroll_subagent_to_end}
-          on_scroll={handle_subagent_scroll}
+          viewport={child}
         />
       ) : null}
 
@@ -999,45 +934,43 @@ export function AgentConversation({
             className="agent-page__status-zone"
             inert={input_transition.locked || undefined}
           >
-            {!viewing_subagent ? (
-              <>
-                <AgentTaskStatus doing={controls.doing} running={is_running} />
-                {has_input_queue ? (
-                  <div className="agent-page__status-queue-row">
-                    <AgentInputQueue
-                      queue={inputQueue}
-                      disabled={
-                        controls.command !== null ||
-                        active_inline_edit !== null ||
-                        unavailable_reason !== null
-                      }
-                      active_edit_item_id={
-                        active_inline_edit?.kind === "queue" ? active_inline_edit.itemId : null
-                      }
-                      render_item_editor={render_queue_editor}
-                      on_edit={start_queue_edit}
-                      on_delete={(id) =>
-                        run_queue_command(
-                          () => agent_actions.deleteQueuedMessage(id),
-                          "app.feedback.delete_failed",
-                        )
-                      }
-                      on_reorder={(ids) =>
-                        run_queue_command(
-                          () => agent_actions.reorderQueuedMessages(ids),
-                          "app.feedback.modify_failed",
-                        )
-                      }
-                      on_send_now={(id) =>
-                        run_queue_command(
-                          () => agent_actions.sendQueuedMessage(id),
-                          "agent_page.error.queue_send",
-                        )
-                      }
-                    />
-                  </div>
-                ) : null}
-              </>
+            {!viewing_subagent && <AgentTaskStatus doing={controls.doing} running={is_running} />}
+            {/* 队列原位编辑器拥有独立草稿，切到只读详情时隐藏并保留实例。 */}
+            {has_input_queue ? (
+              <div className="agent-page__status-queue-row" hidden={viewing_subagent}>
+                <AgentInputQueue
+                  queue={inputQueue}
+                  disabled={
+                    !main_active ||
+                    controls.command !== null ||
+                    active_inline_edit !== null ||
+                    unavailable_reason !== null
+                  }
+                  active_edit_item_id={
+                    active_inline_edit?.kind === "queue" ? active_inline_edit.itemId : null
+                  }
+                  render_item_editor={render_queue_editor}
+                  on_edit={start_queue_edit}
+                  on_delete={(id) =>
+                    run_queue_command(
+                      () => agent_actions.deleteQueuedMessage(id),
+                      "app.feedback.delete_failed",
+                    )
+                  }
+                  on_reorder={(ids) =>
+                    run_queue_command(
+                      () => agent_actions.reorderQueuedMessages(ids),
+                      "app.feedback.modify_failed",
+                    )
+                  }
+                  on_send_now={(id) =>
+                    run_queue_command(
+                      () => agent_actions.sendQueuedMessage(id),
+                      "agent_page.error.queue_send",
+                    )
+                  }
+                />
+              </div>
             ) : null}
             {follow_latest_control}
           </div>
@@ -1062,10 +995,10 @@ export function AgentConversation({
               className="agent-page__question-slot"
               inert={viewing_subagent || pending_question === null || undefined}
             >
-              {input_transition.visible_question === null ? null : (
+              {input_transition.mounted_question === null ? null : (
                 <AgentQuestionCard
-                  key={input_transition.visible_question.id} // 切换问题时丢弃上一题的自定义草稿。
-                  pending={input_transition.visible_question}
+                  key={input_transition.mounted_question.id} // 切换问题时丢弃上一题的自定义草稿。
+                  pending={input_transition.mounted_question}
                   // 离场内容仍挂载，只让前台提问卡片响应 Esc。
                   active={main_active && pending_question !== null}
                   title_ref={input_transition.title_ref}
@@ -1101,8 +1034,8 @@ export function AgentConversation({
                 command={controls.command}
                 can_continue_queue={can_continue_queue}
                 queue_full={queue_full}
-                context={subagent !== null ? subagent.context : controls.context}
-                usage={subagent !== null ? subagent.usage : controls.usage}
+                context={subagent?.context ?? controls.context}
+                usage={subagent?.usage ?? controls.usage}
                 model_selection={effective_model_selection}
                 input_state={input}
                 on_files={handle_files}

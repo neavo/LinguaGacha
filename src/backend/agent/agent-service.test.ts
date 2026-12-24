@@ -114,8 +114,6 @@ type FakeMode =
   | "tool_compaction"
   | "overflow"
   | "length"
-  | "subagent"
-  | "subagent_partial_failure"
   | "tools";
 
 const { initial_state, fake_state } = vi.hoisted(() => {
@@ -151,7 +149,7 @@ const { initial_state, fake_state } = vi.hoisted(() => {
     release_auth: null as (() => void) | null,
     stream_token_size: 10_000,
     stream_tokens_per_second: undefined as number | undefined,
-    last_subagent_batch_result: null as { isError: boolean; results: JsonRecord[] } | null,
+    respond: null as ((context: TranscriptContext) => AssistantMessage) | null, // 并发会话按各自历史决定下一步
   });
   return { initial_state, fake_state: initial_state() };
 });
@@ -356,46 +354,7 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
           { stopReason: "toolUse" },
         );
   }
-  if (fake_state.mode === "subagent") {
-    const is_sub =
-      getCurrentSystemPrompt(context.messages)?.includes("subagent-prompt-fixture") === true;
-    if (is_sub) {
-      return fauxAssistantMessage("subagent-output-".repeat(20));
-    }
-    const tool_results = context.messages.filter((m) => m.role === "toolResult").length;
-    if (tool_results === 0) {
-      return fauxAssistantMessage(
-        fauxToolCall("workspace_run", { script: FAKE_SCRIPT }, { id: "prep-1" }),
-        { stopReason: "toolUse" },
-      );
-    }
-    if (tool_results === 1) {
-      return fauxAssistantMessage(
-        fauxToolCall("subagent", { prompts: ["核对子任务"] }, { id: "sub-call-1" }),
-        { stopReason: "toolUse" },
-      );
-    }
-    return fauxAssistantMessage("主控汇总完成");
-  }
-  if (fake_state.mode === "subagent_partial_failure") {
-    const is_sub =
-      getCurrentSystemPrompt(context.messages)?.includes("subagent-prompt-fixture") === true;
-    if (is_sub) return fauxAssistantMessage("第二只子代理完成");
-    const tool_result = context.messages.find((m) => m.role === "toolResult");
-    if (tool_result === undefined) {
-      return fauxAssistantMessage(
-        fauxToolCall("subagent", { prompts: ["失败任务", "正常任务"] }, { id: "sub-partial-1" }),
-        { stopReason: "toolUse" },
-      );
-    }
-    const text = tool_result.content.find((p) => p.type === "text")?.text ?? "{}";
-    const parsed = JSON.parse(text) as { results: JsonRecord[] };
-    fake_state.last_subagent_batch_result = {
-      isError: tool_result.isError === true,
-      results: parsed.results,
-    };
-    return fauxAssistantMessage("部分失败已回收");
-  }
+  if (fake_state.respond) return fake_state.respond(context);
   if (after_tool) {
     if (fake_state.mode === "tools") return fauxAssistantMessage("查询完成");
     if (fake_state.mode === "tools_error")
@@ -1556,79 +1515,139 @@ describe("AgentService", () => {
     expect(service.get_snapshot().state).toBe("idle");
   });
 
-  it("子代理独立测速推送 subagent_metrics 且运行中切模不污染当前轮次子代理模型绑定", async () => {
+  it("运行中切模只影响下一轮，子代理独立测速并保存本轮绑定", async () => {
     const { service, publish } = await create_service({ catalog: next_model_catalog });
-    // 1. 先完成首轮建立对话历史，使运行中允许切换下一轮模型。
     await service.send_message({ text: "初始化对话" });
     await wait_for_idle(service);
 
-    // 2. 第二轮挂起首个工具后切换对话模型为 next，再放行让同轮派发子代理并流式输出。
-    fake_state.mode = "subagent";
+    // 挂起主控工具，在委派前切换下一轮模型。
     fake_state.hold_tool_execution = true;
     fake_state.stream_token_size = 4;
     fake_state.stream_tokens_per_second = 500;
+    fake_state.respond = (context) => {
+      if (read_last_user_text(context) === "核对")
+        return fauxAssistantMessage("核对完成".repeat(20));
+      const result = context.messages.findLast((m) => m.role === "toolResult");
+      if (result?.toolName === "subagent") return fauxAssistantMessage("汇总");
+      const next = result
+        ? fauxToolCall("subagent", { prompts: ["核对"] })
+        : fauxToolCall("workspace_run", { script: FAKE_SCRIPT });
+      return fauxAssistantMessage(next, { stopReason: "toolUse" });
+    };
     publish.mockClear();
-
-    await service.send_message({ text: "执行并派发子代理" });
+    await service.send_message({ text: "派发" });
     await vi.waitFor(() => expect(fake_state.release_tool_execution).toBeTypeOf("function"));
     await service.select_model({ entry_id: "next", thinking_level: "HIGH" });
-    expect(service.get_snapshot().model).toEqual({ id: "next", thinkingLevel: "HIGH" });
-
     fake_state.release_tool_execution!();
     await wait_for_idle(service);
 
-    const sub = service.get_snapshot().subagents[0];
-    expect(sub).toBeDefined();
-    const changes = change_calls(publish).map(([, change]) => change);
-    const sub_metrics = changes.filter(
-      (c): c is Extract<PublishedChange, { type: "subagent_metrics" }> =>
-        c.type === "subagent_metrics" && c.subagentId === sub!.id,
-    );
-    expect(sub_metrics.length).toBeGreaterThan(0);
-    expect(sub_metrics.some((c) => c.metrics.tokenSpeed?.roundId === `sub:${sub!.id}:prompt`)).toBe(
-      true,
-    );
-    // 主控实时速度通道绝不出现子代理回合身份。
-    const main_speeds = changes.filter(
-      (c): c is Extract<PublishedChange, { type: "token_speed" }> => c.type === "token_speed",
-    );
-    expect(main_speeds.every((c) => c.tokenSpeed?.roundId !== `sub:${sub!.id}:prompt`)).toBe(true);
+    const main = service.get_snapshot();
+    expect(main.model).toEqual({ id: "next", thinkingLevel: "HIGH" });
+    const { id } = main.subagents[0]!;
+    const child = await service.read_subagent_snapshot(id);
+    expect(child.model).toEqual({ id: "active", thinkingLevel: "OFF" });
+    expect(child.tokenSpeed).toBeNull();
+    expect(child.entries[0]).toMatchObject({
+      status: "success",
+      averageTokensPerSecond: expect.any(Number),
+    });
 
-    // 子代理起始模型严格沿用本轮固化的 active 配置，且终态快照清零实时速度并落盘均速。
-    const snapshot = await service.read_subagent_snapshot(sub!.id);
-    expect(snapshot.model).toEqual({ id: "active", thinkingLevel: "OFF" });
-    expect(snapshot.tokenSpeed).toBeNull();
-    expect(snapshot.context.tokens).toBeGreaterThan(0);
-    expect(snapshot.usage.output).toBeGreaterThan(0);
-    const round = snapshot.entries[0];
-    expect(round?.kind === "user_message" && round.delivery === "round").toBe(true);
-    if (round?.kind === "user_message" && round.delivery === "round") {
-      expect(round.status).toBe("success");
-      expect(round.averageTokensPerSecond).toBeGreaterThan(0);
-    }
+    const roundId = child.entries[0]!.id;
+    const changes = change_calls(publish).map(([, change]) => change);
+    expect(
+      changes.some(
+        (c) =>
+          c.type === "subagent_metrics" &&
+          c.subagentId === id &&
+          c.metrics.tokenSpeed?.roundId === roundId,
+      ),
+    ).toBe(true);
+    expect(changes.some((c) => c.type === "token_speed" && c.tokenSpeed?.roundId === roundId)).toBe(
+      false,
+    );
   });
 
-  it("批派发中单只目录创建故障被隔离为该项 failed，不打断同批其他子代理完成", async () => {
+  it("目录创建失败只影响对应委派，主控按输入顺序收到各项结果", async () => {
     const { service, workspace } = await create_service();
-    let dir_calls = 0;
-    workspace.ensure_subagent_directory.mockImplementation(async (workDir: string) => {
-      dir_calls += 1;
-      if (dir_calls === 1) throw new Error("mkdir EACCES");
-      return `/virtual/ws/${workDir}`;
-    });
-    fake_state.mode = "subagent_partial_failure";
-
-    await service.send_message({ text: "批派发隔离验证" });
+    workspace.ensure_subagent_directory.mockRejectedValueOnce(new Error("mkdir EACCES"));
+    fake_state.respond = (context) => {
+      if (read_last_user_text(context) === "乙") return fauxAssistantMessage("已完成");
+      if (context.messages.some((m) => m.role === "toolResult"))
+        return fauxAssistantMessage("汇总");
+      return fauxAssistantMessage(fauxToolCall("subagent", { prompts: ["甲", "乙"] }), {
+        stopReason: "toolUse",
+      });
+    };
+    await service.send_message({ text: "派发" });
     await wait_for_idle(service);
 
-    const snapshot = service.get_snapshot();
-    // 第 1 只建目录失败不创建子会话，第 2 只照常启动并完成。
-    expect(snapshot.subagents).toHaveLength(1);
-    expect(snapshot.subagents[0]!.status).toBe("success");
-    expect(fake_state.last_subagent_batch_result).toMatchObject({
-      isError: false,
-      results: [{ status: "failed", error: "mkdir EACCES" }, { status: "completed" }],
+    expect(service.get_snapshot().subagents).toMatchObject([{ status: "success" }]);
+    const result = fake_state.model_contexts.at(-1)!.find((m) => m.role === "toolResult")!;
+    expect(result.isError).toBe(false);
+    const text = result.content.find((p) => p.type === "text")!.text;
+    expect(JSON.parse(text)).toMatchObject({
+      results: [
+        { status: "failed", error: "mkdir EACCES" },
+        { status: "completed", result: "已完成" },
+      ],
     });
+  });
+
+  it("并发子代理隔离脚本权限与输出，停止时保留同批已完成的结果", async () => {
+    const { service, workspace } = await create_service();
+    fake_state.respond = (context) => {
+      const task = read_last_user_text(context);
+      if (task === "快任务" || context.messages.some((m) => m.role === "toolResult"))
+        return fauxAssistantMessage("完成");
+      const next =
+        task === "派发"
+          ? fauxToolCall("subagent", { prompts: ["甲", "快任务", "乙"] })
+          : fauxToolCall("workspace_run", { script: task });
+      return fauxAssistantMessage(next, { stopReason: "toolUse" });
+    };
+    workspace.run.mockImplementation(async ({ script, output }, signal) => {
+      output?.({ stdout: script, stderr: "", line: script });
+      await once(signal, "abort");
+      throw signal.reason;
+    });
+    await service.send_message({ text: "派发" });
+    // 两路脚本同时挂起，快任务独立结算。按工具条目核对尾行，避免依赖随机角色顺序。
+    const snapshot = await vi.waitFor(() => {
+      const current = service.get_snapshot();
+      expect(current.entries.filter((e) => e.kind === "tool_call")).toMatchObject([
+        { status: "running" },
+        { status: "success" },
+        { status: "running" },
+      ]);
+      expect(new Set(Object.values(current.runOutput).map((o) => o.line))).toEqual(
+        new Set(["甲", "乙"]),
+      );
+      return current;
+    });
+    const dirs = new Set<string>();
+    for (const [request] of workspace.run.mock.calls) {
+      dirs.add(request.subagent!.workDir);
+      expect(request.doing).toBeUndefined();
+      expect(request.onFilesGenerated).toBeUndefined();
+    }
+    expect(dirs.size).toBe(2);
+    for (const sub of snapshot.subagents.filter((s) => s.status === "running")) {
+      const child = await service.read_subagent_snapshot(sub.id);
+      const tool = child.entries.find((e) => e.kind === "tool_call")!;
+      const output = snapshot.runOutput[tool.id]!;
+      expect(tool.input).toContain(output.line);
+      expect(sub.activity).toContain(output.line);
+    }
+    await service.stop();
+    await wait_for_idle(service);
+    const stopped = service.get_snapshot();
+    expect(stopped.runOutput).toEqual({});
+    for (const sub of snapshot.subagents) {
+      const status = sub.status === "success" ? "success" : "stopped";
+      expect(stopped.subagents.find((s) => s.id === sub.id)?.status).toBe(status);
+      const child = await service.read_subagent_snapshot(sub.id);
+      expect(child.entries[0]).toMatchObject({ status, endedAt: expect.any(Number) });
+    }
   });
 
   /** 在内存数据库中打开真实会话，工作区、供应商和批量任务由用例控制。 */

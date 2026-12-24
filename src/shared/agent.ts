@@ -192,13 +192,12 @@ export type AgentTokenSpeedSnapshot =
   | (JsonRecord & { roundId: string; tokensPerSecond: number })
   | null;
 
-/** 单条运行中 `workspace_run` 的日志末尾，只供界面观察，不持久化，也不进入模型回执。 */
-export type AgentRunOutput = JsonRecord & {
-  entryId: string;
+/** 运行中的脚本仅向界面和 CLI 广播日志末尾，`line` 取最近增长的那一路。 */
+export type AgentRunOutput = Readonly<{
   stdout: string;
   stderr: string;
   line: string;
-};
+}>;
 
 /** 按条目身份索引全部在途脚本的日志末尾，支持主会话与并发子代理各自实时刷新。 */
 export type AgentRunOutputSnapshot = Readonly<Record<string, AgentRunOutput>>;

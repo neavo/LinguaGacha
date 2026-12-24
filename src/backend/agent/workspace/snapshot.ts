@@ -152,16 +152,6 @@ export class AgentWorkspaceSnapshotStore {
     return is_same_section_revisions(this.options.cache.readSectionRevisions(), active.revisions);
   }
 
-  /** 快照与原稿均已匹配当前修订且无待重试资产时直接复用，供并发脚本免重刷快路径。 */
-  public read_ready_snapshot(): ActiveAgentWorkspace | null {
-    const active = this.active;
-    if (active === null || !this.is_fresh(active)) return null;
-    const filesRevision = active.revisions.files ?? 0;
-    if (this.source_cache?.filesRevision !== filesRevision || this.source_cache.pending.length > 0)
-      return null;
-    return active;
-  }
-
   /** 按分区修订增量刷新工作区快照，未变动的数据集保留磁盘文件不重写。 */
   public async sync_snapshot(): Promise<ActiveAgentWorkspace> {
     const root_path = this.options.get_root_path();
@@ -337,6 +327,7 @@ export class AgentWorkspaceSnapshotStore {
 
   /** 同修订或跨重启优先复用磁盘清单，修订变化时仅增删改受影响资产。 */
   public async ensure_sources(snapshot: ActiveAgentWorkspace, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted(); // 快照刷新期间可能已无人等待，撤下原稿清单前先检查取消。
     const root_path = this.options.get_root_path();
     const native_fs = this.options.nativeFs;
     const filesRevision = snapshot.revisions.files ?? 0;

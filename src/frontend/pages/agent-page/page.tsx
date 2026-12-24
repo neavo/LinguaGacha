@@ -87,7 +87,11 @@ function AgentPages({
   const conversation_panel_active = active && state.selected === null; // 对话壳层（含子代理视口）处于前台
   const viewing_subagent = conversation_panel_active && active_subagent_id !== null; // 切离对话或打开预览时退出只读子代理视口，及时释放订阅
   const main_conversation_active = conversation_panel_active && !viewing_subagent; // 主对话本体处于前台，驱动顶栏待回复提醒
-  const return_to_agent = active ? undefined : () => navigate_to_route("agent");
+  /** 明确选择对话或预览时，撤回此前因离页保存失败而未生效的子会话选择。 */
+  function return_to_agent(): void {
+    on_select_subagent?.(null);
+    if (!active) navigate_to_route("agent");
+  }
   // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话壳层并在首次激活后保活。
   const [conversation_mounted, set_conversation_mounted] = useState(conversation_panel_active);
   if (conversation_panel_active && !conversation_mounted) set_conversation_mounted(true);
@@ -109,14 +113,10 @@ function AgentPages({
       on_select_subagent?.(null);
     }
   }, [agent_input_request, on_select_subagent, select]);
-  // 仅在切入子代理时退出旧文档预览，避免反过来拦截子代理视图内主动打开的预览。
-  const previous_subagent_id = useRef<string | null>(active_subagent_id);
+  // 进入子会话也算主动选中对话，取消尚未完成的文档恢复对选中项的接管。
   useEffect(() => {
-    const switched_in =
-      active_subagent_id !== null && active_subagent_id !== previous_subagent_id.current;
-    previous_subagent_id.current = active_subagent_id;
-    if (switched_in && state.selected !== null) select(null);
-  }, [active_subagent_id, select, state.selected]);
+    if (active_subagent_id !== null) select(null);
+  }, [active_subagent_id, select]);
   const hide_tabs = !tabHost && state.documents.length === 0;
   // 关闭未选中的预览也会移除焦点所在的按钮，等标签与面板一起提交后再恢复焦点。
   const previous = useRef({ selected: state.selected, count: state.documents.length });
@@ -141,10 +141,7 @@ function AgentPages({
         <TabsTrigger
           className="agent-pages__tab"
           value={CONVERSATION_TAB}
-          onClick={() => {
-            on_select_subagent?.(null);
-            return_to_agent?.();
-          }}
+          onClick={return_to_agent}
           data-needs-response={pendingQuestion && !main_conversation_active ? "" : undefined}
         >
           <MessageSquareText aria-hidden="true" />
@@ -159,10 +156,7 @@ function AgentPages({
                 <TabsTrigger
                   className="agent-pages__tab"
                   value={document.path}
-                  onClick={() => {
-                    on_select_subagent?.(null);
-                    return_to_agent?.();
-                  }}
+                  onClick={active ? undefined : return_to_agent}
                 />
               }
             >
@@ -193,7 +187,7 @@ function AgentPages({
       className="agent-pages"
       value={state.selected ?? CONVERSATION_TAB}
       onValueChange={(value) => {
-        on_select_subagent?.(null);
+        if (viewing_subagent) on_select_subagent?.(null);
         select(value === CONVERSATION_TAB ? null : String(value));
       }}
     >

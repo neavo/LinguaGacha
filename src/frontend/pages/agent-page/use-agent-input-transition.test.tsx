@@ -30,7 +30,7 @@ function Probe({
       <div ref={layout.area_ref}>
         <div ref={layout.status_ref} />
         <div ref={layout.question_ref}>
-          {layout.visible_question && <h2 ref={layout.title_ref}>{layout.visible_question.id}</h2>}
+          {layout.mounted_question && <h2 ref={layout.title_ref}>{layout.mounted_question.id}</h2>}
         </div>
         <div ref={layout.composer_slot_ref} />
         <button disabled={layout.locked}>发送</button>
@@ -122,22 +122,21 @@ describe("useAgentInputTransition", () => {
     expect(remove).toHaveBeenCalledWith("resize", expect.any(Function));
   });
 
-  it("抑制提问卡（切入/切出子代理）时同步收敛与恢复定态，不触发底栏变形动画", async () => {
-    await render(make_q("q-1"), false);
+  it("提问卡展开中切入子会话会立即取消过渡，返回时直接显示原问题", async () => {
+    await render(null);
+    await render(make_q("q-1"));
     const region = container.firstElementChild as HTMLElement;
-    expect(region.dataset.question).toBe("true");
-    expect(container.querySelector("h2")?.textContent).toBe("q-1");
-    expect(container.querySelector("button")?.disabled).toBe(true);
-    animations.length = 0;
+    const entering = animations.splice(0);
+    expect(entering.length).toBeGreaterThan(0);
 
-    // 切入子代理：立即隐藏提问卡并释放输入过渡锁，零动画。
+    // 在提问卡展开过程中切入子代理，必须撤销旧过渡并立即恢复输入区布局。
     await render(make_q("q-1"), true);
+    expect(entering.every((animation) => animation.onfinish === null)).toBe(true);
     expect(animations).toHaveLength(0);
     expect(region.dataset.question).toBe("false");
-    expect(container.querySelector("h2")).toBeNull();
     expect(container.querySelector("button")?.disabled).toBe(false);
 
-    // 切回主对话：立即恢复原提问卡且不播放展开动画。
+    // 返回主对话后仍要处理同一问题。
     await render(make_q("q-1"), false);
     expect(animations).toHaveLength(0);
     expect(region.dataset.question).toBe("true");

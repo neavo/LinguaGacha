@@ -138,9 +138,8 @@ type AgentLogEvent =
 
 /** 可选的子代理日志上下文，标记每条并发事件所属子会话。 */
 export type AgentLogScope = Readonly<{
-  conversation_id: number;
-  subagent_id?: string;
-  persona?: AgentSubagentPersonaId;
+  subagent_id: string;
+  persona: AgentSubagentPersonaId;
 }>;
 
 export type AgentLogContent = AgentLogEvent & {
@@ -154,10 +153,18 @@ export type AgentLogContent = AgentLogEvent & {
 };
 
 type AgentLogRun = { run_id: string; round_id: string; started_at: string };
-type AgentLogMessage = { started_at: string; message: AssistantMessage; scope?: AgentLogScope };
+type AgentLogMessage = {
+  started_at: string;
+  message: AssistantMessage;
+  scope: AgentLogScope | undefined;
+};
+
+/** 子代理可能并发返回相同的工具调用身份，主会话保留空前缀。 */
+const tool_key = (id: string, scope?: AgentLogScope): string => `${scope?.subagent_id ?? ""}:${id}`;
 type AgentToolLogDiagnostic = Pick<AgentLogEnd, "error" | "level" | "stop_reason"> & {
   toolCallId: string;
   toolName: string;
+  scope?: AgentLogScope | undefined; // 回执未提交时，故障诊断仍须保留子代理身份。
 };
 
 /** 每个 SDK runtime 持有执行归属和待写诊断，随会话刷新及关闭完成落盘。 */
@@ -165,12 +172,9 @@ export class AgentRuntimeLog {
   private readonly pending: LogAppendPayload[] = []; // 接收时冻结身份与诊断，提交回调之外统一落盘
   private readonly runtime_id = uuidv7(); // reset 后的迟到事件仍属于创建它的 runtime
   private run: AgentLogRun | null = null; // 仅活动尝试拥有 round/run 关联
-  private readonly assistants = new Map<number, AgentLogMessage>(); // 按会话隔离并发流式消息，防止主/子代理串槽
+  private readonly assistants = new Map<string | undefined, AgentLogMessage>(); // 主会话与每个子会话各自缓存最近的流式消息。
   private readonly compaction_start_times = new Map<number, string>(); // 原生任务配对起止，手动压缩独立于 run
-  private readonly tool_start_times = new Map<
-    string,
-    { started_at: string; scope?: AgentLogScope }
-  >(); // 并行工具分别配对终帧
+  private readonly tool_start_times = new Map<string, string>(); // 按会话与工具调用身份配对起止时间
   private readonly tool_diagnostics = new Map<number, AgentToolLogDiagnostic>(); // SDK `taskId` 关联未入历史的宿主诊断，回执消费或收尾释放
 
   /** 共用应用日志写入口，记录器只拥有执行关联状态。 */
@@ -194,8 +198,8 @@ export class AgentRuntimeLog {
   ): void {
     this.finish_tools();
     if (this.run === null) return;
-    for (const conversation_id of this.assistants.keys()) {
-      this.finish_assistant(conversation_id, status, details.stop_reason);
+    for (const id of this.assistants.keys()) {
+      this.finish_assistant(id, status, details.stop_reason);
     }
     this.append(
       {
@@ -237,8 +241,7 @@ export class AgentRuntimeLog {
     scope?: AgentLogScope,
   ): void {
     const started_at = new Date(startedAt).toISOString();
-    const key = scope === undefined ? call.id : `${scope.conversation_id}:${call.id}`;
-    this.tool_start_times.set(key, { started_at, ...(scope === undefined ? {} : { scope }) });
+    this.tool_start_times.set(tool_key(call.id, scope), started_at);
     this.append(
       {
         event: "tool_start",
@@ -270,12 +273,10 @@ export class AgentRuntimeLog {
     const diagnostic =
       record.byTaskId === undefined ? undefined : this.tool_diagnostics.get(record.byTaskId);
     if (record.byTaskId !== undefined) this.tool_diagnostics.delete(record.byTaskId);
-    const key =
-      scope === undefined ? message.toolCallId : `${scope.conversation_id}:${message.toolCallId}`;
-    const started = this.tool_start_times.get(key) ?? this.tool_start_times.get(message.toolCallId);
-    if (started === undefined) return; // 未启动的调用和只回放结果的历史任务没有执行日志。
+    const key = tool_key(message.toolCallId, scope);
+    const started_at = this.tool_start_times.get(key);
+    if (started_at === undefined) return; // 未启动的调用和只回放结果的历史任务没有执行日志。
     this.tool_start_times.delete(key);
-    this.tool_start_times.delete(message.toolCallId);
     const status = read_agent_tool_result_status(record, message);
     const stopped_by = diagnostic?.stop_reason ?? stop_reason;
     this.append(
@@ -283,7 +284,7 @@ export class AgentRuntimeLog {
         event: "tool_end",
         tool_call_id: message.toolCallId,
         tool_name: message.toolName,
-        started_at: started.started_at,
+        started_at,
         ended_at: new Date(message.timestamp).toISOString(),
         output: normalize_agent_tool_log_output(message, status),
         status,
@@ -291,7 +292,7 @@ export class AgentRuntimeLog {
         ...(message.durationMs === undefined ? {} : { duration_ms: message.durationMs }),
       },
       { ...diagnostic, level: diagnostic?.level ?? "info" },
-      scope ?? started.scope,
+      scope,
     );
   }
 
@@ -308,6 +309,7 @@ export class AgentRuntimeLog {
           ended_at: new Date().toISOString(),
         },
         diagnostic,
+        diagnostic.scope,
       );
     }
     this.tool_diagnostics.clear();
@@ -317,7 +319,7 @@ export class AgentRuntimeLog {
 
   /** 订阅早于公开状态筛选，重置后的旧 SDK 终帧仍写入旧会话。 */
   public handle_event(event: AgentLogInput, scope?: AgentLogScope): void {
-    const slot = scope?.conversation_id ?? 0;
+    const slot = scope?.subagent_id;
     switch (event.type) {
       case "message_start":
         if (event.message.role === "user") {
@@ -346,7 +348,7 @@ export class AgentRuntimeLog {
           this.assistants.set(slot, {
             started_at: new Date().toISOString(),
             message: event.message,
-            ...(scope === undefined ? {} : { scope }),
+            scope,
           });
         }
         break;
@@ -359,7 +361,7 @@ export class AgentRuntimeLog {
       }
       case "message_end":
         // SDK 对早期失败也先补发 start，只封口已观察到的消息。
-        if (event.message.role === "assistant" && this.assistants.has(slot)) {
+        if (event.message.role === "assistant") {
           this.finish_assistant(
             slot,
             event.message.stopReason === "aborted"
@@ -425,7 +427,7 @@ export class AgentRuntimeLog {
 
   /** 终帧与中断收尾共用出口，仅在有正文或诊断时写入消息记录。 */
   private finish_assistant(
-    slot: number,
+    slot: string | undefined,
     status: AgentLogStatus,
     stop_reason?: AgentStopReason,
     final_message?: AssistantMessage,
@@ -511,8 +513,7 @@ export class AgentRuntimeLog {
       runtime_id: this.runtime_id,
       chat_id: this.chat_id,
       ...(this.run === null ? {} : { round_id: this.run.round_id, run_id: this.run.run_id }),
-      ...(scope?.subagent_id === undefined ? {} : { subagent_id: scope.subagent_id }),
-      ...(scope?.persona === undefined ? {} : { persona: scope.persona }),
+      ...scope,
     };
     // 预期工具失败可归为 `info`，控制台输出以最终等级为准。
     const level =

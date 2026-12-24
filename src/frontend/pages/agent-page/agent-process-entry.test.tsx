@@ -90,12 +90,10 @@ it("压缩耗时沿用起始时间并随终态释放时钟，仅最新失败项�
 it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时并释放时钟", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(105_000);
-  const output = { "tool-a": { entryId: "tool-a", stdout: "", stderr: "", line: "处理 3/10" } };
+  const output = { "tool-a": { stdout: "", stderr: "", line: "处理 3/10" } };
   const store = {
     get_run_output: () => output,
     subscribe_run_output: () => () => {},
-    get_subagents: () => [],
-    subscribe_subagents: () => () => {},
   } as unknown as AgentChatStore;
   const make_tool = (id: string, patch: Partial<AgentToolEntry> = {}): AgentToolEntry =>
     ({
@@ -142,10 +140,8 @@ it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时�
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("subagent 工具行订阅运行动态，点击直达只读子代理回调而非普通工具弹窗", async () => {
+it("`subagent` 工具行展示运行动态，点击直达对应子会话", async () => {
   const store = {
-    get_run_output: () => ({}),
-    subscribe_run_output: () => () => {},
     get_subagents: () => [
       {
         id: "7",
@@ -178,9 +174,7 @@ it("subagent 工具行订阅运行动态，点击直达只读子代理回调而�
       <AgentToolEntryButton entry={entry} on_open={on_open} on_open_subagent={on_open_subagent} />
     </AgentChatStoreContext.Provider>,
   );
-  expect(view.querySelector(".agent-process-entry__detail")?.textContent).toBe(
-    " · workspace_run · 检索中",
-  );
+  expect(view.querySelector(".agent-process-entry__detail")?.textContent).toContain("检索中");
   await act(async () => view.querySelector<HTMLButtonElement>("button")!.click());
   expect(on_open_subagent).toHaveBeenCalledExactlyOnceWith({ id: "7", persona: "yuzu" });
   expect(on_open).not.toHaveBeenCalled();

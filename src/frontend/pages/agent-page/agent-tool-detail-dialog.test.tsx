@@ -93,7 +93,6 @@ describe("AgentToolDetailDialog", () => {
 
   it("运行中默认显示输入（含脚本高亮与双路实时日志），同 id 完成后保留当前面板，完成工具默认挂载输出", async () => {
     run_output.current = {
-      entryId: "tool-1",
       stdout: "第一行\n第二行\n",
       stderr: "警告\n",
       line: "第二行",

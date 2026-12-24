@@ -10,7 +10,6 @@ import {
 import type {
   AgentChatModelBinding,
   AgentContextSnapshot,
-  AgentEntry,
   AgentTokenSpeedSnapshot,
   AgentUsageSnapshot,
 } from "@shared/agent";
@@ -23,7 +22,7 @@ import {
 } from "@frontend/app/session/agent/agent-chat-context";
 import { AgentTimelineStore } from "@frontend/app/session/agent/agent-timeline-store";
 
-export type SubagentLoadState = "loading" | "ready" | "error"; // 首次按需拉取的三态视图状态
+type SubagentLoadState = "loading" | "ready" | "error";
 
 /** 低频指标与加载态切片，仅在模型、上下文、累计用量或加载状态变化时触发底栏重渲染。 */
 type SubagentSessionState = Readonly<{
@@ -33,7 +32,7 @@ type SubagentSessionState = Readonly<{
   usage: AgentUsageSnapshot;
 }>;
 
-/** 页面消费的单只子代理只读会话句柄，聚合低频状态、局部存储与失败重试入口。 */
+/** 同一份子会话供时间线和底栏读取，切换身份后一起释放。 */
 export type AgentSubagentSession = SubagentSessionState &
   Readonly<{
     id: string;
@@ -41,30 +40,17 @@ export type AgentSubagentSession = SubagentSessionState &
     retry: () => void;
   }>;
 
-const EMPTY_SUBAGENT_CONTEXT: AgentContextSnapshot = Object.freeze({
-  tokens: null,
-  compactable: false,
-}); // 首次快照就绪前的空上下文占位
-const EMPTY_SUBAGENT_USAGE: AgentUsageSnapshot = Object.freeze({
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-}); // 首次快照就绪前的零累计消耗占位
-const INITIAL_SESSION_STATE: SubagentSessionState = Object.freeze({
+const INITIAL_SESSION_STATE: SubagentSessionState = {
   load_state: "loading",
   model: null,
-  context: EMPTY_SUBAGENT_CONTEXT,
-  usage: EMPTY_SUBAGENT_USAGE,
-}); // 未就绪或未激活时的稳定初始快照
+  context: { tokens: null, compactable: false },
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+}; // 快照就绪前不展示主对话的用量
 
 const NOOP_SUBSCRIBE = (): (() => void) => () => {}; // 未打开子代理时供 useSyncExternalStore 使用的空订阅
 const READ_INITIAL_STATE = (): SubagentSessionState => INITIAL_SESSION_STATE; // 未打开子代理时的稳定空快照读函数
 
-/**
- * 单只子代理的局部外部存储：将时间线条目、低频指标（模型/上下文/用量）与高频实时速度隔离订阅，
- * 避免 250ms 测速刷新触发共享底栏或消息正文重渲染。
- */
+/** 实时速度仅刷新回合数字。模型与用量另行订阅，避免连带重绘输入区和消息正文。 */
 export class AgentSubagentSessionStore {
   public readonly timeline = new AgentTimelineStore(); // 局部只读时间线存储，随子代理卸载释放
   private state: SubagentSessionState = INITIAL_SESSION_STATE; // 当前加载态与低频模型/上下文/用量切片
@@ -84,10 +70,10 @@ export class AgentSubagentSessionStore {
   };
 
   /** 读取当前实时生成速度切片（供回合底栏独立订阅）。 */
-  public readonly read_speed = (): AgentTokenSpeedSnapshot => this.token_speed;
+  public readonly get_token_speed = (): AgentTokenSpeedSnapshot => this.token_speed;
 
   /** 订阅高频实时速度变化，返回解除订阅句柄。 */
-  public readonly subscribe_speed = (listener: () => void): (() => void) => {
+  public readonly subscribe_token_speed = (listener: () => void): (() => void) => {
     this.speed_listeners.add(listener);
     return () => {
       this.speed_listeners.delete(listener);
@@ -101,49 +87,56 @@ export class AgentSubagentSessionStore {
     this.emit_state();
   }
 
-  /** 应用完整按需快照并同步通知各订阅切片。 */
-  public apply_snapshot(snapshot: AgentSubagentSnapshot): void {
+  /** 快照与补拉期间的增量一起写入，时间线订阅者只读取最终条目。 */
+  public apply_snapshot(
+    snapshot: AgentSubagentSnapshot,
+    buffered: readonly SubagentChange[] = [],
+  ): void {
     this.timeline.replace(snapshot.entries);
+    let metrics: AgentSubagentMetrics = snapshot;
+    for (const event of buffered) {
+      if (event.type === "subagent_metrics") metrics = event.metrics;
+      else this.apply_entries(event);
+    }
     this.timeline.notify();
-    const next_state: SubagentSessionState = {
-      load_state: "ready",
-      model: snapshot.model,
-      context: snapshot.context,
-      usage: snapshot.usage,
-    };
-    if (!are_session_states_equal(this.state, next_state)) {
-      this.state = next_state;
-      this.emit_state();
-    }
-    this.set_token_speed(snapshot.tokenSpeed);
+    this.apply_metrics(metrics, snapshot.model);
   }
 
-  /** 应用增量指标：上下文与用量变化通知低频底栏，实时速度变化仅通知回合底栏数字。 */
-  public apply_metrics(metrics: AgentSubagentMetrics): void {
+  /** 高频指标只在上下文、用量或模型实际变化时通知共享底栏。 */
+  public apply_metrics(metrics: AgentSubagentMetrics, model = this.state.model): void {
+    const { context, usage, tokenSpeed } = metrics;
+    const previous = this.state;
     if (
-      this.state.context.tokens !== metrics.context.tokens ||
-      this.state.context.compactable !== metrics.context.compactable ||
-      !are_usages_equal(this.state.usage, metrics.usage)
+      previous.load_state !== "ready" ||
+      previous.model?.id !== model?.id ||
+      previous.model?.thinkingLevel !== model?.thinkingLevel ||
+      previous.context.tokens !== context.tokens ||
+      previous.context.compactable !== context.compactable ||
+      previous.usage.input !== usage.input ||
+      previous.usage.output !== usage.output ||
+      previous.usage.cacheRead !== usage.cacheRead ||
+      previous.usage.cacheWrite !== usage.cacheWrite
     ) {
-      this.state = {
-        ...this.state,
-        context: metrics.context,
-        usage: metrics.usage,
-      };
+      this.state = { load_state: "ready", model, context, usage };
       this.emit_state();
     }
-    this.set_token_speed(metrics.tokenSpeed);
+    this.set_token_speed(tokenSpeed);
   }
 
-  /** 将流式条目与指标增量写入局部存储。 */
-  public apply_stream_event(event: Exclude<AgentSubagentStreamEvent, { type: "resync" }>): void {
-    if (event.type === "metrics") {
+  /** 流式更新只通知对应切片。 */
+  public apply_stream_event(event: SubagentChange): void {
+    if (event.type === "subagent_metrics") {
       this.apply_metrics(event.metrics);
       return;
     }
-    if (event.type === "replace") this.timeline.replace(event.entries);
-    else this.timeline.update([event.entry]);
+    this.apply_entries(event);
     this.timeline.notify();
+  }
+
+  /** 删除或重排时整体替换，普通增量按条目身份追加或更新。 */
+  private apply_entries(event: Exclude<SubagentChange, { type: "subagent_metrics" }>): void {
+    if (event.type === "subagent_entries_replace") this.timeline.replace(event.entries);
+    else this.timeline.update([event.entry]);
   }
 
   /** 按回合与数值去重更新实时速度切片，避免重复广播相同速度。 */
@@ -163,44 +156,9 @@ export class AgentSubagentSessionStore {
   }
 }
 
-/** 比较两份累计用量快照是否字段全等。 */
-function are_usages_equal(a: AgentUsageSnapshot, b: AgentUsageSnapshot): boolean {
-  return (
-    a.input === b.input &&
-    a.output === b.output &&
-    a.cacheRead === b.cacheRead &&
-    a.cacheWrite === b.cacheWrite
-  );
-}
+type SubagentChange = Exclude<AgentSubagentStreamEvent, { type: "resync" }>;
 
-/** 比较两份低频会话切片是否无可见变化，用于保持引用稳定。 */
-function are_session_states_equal(a: SubagentSessionState, b: SubagentSessionState): boolean {
-  return (
-    a.load_state === b.load_state &&
-    a.model?.id === b.model?.id &&
-    a.model?.thinkingLevel === b.model?.thinkingLevel &&
-    a.context.tokens === b.context.tokens &&
-    a.context.compactable === b.context.compactable &&
-    are_usages_equal(a.usage, b.usage)
-  );
-}
-
-/** 按条目 ID 细粒度订阅子代理时间线，避免流式输出重绘已定稿条目。 */
-export function useSubagentEntry(
-  timeline: AgentTimelineStore,
-  id: string | null,
-): AgentEntry | undefined {
-  const subscribe = useCallback(
-    (listener: () => void) => timeline.subscribe_entry(id, listener),
-    [timeline, id],
-  );
-  const read = useCallback(() => timeline.entry(id), [timeline, id]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
-/**
- * 按需管理单只子代理的拉取与实时增量订阅；`subagent_id` 为 `null` 时零订阅、零状态分配。
- */
+/** 只订阅当前查看的子会话，重试或切换目标时释放上一轮订阅。 */
 export function useAgentSubagentSession(subagent_id: string | null): AgentSubagentSession | null {
   const { t } = useI18n();
   const chat_store = useContext(AgentChatStoreContext);
@@ -215,60 +173,47 @@ export function useAgentSubagentSession(subagent_id: string | null): AgentSubage
     push_error_toast(t("app.feedback.load_failed"), error);
   });
 
-  // 先订阅增量再拉全量，并用单调请求序号隔离并发 resync 回包，防止慢响应覆盖新状态。
   useEffect(() => {
     if (subagent_id === null || session_store === null || chat_store === null) return;
-    let cancelled = false;
-    let initial_loaded = false;
-    let load_seq = 0; // 单调递增请求序号，丢弃迟到的旧快照回包
-    const buffered: AgentSubagentStreamEvent[] = []; // 首屏快照返回前暂存的流式事件
+    let pending: SubagentChange[] | null = null; // 每次请求独占缓冲区，替换或卸载后迟到的回包自然失效
+    let failure_reported = false; // 连续自动补拉失败只提示一次，成功或手动重试后恢复提示
 
-    /** 拉取全量快照并在首次就绪后按序重放缓冲增量；静默重同步失败保留当前内容。 */
-    const load_snapshot = async (silent: boolean): Promise<void> => {
-      const request_seq = ++load_seq;
-      if (!silent) session_store.set_load_state("loading");
+    /** 首屏和补拉都可能收到比快照新的终帧，合并后再公开。补拉失败时保留已显示的内容。 */
+    const load_snapshot = async (): Promise<void> => {
+      const buffered: SubagentChange[] = [];
+      pending = buffered;
+      let snapshot: AgentSubagentSnapshot;
       try {
-        const snapshot = await chat_store.read_subagent(subagent_id);
-        if (cancelled || request_seq !== load_seq) return;
-        session_store.apply_snapshot(snapshot);
-        initial_loaded = true;
-        if (buffered.length > 0) {
-          let needs_resync = false;
-          for (const event of buffered.splice(0)) {
-            if (event.type === "resync") needs_resync = true;
-            else session_store.apply_stream_event(event);
-          }
-          if (needs_resync) void load_snapshot(true);
-        }
+        snapshot = await chat_store.read_subagent(subagent_id);
       } catch (error) {
-        if (cancelled || request_seq !== load_seq) return;
-        if (!silent) {
+        if (pending !== buffered) return;
+        pending = null;
+        if (session_store.read_state().load_state !== "ready")
           session_store.set_load_state("error");
-          notify_load_failed(error);
-        }
-      }
-    };
-
-    /** 将流式事件分发到重同步或局部存储增量入口。 */
-    const handle_stream_event = (event: AgentSubagentStreamEvent): void => {
-      if (event.type === "resync") {
-        void load_snapshot(true);
+        if (!failure_reported) notify_load_failed(error);
+        failure_reported = true;
         return;
       }
-      session_store.apply_stream_event(event);
+      if (pending !== buffered) return;
+      pending = null;
+      failure_reported = false;
+      session_store.apply_snapshot(snapshot, buffered);
     };
 
     const unsubscribe = chat_store.subscribe_subagent_events(subagent_id, (event) => {
-      if (!initial_loaded) {
-        buffered.push(event);
+      if (event.type === "resync") {
+        void load_snapshot();
         return;
       }
-      handle_stream_event(event);
+      pending?.push(event);
+      // 补拉期间继续显示实时变化，失败时也不会丢失已收到的增量。
+      if (session_store.read_state().load_state === "ready")
+        session_store.apply_stream_event(event);
     });
-
-    void load_snapshot(false);
+    session_store.set_load_state("loading");
+    void load_snapshot();
     return () => {
-      cancelled = true;
+      pending = null;
       unsubscribe();
     };
   }, [chat_store, reload_seq, session_store, subagent_id]);

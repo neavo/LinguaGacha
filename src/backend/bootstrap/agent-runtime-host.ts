@@ -47,7 +47,7 @@ export class AgentRuntimeHost {
   /** 装配工作区、共享执行环境、技能与工程 Agent 工厂；初始化失败自动逆序清理。 */
   public static async start(options: AgentRuntimeHostOptions): Promise<AgentRuntimeHost> {
     const { resources, appResources, unattended } = options;
-    const images = new AgentImageService(options.imageHost); // 先于 BackendServices 创建，供对话与 OneShot/批量请求共用宿主的 JPEG 发送转码能力
+    const images = new AgentImageService(options.imageHost); // 对话与批量请求共用宿主的 JPEG 转码缓存。
     const services = new BackendServices<AgentService>({
       proxyResolver: resources.proxyResolver,
       paths: resources.paths,

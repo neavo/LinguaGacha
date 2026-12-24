@@ -162,14 +162,5 @@ describe("workspace_run", () => {
       cause: script_err,
       errors: [script_err, refresh_err],
     });
-
-    // 受限子代理模式不传 `refresh_skills`，脚本可正常返回而不触发技能刷新。
-    const restricted = create_agent_workspace_run_tool({
-      run: async () => ({ images: [], execution: workspace_execution() }),
-      restricted: true,
-    });
-    await expect(
-      restricted.execute({ script: "1;" }, ...agent_tool_call("sub")),
-    ).resolves.toHaveProperty("details", workspace_execution());
   });
 });

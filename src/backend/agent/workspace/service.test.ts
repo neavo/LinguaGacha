@@ -414,65 +414,44 @@ describe("AgentWorkspaceService", () => {
     });
   });
 
-  it("并发 run 共用单飞快照、并行执行期间阻止 apply，受限模式独立落盘至专属目录", async () => {
+  it("子代理共享准备，取消单个等待者不影响并行脚本，全部退出后才能提交", async () => {
     const f = await create_fixture();
-    const first_entered = Promise.withResolvers<void>();
-    const second_entered = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const seen_requests: Array<{
-      restricted: boolean | undefined;
-      workDirectory: string | undefined;
-      scriptPath: string;
-    }> = [];
-
-    f.run.mockImplementation(async (req) => {
-      seen_requests.push({
-        restricted: req.restricted,
-        workDirectory: req.workDirectory,
-        scriptPath: req.scriptPath,
-      });
-      if (seen_requests.length === 1) first_entered.resolve();
-      else second_entered.resolve();
+    f.run.mockImplementation(async () => {
+      if (f.run.mock.calls.length === 2) entered.resolve();
       await release.promise;
       return workspace_execution();
     });
 
-    const signal = new AbortController().signal;
-    const first = f.service.run(
-      {
-        ...VALID_RUN,
-        subagent: { workDir: "work/subagents/yuzu-1" },
-      },
-      signal,
+    const cancel = new AbortController();
+    const first = f.service.run(VALID_RUN, cancel.signal);
+    const workDirs = ["work/subagents/one", "work/subagents/two"];
+    const scripts = Promise.all(
+      workDirs.map((workDir) =>
+        f.service.run({ ...VALID_RUN, subagent: { workDir } }, new AbortController().signal),
+      ),
     );
-    const second = f.service.run(
-      {
-        ...VALID_RUN,
-        subagent: { workDir: "work/subagents/serena-2" },
-      },
-      signal,
-    );
-    await Promise.all([first_entered.promise, second_entered.promise]);
+    cancel.abort();
+    await expect(first).rejects.toBe(cancel.signal.reason);
 
-    // 并行脚本执行期间，apply_workspace 必须明确被忙碌锁拒绝。
-    await expect(f.service.apply_workspace()).rejects.toMatchObject({
-      code: "runtime.busy",
-    });
-
-    release.resolve();
-    await Promise.all([first, second]);
-
-    expect(seen_requests).toHaveLength(2);
-    expect(seen_requests.every((r) => r.restricted === true)).toBe(true);
-    expect(
-      seen_requests.map((r) => r.workDirectory ?? "").sort((a, b) => a.localeCompare(b)),
-    ).toEqual([
-      path.join(f.active_path(), "work/subagents/serena-2"),
-      path.join(f.active_path(), "work/subagents/yuzu-1"),
-    ]);
-    for (const req of seen_requests) {
-      expect(req.scriptPath).toMatch(/^work\/subagents\/(yuzu-1|serena-2)\/runs\/.+\.mjs$/);
+    try {
+      await Promise.race([entered.promise, scripts]);
+      expect(f.read_asset_content).toHaveBeenCalledOnce();
+      await expect(f.service.apply_workspace()).rejects.toMatchObject({ code: "runtime.busy" });
+      for (const workDir of workDirs) {
+        const [request] = f.run.mock.calls.find(
+          ([req]) => req.workDirectory === path.join(f.workspace_root, workDir),
+        )!;
+        expect(path.posix.dirname(request.scriptPath)).toBe(`${workDir}/runs`);
+        expect(request.generateFiles).toBeUndefined();
+        expect(request.doing).toBeUndefined();
+      }
+    } finally {
+      release.resolve();
+      await scripts;
     }
+    await expect(f.service.apply_workspace()).resolves.toMatchObject({ status: "unchanged" });
   });
 });
 const quality_fp = (ws: string, kind: QualityRuleKind, id: string) =>

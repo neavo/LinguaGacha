@@ -1,5 +1,5 @@
 import type { JSX, ReactNode } from "react";
-import { ChevronsDownUp, Image, Wrench, type LucideIcon } from "lucide-react";
+import { ChevronsDownUp, Image, Wrench } from "lucide-react";
 import type {
   AgentEntryStatus,
   AgentToolEntry,
@@ -17,7 +17,6 @@ import {
   AGENT_STATUS_TONES,
 } from "@frontend/features/agent/agent-round-preview";
 import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
-import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import { StatusMark } from "@frontend/widgets/status-mark";
 import { format_agent_tool_label } from "./agent-tool-label";
 
@@ -60,10 +59,14 @@ function AgentSubagentToolEntry(props: {
   const subagent_activity = useAgentSubagentActivity(
     props.entry.status === "running" ? props.subagent.id : undefined,
   );
-  const label = t(SUBAGENT_PERSONA_LABEL_KEYS[props.subagent.persona]);
+  const label = t(`agent_page.subagent.personas.${props.subagent.persona}`);
   return (
     <AgentProcessEntry
-      leading={<AgentSubagentAvatar persona={props.subagent.persona} size="sm" />}
+      leading={
+        <span className="agent-process-entry__avatar" aria-hidden="true">
+          <AgentSubagentAvatar persona={props.subagent.persona} size="sm" />
+        </span>
+      }
       label={label}
       status={props.entry.status}
       status_label={t(AGENT_STATUS_LABEL_KEYS[props.entry.status])}
@@ -85,7 +88,7 @@ function AgentRegularToolEntry(props: { entry: AgentToolEntry; on_open: () => vo
   const label = format_agent_tool_label(props.entry.toolName, props.entry.input);
   return (
     <AgentProcessEntry
-      icon={Wrench}
+      leading={<Wrench className="agent-process-entry__icon" aria-hidden="true" />}
       label={label}
       status={props.entry.status}
       status_label={t(AGENT_STATUS_LABEL_KEYS[props.entry.status])}
@@ -111,7 +114,7 @@ export function AgentContextCompactionEntry(props: {
   const label = retry && props.compact_available ? t("agent_page.compaction.retry") : status_label;
   return (
     <AgentProcessEntry
-      icon={ChevronsDownUp}
+      leading={<ChevronsDownUp className="agent-process-entry__icon" aria-hidden="true" />}
       label={label}
       status={props.entry.status}
       status_label={status_label}
@@ -124,8 +127,7 @@ export function AgentContextCompactionEntry(props: {
 
 /** 两类过程共用骨架与耗时，业务入口提供整行动作及其原生按钮语义。 */
 function AgentProcessEntry(props: {
-  icon?: LucideIcon;
-  leading?: ReactNode;
+  leading: ReactNode;
   label: string;
   status: AgentEntryStatus;
   status_label: string;
@@ -140,18 +142,11 @@ function AgentProcessEntry(props: {
     has_popup?: "dialog";
   } | null;
 }): JSX.Element {
-  const Icon = props.icon;
   const action_label =
     props.image_label === undefined ? props.label : `${props.label} · ${props.image_label}`;
   const content = (
     <>
-      {props.leading ? (
-        <span className="agent-process-entry__avatar" aria-hidden="true">
-          {props.leading}
-        </span>
-      ) : Icon ? (
-        <Icon className="agent-process-entry__icon" aria-hidden="true" />
-      ) : null}
+      {props.leading}
       <span className="agent-process-entry__content">
         <span
           className="agent-process-entry__label"

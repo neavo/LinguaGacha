@@ -63,6 +63,7 @@ describe("AgentWorkspaceRuntimeApi 数据与技能原语", () => {
 
   it("writeChanges 自动创建父目录并支持覆写、追加与空集合", async () => {
     const ws = create_api();
+    expect.assert(ws.writeChanges);
     const target = path.join(directory, ws.contract.changes.items!.updates!.path);
     const first = { item_id: 1, fp: "a", dst: "译" };
     const second = { item_id: 2, fp: "b", dst: "文" };
@@ -92,29 +93,5 @@ describe("AgentWorkspaceRuntimeApi 数据与技能原语", () => {
     );
     expect(() => ws.skillPath("missing")).toThrow();
     expect(() => ws.skillPath("demo", "../escape.js")).toThrow();
-  });
-
-  it("受限子代理模式硬移除写回与状态汇报接口，仅保留只读数据集、看图与专属目录", async () => {
-    const work_dir = path.join(directory, "work", "subagents", "yuzu-1");
-    const emit_image = vi.fn(async () => undefined);
-    const ws = create_agent_workspace_runtime_api({
-      skillDirectories: {},
-      userSkillDirectory: path.join(directory, "user-skills"),
-      fontsDirectory: path.join(directory, "fonts"),
-      modelsDirectory: path.join(directory, "models"),
-      acquireResource: vi.fn(),
-      emitImage: emit_image,
-      workDirectory: work_dir,
-      restricted: true,
-    });
-
-    expect(ws.workDirectory).toBe(work_dir);
-    expect("writeChanges" in ws).toBe(false);
-    expect("setDoing" in ws).toBe(false);
-    expect("generateFiles" in ws).toBe(false);
-    expect(typeof ws.readDataset).toBe("function");
-    expect(typeof ws.iterDataset).toBe("function");
-    await ws.emitImage("work/preview.png");
-    expect(emit_image).toHaveBeenCalledOnce();
   });
 });

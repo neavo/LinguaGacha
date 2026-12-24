@@ -12,13 +12,6 @@ export const AGENT_SUBAGENT_PERSONA_IDS = ["yuzu", "serena", "rin", "ruri"] as c
 export type AgentSubagentPersonaId = (typeof AGENT_SUBAGENT_PERSONA_IDS)[number];
 export const AGENT_SUBAGENT_MAX_CONCURRENCY = AGENT_SUBAGENT_PERSONA_IDS.length; // 单工程最大并发子代理数（与主控共 5 个）
 
-const PERSONA_SET: ReadonlySet<string> = new Set(AGENT_SUBAGENT_PERSONA_IDS); // O(1) 校验持久化与外部输入的角色身份
-
-/** 校验持久化或跨层载荷中的角色身份。 */
-export function is_agent_subagent_persona_id(value: unknown): value is AgentSubagentPersonaId {
-  return typeof value === "string" && PERSONA_SET.has(value);
-}
-
 /** 主对话工具条目与工作区选中态共用的子代理身份，供历史回看直达与组头展示。 */
 export type AgentSubagentIdentity = JsonRecord & {
   id: string; // 子会话 ID 的字符串形式

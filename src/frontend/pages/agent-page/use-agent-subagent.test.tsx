@@ -50,68 +50,49 @@ describe("AgentSubagentSessionStore", () => {
     const store = new AgentSubagentSessionStore();
     const on_state = vi.fn();
     const on_speed = vi.fn();
-    const unsub_state = store.subscribe_state(on_state);
-    const unsub_speed = store.subscribe_speed(on_speed);
-
     const snap = make_snapshot();
     store.apply_snapshot(snap);
-    expect(on_state).toHaveBeenCalledTimes(1);
-    expect(on_speed).toHaveBeenCalledTimes(1);
-    expect(store.read_state().load_state).toBe("ready");
-    expect(store.read_speed()).toEqual(snap.tokenSpeed);
+    store.subscribe_state(on_state);
+    store.subscribe_token_speed(on_speed);
 
-    // 1. 仅 250ms 实时速度变化时，只通知速度订阅者，绝不触发底栏低频状态重渲染。
     const speed_only: AgentSubagentMetrics = {
       context: { ...snap.context },
       usage: { ...snap.usage },
       tokenSpeed: { roundId: "sub:42:prompt", tokensPerSecond: 88.25 },
     };
     store.apply_metrics(speed_only);
-    expect(on_state).toHaveBeenCalledTimes(1);
-    expect(on_speed).toHaveBeenCalledTimes(2);
-
-    // 2. 相同指标与速度重复到达时保持静默。
     store.apply_metrics(speed_only);
-    expect(on_state).toHaveBeenCalledTimes(1);
-    expect(on_speed).toHaveBeenCalledTimes(2);
+    expect(on_state).not.toHaveBeenCalled();
+    expect(on_speed).toHaveBeenCalledOnce();
 
-    // 3. 上下文或累计用量变化才通知低频状态订阅者。
     store.apply_metrics({
       context: { tokens: 16_000, compactable: false },
       usage: { input: 9_000, output: 2_000, cacheRead: 2_500, cacheWrite: 0 },
       tokenSpeed: speed_only.tokenSpeed,
     });
-    expect(on_state).toHaveBeenCalledTimes(2);
-    expect(on_speed).toHaveBeenCalledTimes(2);
-
-    unsub_state();
-    unsub_speed();
+    expect(on_state).toHaveBeenCalledOnce();
+    expect(on_speed).toHaveBeenCalledOnce();
   });
 });
 
 describe("useAgentSubagentSession", () => {
-  let host: HTMLDivElement | null = null;
-  let root: Root | null = null;
+  let root: Root;
+  let current: AgentSubagentSession | null;
 
   beforeEach(() => {
+    root = createRoot(document.createElement("div"));
     push_error_toast.mockReset();
   });
 
   afterEach(async () => {
-    await act(async () => root?.unmount());
-    host?.remove();
-    host = null;
-    root = null;
+    await act(async () => root.unmount());
   });
 
-  /** 挂载消费 Hook 的探针并持续回传最新会话句柄。 */
-  function Probe(props: {
-    subagent_id: string | null;
-    on_session: (session: AgentSubagentSession | null) => void;
-  }): null {
-    const session = useAgentSubagentSession(props.subagent_id);
+  /** 仅记录 React 已提交的会话状态。 */
+  function Probe({ id }: { id: string | null }): null {
+    const session = useAgentSubagentSession(id);
     useEffect(() => {
-      props.on_session(session);
+      current = session;
     });
     return null;
   }
@@ -135,27 +116,20 @@ describe("useAgentSubagentSession", () => {
     return { store, subscribe, emit };
   }
 
-  async function render_probe(
-    store: AgentChatStore,
-    subagent_id: string | null,
-    on_session: (session: AgentSubagentSession | null) => void,
-  ): Promise<void> {
-    if (host === null) {
-      host = document.body.appendChild(document.createElement("div"));
-      root = createRoot(host);
-    }
+  /** 切换查看目标时复用对话页实例。 */
+  async function render_probe(store: AgentChatStore, id: string | null): Promise<void> {
     await act(async () =>
-      root?.render(
+      root.render(
         <LocaleProvider locale="zh-CN">
-          <AgentChatStoreContext.Provider value={store}>
-            <Probe subagent_id={subagent_id} on_session={on_session} />
-          </AgentChatStoreContext.Provider>
+          <AgentChatStoreContext value={store}>
+            <Probe id={id} />
+          </AgentChatStoreContext>
         </LocaleProvider>,
       ),
     );
   }
 
-  it("未选中子代理时零订阅零拉取；激活后缓冲首屏前增量、并发 resync 丢弃慢回包并支持失败重试", async () => {
+  it("首次拉取和补拉都保留期间到达的增量，并发补拉只接收最新响应", async () => {
     const first_load = Promise.withResolvers<AgentSubagentSnapshot>();
     const stale_resync = Promise.withResolvers<AgentSubagentSnapshot>();
     const latest_resync = Promise.withResolvers<AgentSubagentSnapshot>();
@@ -163,29 +137,22 @@ describe("useAgentSubagentSession", () => {
       .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
       .mockReturnValueOnce(first_load.promise)
       .mockReturnValueOnce(stale_resync.promise)
-      .mockReturnValueOnce(latest_resync.promise)
-      .mockRejectedValueOnce(new Error("network down"))
-      .mockResolvedValueOnce(make_snapshot({ context: { tokens: 30_000, compactable: false } }));
+      .mockReturnValueOnce(latest_resync.promise);
 
     const { store, subscribe, emit } = create_store(read_subagent);
-    let current: AgentSubagentSession | null = null;
-    const on_session = (s: AgentSubagentSession | null) => {
-      current = s;
-    };
-
-    // 1. subagent_id 为 null 时零订阅、零请求。
-    await render_probe(store, null, on_session);
+    await render_probe(store, null);
     expect(current).toBeNull();
     expect(subscribe).not.toHaveBeenCalled();
     expect(read_subagent).not.toHaveBeenCalled();
 
-    // 2. 激活后先订阅再拉全量；首屏返回前到达的流式条目与指标应被缓冲并按序重放。
-    await render_probe(store, "42", on_session);
+    // 首屏就绪前收到的条目与指标必须在快照之后生效。
+    await render_probe(store, "42");
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(current!.load_state).toBe("loading");
 
     emit({
-      type: "upsert",
+      type: "subagent_entry_upsert",
+      subagentId: "42",
       entry: {
         kind: "assistant_message",
         id: "sub:42:assistant:1",
@@ -195,7 +162,8 @@ describe("useAgentSubagentSession", () => {
       },
     });
     emit({
-      type: "metrics",
+      type: "subagent_metrics",
+      subagentId: "42",
       metrics: {
         context: { tokens: 18_000, compactable: false },
         usage: { input: 9_000, output: 2_000, cacheRead: 2_000, cacheWrite: 0 },
@@ -206,37 +174,47 @@ describe("useAgentSubagentSession", () => {
     await act(async () => first_load.resolve(make_snapshot()));
     expect(current!.load_state).toBe("ready");
     expect(current!.context.tokens).toBe(18_000);
-    expect(current!.store.read_speed()?.tokensPerSecond).toBe(75);
+    expect(current!.store.get_token_speed()?.tokensPerSecond).toBe(75);
     expect(current!.store.timeline.entry("sub:42:assistant:1")).toBeDefined();
 
-    // 3. 并发两次 resync：较新的响应先返回，滞后的旧响应必须按请求序号丢弃而不覆盖新快照。
+    // 连续两次补拉，新请求先返回。
     await act(async () => {
       emit({ type: "resync" });
       emit({ type: "resync" });
     });
     expect(read_subagent).toHaveBeenCalledTimes(3);
 
+    // 补拉期间到达的终帧不能被稍后返回的快照抹掉。
+    const finished = { ...base_prompt, status: "success" as const, endedAt: 2_000 };
+    await act(async () =>
+      emit({ type: "subagent_entry_upsert", subagentId: "42", entry: finished }),
+    );
     await act(async () =>
       latest_resync.resolve(make_snapshot({ context: { tokens: 24_000, compactable: false } })),
     );
+    expect(current!.store.timeline.entry(base_prompt.id)?.status).toBe("success");
     expect(current!.context.tokens).toBe(24_000);
 
     await act(async () =>
       stale_resync.resolve(make_snapshot({ context: { tokens: 9_999, compactable: false } })),
     );
     expect(current!.context.tokens).toBe(24_000);
+  });
 
-    // 4. 切换子代理失败时提示错误 Toast 并进入 error 态，调用 retry() 后可恢复。
-    await render_probe(store, "99", on_session);
-    await vi.waitFor(() => {
-      expect(current!.load_state).toBe("error");
-      expect(push_error_toast).toHaveBeenCalledOnce();
-    });
-
+  it("连续补拉失败只提示一次，重试成功后保留已有内容并恢复提示", async () => {
+    const read = vi.fn().mockRejectedValue(new Error("network down"));
+    const { store, emit } = create_store(read);
+    const resync = () => act(async () => emit({ type: "resync" }));
+    await render_probe(store, "42");
+    expect(current!.load_state).toBe("error");
+    await resync();
+    expect(push_error_toast).toHaveBeenCalledOnce();
+    read.mockResolvedValueOnce(make_snapshot());
     await act(async () => current!.retry());
-    await vi.waitFor(() => {
-      expect(current!.load_state).toBe("ready");
-      expect(current!.context.tokens).toBe(30_000);
-    });
+    await resync();
+    await resync();
+    expect(current!.load_state).toBe("ready");
+    expect(current!.store.timeline.entry(base_prompt.id)).toEqual(base_prompt);
+    expect(push_error_toast).toHaveBeenCalledTimes(2);
   });
 });

@@ -46,6 +46,7 @@ import {
   type AgentInputCommandAck,
   type AgentTokenSpeedSnapshot,
   type AgentRunOutputSnapshot,
+  type AgentRunOutput,
   type AgentCompletedRoundSnapshot,
   type AgentMessageInput,
   type AgentQueuedInput,
@@ -231,7 +232,7 @@ export class AgentService {
     snapshot: null,
   }; // 主会话实时测速槽，跨轮次复用并在每轮启动与关闭时重置
   private readonly subagent_speeds = new Map<string, SpeedTrackerSlot>(); // 仅活跃子代理持有的独立测速槽，结算即释放
-  private readonly published_subagent_metrics = new Map<string, AgentSubagentMetrics>(); // 仅缓存活跃子代理已广播指标用于变更消重
+  private readonly published_subagent_metrics = new Map<ConversationId, AgentSubagentMetrics>(); // 仅缓存活跃子代理已广播指标用于变更消重
   private run_outputs: AgentRunOutputSnapshot = EMPTY_AGENT_RUN_OUTPUTS; // 冻结映射，仅属运行态；按条目 ID 隔离主控与并发子代理尾行。
   private completed_round: AgentCompletedRoundSnapshot | null = null; // 收尾前暂存结果，随空闲状态一起发布。
   private readonly store: AgentChatStorage;
@@ -353,10 +354,9 @@ export class AgentService {
     this.assert_available();
     const chatId = this.chat_id;
     const chat = this.chat;
-    const image =
-      subagent_id && subagent_id !== ""
-        ? await chat?.read_subagent_tool_image(subagent_id, entry_id, index)
-        : chat?.view.read_tool_image(entry_id, index);
+    const image = subagent_id
+      ? await chat?.read_subagent_tool_image(subagent_id, entry_id, index)
+      : chat?.view.read_tool_image(entry_id, index);
     this.assert_chat_identity(chatId);
     if (image === undefined) throw new AppErrors.AppError("file.not_found");
     return { bytes: Buffer.from(image.data, "base64"), mime: image.mimeType };
@@ -447,14 +447,21 @@ export class AgentService {
   /** 快照由相同的提交事实投影，调用者只能取得独立值。 */
   public get_snapshot(): AgentChatSnapshot {
     this.assert_available();
-    const { skills, subagents, ...fields } = this.read_fields();
-    return structuredClone({
+    return structuredClone(this.snapshot(this.read_fields(), this.chat?.entries ?? []));
+  }
+
+  /** 初始拉取和整帧广播共享同一快照结构。 */
+  private snapshot(
+    fields: AgentChatFields,
+    entries: AgentChatSnapshot["entries"],
+  ): AgentChatSnapshot {
+    return {
       ...fields,
-      skills: [...skills],
-      subagents: [...subagents],
+      skills: [...fields.skills],
+      subagents: [...fields.subagents],
       revision: this.revision,
-      entries: this.chat?.entries ?? [],
-    });
+      entries,
+    };
   }
 
   /** 运行在完成取消与收尾前仍占用工程。 */
@@ -483,55 +490,33 @@ export class AgentService {
     };
   }
 
-  /** 为运行中子代理叠加脚本实时输出尾行；无动态覆盖时直接复用原数组引用。 */
+  /** 仅在脚本有实时输出时补充摘要，工具名称由时间线提供。 */
   private read_subagents(): readonly AgentSubagentSummary[] {
     const chat = this.chat;
-    if (chat === null || chat.subagents.length === 0) return EMPTY_AGENT_SUBAGENTS;
-    let next: AgentSubagentSummary[] | null = null;
-    for (let index = 0; index < chat.subagents.length; index++) {
-      const item = chat.subagents[index]!;
-      if (item.status !== "running") continue;
-      const runningTool = chat.view.liveSubagents
+    if (chat === null) return EMPTY_AGENT_SUBAGENTS;
+    if (this.run_outputs === EMPTY_AGENT_RUN_OUTPUTS) return chat.subagents;
+    return chat.subagents.map((item) => {
+      if (item.status !== "running") return item;
+      const tool = chat.view.liveSubagents
         .get(Number(item.id) as ConversationId)
         ?.current_running_tool();
-      if (runningTool === undefined || runningTool === null) continue;
-      const line = this.run_outputs[runningTool.entryId]?.line;
-      const activity = line ? `${runningTool.toolName} · ${line}` : runningTool.toolName;
-      if (activity === item.activity) continue;
-      next ??= [...chat.subagents];
-      next[index] = { ...item, activity };
-    }
-    return next ?? chat.subagents;
+      if (!tool) return item;
+      const line = this.run_outputs[tool.entryId]?.line;
+      return line ? { ...item, activity: `${tool.toolName} · ${line}` } : item;
+    });
   }
 
-  /** 增删单条在途脚本尾行输出并保持映射引用不可变。 */
-  private set_run_output(
-    entry_id: string,
-    tail: { stdout: string; stderr: string; line: string } | null,
-  ): void {
-    if (tail === null) {
-      if (!Object.hasOwn(this.run_outputs, entry_id)) return;
-      const next = { ...this.run_outputs };
-      delete next[entry_id];
-      this.run_outputs =
-        Object.keys(next).length === 0 ? EMPTY_AGENT_RUN_OUTPUTS : Object.freeze(next);
-      this.publish_snapshot();
-      return;
-    }
-    const previous = this.run_outputs[entry_id];
-    if (
-      previous !== undefined &&
-      previous.stdout === tail.stdout &&
-      previous.stderr === tail.stderr &&
-      previous.line === tail.line
-    )
-      return;
-    this.run_outputs = Object.freeze({
-      ...this.run_outputs,
-      [entry_id]: Object.freeze({ entryId: entry_id, ...tail }),
-    });
+  /** 按工具条目替换日志尾行，脚本退出时只清除自己的输出。 */
+  private set_run_output(entry_id: string, tail: AgentRunOutput | null): void {
+    if (tail === null && !Object.hasOwn(this.run_outputs, entry_id)) return;
+    const next = { ...this.run_outputs };
+    if (tail === null) delete next[entry_id];
+    else next[entry_id] = Object.freeze({ ...tail });
+    this.run_outputs =
+      Object.keys(next).length === 0 ? EMPTY_AGENT_RUN_OUTPUTS : Object.freeze(next);
     this.publish_snapshot();
   }
+
   /** 已有对话独立持有主控模型与思考等级；运行中修改只影响下一轮，不改写全局默认。 */
   public select_model(request: JsonRecord): Promise<AgentCommandAck> {
     return this.with_ack(async () => {
@@ -1449,7 +1434,7 @@ export class AgentService {
       models,
       commonTools: [create_agent_read_skill_tool(() => this.skills.get_current())],
       tools: this.create_tools(chat_id),
-      subagentTools: [this.create_subagent_workspace_run_tool()],
+      subagentTools: [this.create_workspace_run_tool("subagent")],
       continueText: () => this.read_continue_text(),
       systemPrompt: () => {
         const override = this.settings.read_setting().agent_personality;
@@ -1458,7 +1443,7 @@ export class AgentService {
           typeof override === "string" ? override : resources.defaultPersonality,
         );
       },
-      subagentPrompt: () => resources.subagentPrompt,
+      subagentPrompt: resources.subagentPrompt,
       unattended: this.options.unattended,
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
       searchPrompt: () =>
@@ -1469,7 +1454,7 @@ export class AgentService {
       onChange: () => this.publish_snapshot(),
       onModelEvent: (event, subagentId) => this.observe_model(event, subagentId),
       onCloseProviderSession: async (sessionId) => {
-        await this.options.acp?.streams.close_provider_session(sessionId);
+        await this.options.acp?.streams.close_provider_session(chat_id, sessionId);
       },
       onClosing: (closing) => {
         if (this.chat === closing) this.questions.reset();
@@ -1478,46 +1463,61 @@ export class AgentService {
     return chat;
   }
 
-  /** 子代理受限版脚本工具：限定写入专属目录，屏蔽 `doing` 与 `generateFiles`，跳过技能刷新。 */
-  private create_subagent_workspace_run_tool() {
+  /** 同一执行入口按工具注册身份分配权限，受限会话缺少目录时必须拒绝运行。 */
+  private create_workspace_run_tool(owner: "main" | "subagent") {
+    const restricted = owner === "subagent";
     return create_agent_workspace_run_tool({
-      restricted: true,
+      ...(restricted ? { restricted: true } : { refresh_skills: () => this.skills.refresh() }),
       run: async ({ script, timeoutMs, callId, conversationId }, signal) => {
         const execution = this.require_execution();
         const chat = this.require_chat();
-        const subagent = chat.read_running_subagent(conversationId, callId);
-        if (subagent === null) throw new AppErrors.AppError("runtime.internal_invariant");
-        const entry_id = subagent.entryId;
+        const subagent = restricted ? chat.view.liveSubagents.get(conversationId) : undefined;
+        if (restricted && !subagent) throw new AppErrors.AppError("runtime.internal_invariant");
+        // 工具入口先等待投影完成，主会话和子会话按各自的条目身份隔离实时输出。
+        const entry_id = (subagent ?? chat.view).tool_entry_id(callId);
+        if (!entry_id) throw new AppErrors.AppError("runtime.internal_invariant");
         const search = create_search_port(this.settings.read_setting());
         try {
           return await this.workspace.run(
             {
               script,
               timeoutMs,
-              subagent: { workDir: subagent.workDir },
               ...(search === undefined ? {} : { search }),
-              ...(entry_id === undefined
-                ? {}
+              ...(subagent
+                ? { subagent: { workDir: subagent.start.workDir } }
                 : {
-                    output: (tail) => {
-                      if (
-                        this.execution !== execution ||
-                        execution.controller.signal.aborted ||
-                        signal.aborted
-                      )
-                        return;
-                      this.set_run_output(entry_id, tail);
+                    doing: async (text: string | null) => {
+                      signal.throwIfAborted();
+                      this.assert_execution(execution);
+                      await chat.change((state) => {
+                        signal.throwIfAborted();
+                        this.assert_execution(execution);
+                        state.doing = text;
+                      });
+                    },
+                    onFilesGenerated: () => {
+                      execution.filesExported = true;
                     },
                   }),
+              output: (tail) => {
+                if (
+                  this.execution !== execution ||
+                  execution.controller.signal.aborted ||
+                  signal.aborted
+                )
+                  return;
+                this.set_run_output(entry_id, tail);
+              },
             },
             signal,
           );
         } finally {
-          if (entry_id !== undefined) this.set_run_output(entry_id, null);
+          this.set_run_output(entry_id, null);
         }
       },
     });
   }
+
   /** 产品工具复用后端服务与当前租约，统一经过错误和参数边界。 */
   private create_tools(chat_id: string) {
     return [
@@ -1611,47 +1611,7 @@ export class AgentService {
         }
       }),
       create_agent_ask_user_tool(this.questions),
-      create_agent_workspace_run_tool({
-        run: async ({ script, timeoutMs, callId }, signal) => {
-          const execution = this.require_execution();
-          const entry_id = this.require_chat().view.tool_entry_id(callId)!; // 工具入口已等待投影完成
-          const search = create_search_port(this.settings.read_setting());
-          try {
-            return await this.workspace.run(
-              {
-                script,
-                timeoutMs,
-                ...(search === undefined ? {} : { search }),
-                doing: async (text) => {
-                  signal.throwIfAborted();
-                  this.assert_execution(execution);
-                  await this.require_chat().change((state) => {
-                    signal.throwIfAborted();
-                    this.assert_execution(execution);
-                    state.doing = text;
-                  });
-                },
-                output: (tail) => {
-                  if (
-                    this.execution !== execution ||
-                    execution.controller.signal.aborted ||
-                    signal.aborted
-                  )
-                    return;
-                  this.set_run_output(entry_id, tail);
-                },
-                onFilesGenerated: () => {
-                  execution.filesExported = true;
-                },
-              },
-              signal,
-            );
-          } finally {
-            this.set_run_output(entry_id, null);
-          }
-        },
-        refresh_skills: () => this.skills.refresh(),
-      }),
+      this.create_workspace_run_tool("main"),
       create_agent_workspace_apply_tool(this.workspace),
       create_agent_subagent_tool((prompts, api, signal) =>
         this.run_subagent_batch(prompts, api, signal),
@@ -1668,61 +1628,46 @@ export class AgentService {
     const execution = this.require_execution();
     this.runtime_gate.assert_agent_runtime(execution.lease);
     const personas = pick_subagent_personas(prompts.length); // 同批不重样角色分配
-    // 遵循执行内配置固定：整批固化当前轮次实际生效的模型绑定，不受运行中切模影响。
-    const active_model: AgentChatModelBinding | null =
-      this.model_config === null
-        ? null
-        : {
-            id: this.model_config.id,
-            thinkingLevel: this.model_config.thinking.level,
-          };
+    // 运行中切模只影响下一轮，子会话必须沿用本轮实际生效的配置。
+    const { id, thinking } = this.model_config!;
+    const model = { id, thinkingLevel: thinking.level };
+    const jobs = prompts.map((prompt, batchIndex) => {
+      const persona = personas[batchIndex]!;
+      const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${persona}-${random_id()}`;
+      return { prompt, batchIndex, persona, workDir };
+    });
+    // 取消也要等全批完成终态落盘与进程回收，普通故障只影响对应的结果。
     const settled = await Promise.allSettled(
-      prompts.map(async (prompt, batchIndex): Promise<AgentSubagentToolResult> => {
-        const persona = personas[batchIndex]!;
-        const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${persona}-${random_id().slice(0, 8)}`;
-        try {
-          const workDirAbs = await this.workspace.ensure_subagent_directory(workDir);
-          // 目录创建为异步边界，真正启动子会话前再次核对运行身份与取消信号。
-          this.assert_execution(execution);
-          signal.throwIfAborted();
-          return await this.require_chat().run_subagent({
-            prompt,
-            batchIndex,
-            api,
-            persona,
-            workDir,
-            workDirAbs,
-            signal,
-            model: active_model,
-            finishSpeed: (subagentId) => this.finish_subagent_speed(subagentId),
-          });
-        } catch (error) {
-          if (
-            is_agent_cancellation(error, signal) ||
-            is_agent_cancellation(error, execution.controller.signal)
-          ) {
-            throw error;
-          }
-          // 单只非取消异常收敛为该项失败回执，避免提前打断同批其他运行中的子代理。
-          return {
-            status: "failed",
-            agent: persona,
-            work_dir: workDir,
-            result: "",
-            error: error instanceof Error ? error.message : String(error),
-          };
-        }
+      jobs.map(async (job) => {
+        const workDirAbs = await this.workspace.ensure_subagent_directory(job.workDir);
+        this.assert_execution(execution);
+        signal.throwIfAborted();
+        return this.require_chat().run_subagent({
+          ...job,
+          api,
+          workDirAbs,
+          signal,
+          model,
+          finishSpeed: (subagentId) => this.finish_subagent_speed(subagentId),
+        });
       }),
     );
-    // 取消时等待全批子会话完成终态落盘与进程回收后再统一上抛取消信号。
     signal.throwIfAborted();
-    const results: AgentSubagentToolResult[] = [];
-    for (const outcome of settled) {
-      if (outcome.status === "fulfilled") results.push(outcome.value);
-      else throw outcome.reason;
-    }
-    return results;
+    return settled.map((outcome, index) => {
+      if (outcome.status === "fulfilled") return outcome.value;
+      const error: unknown = outcome.reason;
+      if (is_agent_cancellation(error, execution.controller.signal)) throw error;
+      const { persona, workDir } = jobs[index]!;
+      return {
+        status: "failed",
+        agent: persona,
+        work_dir: workDir,
+        result: "",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    });
   }
+
   /** 每个可见增量参与对应会话的测速统计，主控与并发子代理共用同一套采样与发布节奏。 */
   private observe_model(event: AssistantMessageEvent, subagent_id: string | null): void {
     const execution = this.execution;
@@ -1785,6 +1730,25 @@ export class AgentService {
     return average;
   }
 
+  /** 子会话独立发布指标，结束后释放上次广播的快照。 */
+  private append_subagent_metrics(changes: AgentChatChange[]): void {
+    const view = this.chat?.view;
+    if (!view) return;
+    for (const id of this.published_subagent_metrics.keys()) {
+      if (!view.liveSubagents.has(id)) this.published_subagent_metrics.delete(id);
+    }
+    for (const [id, child] of view.liveSubagents) {
+      const metrics: AgentSubagentMetrics = {
+        context: child.context,
+        usage: view.read_conversation_usage(id),
+        tokenSpeed: this.subagent_speeds.get(child.id)?.snapshot ?? null,
+      };
+      if (isDeepStrictEqual(metrics, this.published_subagent_metrics.get(id))) continue;
+      this.published_subagent_metrics.set(id, metrics);
+      changes.push({ type: "subagent_metrics", subagentId: child.id, metrics });
+    }
+  }
+
   /** 投影直接提供条目变化。这里只比较会话控制字段与活跃子代理指标。 */
   private publish_snapshot(force = false): void {
     if (this.disposed || (this.chat === null && this.pending_chat_id === null)) return;
@@ -1798,13 +1762,10 @@ export class AgentService {
       const event: AgentChatEvent = {
         type: "snapshot_seed",
         revision: this.revision,
-        snapshot: {
-          ...fields,
-          skills: [...fields.skills],
-          subagents: [...fields.subagents],
-          revision: this.revision,
-          entries: this.chat?.entries ?? [],
-        },
+        snapshot: this.snapshot(
+          fields,
+          timeline?.replace ? timeline.entries : (this.chat?.entries ?? []),
+        ),
       };
       this.publish_event(event);
     } else {
@@ -1832,32 +1793,7 @@ export class AgentService {
           }
         }
       }
-      const chat = this.chat;
-      if (chat !== null && chat.view.liveSubagents.size > 0) {
-        const live_ids = new Set<string>();
-        for (const subView of chat.view.liveSubagents.values()) {
-          live_ids.add(subView.id);
-          const metrics: AgentSubagentMetrics = {
-            context: subView.context,
-            usage: chat.view.read_conversation_usage(subView.conversationId),
-            tokenSpeed: this.subagent_speeds.get(subView.id)?.snapshot ?? null,
-          };
-          if (!isDeepStrictEqual(metrics, this.published_subagent_metrics.get(subView.id))) {
-            // `context / usage / tokenSpeed` 均为不可变值快照，无需深拷贝即可安全缓存与广播。
-            this.published_subagent_metrics.set(subView.id, metrics);
-            changes.push({
-              type: "subagent_metrics",
-              subagentId: subView.id,
-              metrics,
-            });
-          }
-        }
-        for (const id of this.published_subagent_metrics.keys()) {
-          if (!live_ids.has(id)) this.published_subagent_metrics.delete(id);
-        }
-      } else {
-        this.published_subagent_metrics.clear();
-      }
+      this.append_subagent_metrics(changes);
       if (fields.completedRound !== previous.completedRound)
         changes.push({ type: "completed_round", completedRound: fields.completedRound });
       for (const entry of timeline?.entries ?? []) changes.push({ type: "entry_upsert", entry });

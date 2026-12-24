@@ -48,7 +48,10 @@ describe("CLIJsonStatusReporter", () => {
       { type: "entry_upsert", entry: tool },
       {
         type: "run_output",
-        runOutput: { s: { entryId: "s", line: "1/2", stdout: "", stderr: "" } },
+        runOutput: {
+          s: { line: "1/2", stdout: "", stderr: "" },
+          t: { line: "1/2", stdout: "", stderr: "" },
+        },
       },
       {
         type: "entry_upsert",
@@ -66,7 +69,8 @@ describe("CLIJsonStatusReporter", () => {
       { type: "assistant", text: "完成" },
       { type: "tool", id: "t", status: "running", input: "{}" },
       { type: "tool", id: "t", status: "success", output: ["selected"], duration_ms: 5 },
-      { type: "progress", kind: "script_output", line: "1/2" },
+      { type: "progress", kind: "script_output", entry_id: "s", line: "1/2" },
+      { type: "progress", kind: "script_output", entry_id: "t", line: "1/2" },
       { type: "progress", kind: "compaction", status: "running" },
       { type: "finished", status: "error", summary: "完成", error: { code: "file.not_found" } },
     ]);

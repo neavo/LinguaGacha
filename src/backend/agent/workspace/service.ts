@@ -3,7 +3,11 @@ import path from "node:path";
 import type { BatchTranslationTargetSnapshot } from "../../../domain/batch-translation";
 import { type JsonRecord } from "../../../domain/json";
 import { default_native_fs, type NativeFs } from "../../../native/native-fs";
-import type { AgentFileAttachment, AgentWorkspaceLinkResult } from "../../../shared/agent";
+import type {
+  AgentFileAttachment,
+  AgentRunOutput,
+  AgentWorkspaceLinkResult,
+} from "../../../shared/agent";
 import { AGENT_IMAGE_INPUT_MAX_BYTES, type AgentImage } from "../../../shared/agent-image";
 import type { AgentFileCandidate } from "../../../shared/agent-reference";
 import type { AgentFile } from "../../../shared/agent-workspace-file";
@@ -30,12 +34,13 @@ import type { ProofreadingQueryService } from "../../proofreading/proofreading-q
 import type { ProjectOperationGate } from "../../runtime-operation-gate";
 import type { AgentImageService } from "../agent-image-service";
 import type { AgentPackageSources } from "../package-source";
-import { watch_agent_process_output, type AgentProcessOutputTail } from "../process-output";
+import { watch_agent_process_output } from "../process-output";
 import { is_agent_cancellation } from "../tool-definition";
 import { create_image_output, summarize_images } from "../tools/emit-image";
 import { create_file_generator } from "../tools/generate-files";
 import { create_pdf_printer } from "../tools/print-pdf";
 import { create_image_text_renderer } from "../tools/render-image-text";
+import { wait_for_operation } from "../wait-for-operation";
 import { prepare_agent_workspace_changes, type ParsedAgentWorkspaceChanges } from "./changes";
 import type { AgentWorkspaceDirectories } from "./directories";
 import { AgentWorkspaceFileAccess, is_inside_path } from "./file-access";
@@ -77,15 +82,17 @@ export type AgentWorkspaceRunInput = Readonly<{
   script: string;
   timeoutMs: number;
   doing?: AgentWorkspaceRunRequest["doing"];
-  output?: (output: AgentProcessOutputTail) => void;
+  output?: (output: AgentRunOutput) => void;
   onFilesGenerated?: () => void; // 生成成功即通知本轮，即使脚本后续步骤失败。
   subagent?: Readonly<{ workDir: string }>; // 子代理受限执行：日志与脚本落于专属目录并禁用写入型桥接
 }>;
 
-type PrepareFlight = {
-  promise: Promise<ActiveAgentWorkspace>;
+/** 同时在途的脚本共用同一份磁盘快照，直到最后一个脚本退出。 */
+type WorkspaceRunBatch = {
+  ready: Promise<ActiveAgentWorkspace>;
+  phase: WorkspaceRunPhase;
   controller: AbortController;
-  waiters: number;
+  users: number; // 包含准备中的调用，等待期间也不能提交或保存文件。
 };
 
 /** 当前 Agent 会话磁盘工作区。协调快照增量同步、脚本并发运行、变更独占提交与文件访问。 */
@@ -93,8 +100,7 @@ export class AgentWorkspaceService {
   private upload_store: AgentUploadStore | null = null; // 随目录切换重建当前上传登记
   private chat_id: string | null = null; // 当前目录归属，关闭期间解除绑定
   private exclusive_busy = false; // `apply_workspace` 与独占文件保存互斥
-  private active_runs = 0; // 当前并发运行中的脚本数，归零前禁止 `apply_workspace` 或覆盖快照
-  private prepare_flight: PrepareFlight | null = null; // 并发脚本共用同一次快照与原稿准备
+  private batch: WorkspaceRunBatch | null = null;
   private readonly native_fs: NativeFs;
   private readonly file_access: AgentWorkspaceFileAccess;
   private readonly snapshots: AgentWorkspaceSnapshotStore;
@@ -133,7 +139,7 @@ export class AgentWorkspaceService {
     this.file_access = new AgentWorkspaceFileAccess({
       get_root_path: () => this.root_path,
       get_uploads: () => this.uploads,
-      exclusive: (action) => this.exclusive(action, true),
+      exclusive: (action) => this.exclusive(action),
       nativeFs: this.native_fs,
       openDirectory: options.openDirectory,
       pickSavePath: options.pickSavePath,
@@ -262,7 +268,6 @@ export class AgentWorkspaceService {
 
   /** 保留磁盘材料，只失效旧链接、上传身份与内存快照状态。 */
   public async close(): Promise<void> {
-    this.prepare_flight?.controller.abort(new AppErrors.AppError("runtime.cancelled"));
     this.invalidate_links();
     await this.upload_store?.close();
     this.upload_store = null;
@@ -270,10 +275,10 @@ export class AgentWorkspaceService {
     this.chat_id = null;
   }
 
-  /** 为子代理预建专属可写目录及独立脚本日志目录，返回工作区相对路径。 */
+  /** 在子代理启动前创建专属目录，返回供脚本使用的绝对路径。 */
   public async ensure_subagent_directory(workDir: string): Promise<string> {
     const abs = path.join(this.root_path, workDir);
-    await this.native_fs.make_dir_async(path.join(abs, "runs"));
+    await this.native_fs.make_dir_async(abs);
     return abs;
   }
 
@@ -282,12 +287,30 @@ export class AgentWorkspaceService {
     if (this.chat_id !== null) await this.options.directories.touch(this.chat_id);
   }
 
-  /** 脚本已完成的写入跨失败和停止保留；多脚本共享单飞快照并发运行，与 `workspace_apply` 互斥。 */
+  /** 首个调用负责刷新快照和原稿。共用准备阶段，让每个等待者都能报告正确的失败位置。 */
+  private start_batch(): WorkspaceRunBatch {
+    const controller = new AbortController();
+    const batch: WorkspaceRunBatch = {
+      controller,
+      users: 0,
+      phase: WorkspaceRunPhase.PREPARE_SNAPSHOT,
+      ready: this.snapshots.sync_snapshot().then(async (snapshot) => {
+        batch.phase = WorkspaceRunPhase.PREPARE_WORKSPACE;
+        await this.snapshots.ensure_sources(snapshot, controller.signal);
+        return snapshot;
+      }),
+    };
+    return batch;
+  }
+
+  /** 脚本可以并行执行，失败和取消均保留已完成的写入。 */
   public async run(
     request: AgentWorkspaceRunInput,
     signal: AbortSignal,
   ): Promise<{ execution: AgentWorkspaceExecution; images: AgentWorkspaceImage[] }> {
-    if (this.exclusive_busy) throw new AppErrors.AppError("runtime.busy");
+    if (this.exclusive_busy || this.batch?.controller.signal.aborted)
+      throw new AppErrors.AppError("runtime.busy");
+    signal.throwIfAborted();
     const image_output = create_image_output(async (image_path, image_signal) => {
       // 图片按本机文件路径读取，与脚本读取范围一致。聊天链接由 file_access 约束。
       const file_path = path.resolve(this.root_path, image_path);
@@ -296,20 +319,12 @@ export class AgentWorkspaceService {
         throw new Error("Image input is not a supported size file.");
       return await this.options.images.prepare(this.native_fs.read_file(file_path), image_signal);
     });
-    let phase = WorkspaceRunPhase.PREPARE_SNAPSHOT;
-    let entered = false;
+    const batch = (this.batch ??= this.start_batch());
+    batch.users++;
+    let phase: WorkspaceRunPhase | undefined; // 共享准备结束后，各脚本独立跟踪执行阶段。
     try {
-      signal.throwIfAborted();
-      const snapshot = await this.prepare_for_run(
-        signal,
-        request.subagent !== undefined,
-        (next) => {
-          phase = next;
-        },
-      );
-      if (this.exclusive_busy) throw new AppErrors.AppError("runtime.busy");
-      this.active_runs += 1;
-      entered = true;
+      const snapshot = await wait_for_operation(batch.ready, signal);
+      if (!request.subagent) await this.snapshots.ensure_change_directories(signal);
       phase = WorkspaceRunPhase.SAVE_SCRIPT;
       const run_root =
         request.subagent === undefined
@@ -317,13 +332,12 @@ export class AgentWorkspaceService {
           : `${request.subagent.workDir}/runs`;
       const run_path = `${run_root}/${random_id()}`;
       const script_path = `${run_path}.mjs`;
-      await this.native_fs.make_dir_async(path.join(this.root_path, run_root));
       await this.native_fs.write_file(path.join(this.root_path, script_path), request.script);
       signal.throwIfAborted();
       if (!this.snapshots.is_fresh(snapshot)) {
         // 准备期间外部改动工程时，仅在无其他并发脚本且文件修订变化时清理原稿。
         if (
-          this.active_runs === 1 &&
+          batch.users === 1 &&
           (this.options.cache.readSectionRevisions().files ?? 0) !== (snapshot.revisions.files ?? 0)
         ) {
           await this.snapshots.clear_sources();
@@ -371,71 +385,20 @@ export class AgentWorkspaceService {
         });
       }
       throw workspace_error_with_action(error, "workspace_run", "agent_workspace_host_failed", {
-        phase,
+        phase: phase ?? batch.phase,
         root: this.root_path,
       });
     } finally {
-      if (entered) this.active_runs -= 1;
-      await this.touch();
-    }
-  }
-
-  /** 快照与原稿单飞准备：已就绪直接复用，并发进入共享同一次准备并独立响应各自取消。 */
-  private async prepare_for_run(
-    signal: AbortSignal,
-    restricted: boolean,
-    onPhase: (phase: WorkspaceRunPhase) => void,
-  ): Promise<ActiveAgentWorkspace> {
-    if (this.prepare_flight === null) {
-      const ready = this.snapshots.read_ready_snapshot();
-      if (ready !== null) {
-        if (!restricted) {
-          onPhase(WorkspaceRunPhase.PREPARE_WORKSPACE);
-          await this.snapshots.ensure_change_directories(signal);
+      batch.users--;
+      if (batch.users === 0) {
+        // 其他调用可以独自取消。最后一位退出前等磁盘写入收尾，防止重试或切换对话与旧准备交叠。
+        if (signal.aborted && phase === undefined) {
+          batch.controller.abort(signal.reason);
+          await Promise.allSettled([batch.ready]);
         }
-        return ready;
+        this.batch = null;
       }
-      if (this.active_runs > 0) {
-        // 仍有其他并发脚本在读旧快照，禁止原地覆写。
-        throw workspace_validation_error("agent_workspace_snapshot_project_changed");
-      }
-      const controller = new AbortController();
-      const flight: PrepareFlight = {
-        controller,
-        waiters: 0,
-        promise: (async () => {
-          const snapshot = await this.snapshots.sync_snapshot();
-          onPhase(WorkspaceRunPhase.PREPARE_WORKSPACE);
-          await this.snapshots.ensure_sources(snapshot, controller.signal);
-          await this.snapshots.ensure_change_directories(controller.signal);
-          return snapshot;
-        })().finally(() => {
-          if (this.prepare_flight === flight) this.prepare_flight = null;
-        }),
-      };
-      this.prepare_flight = flight;
-    }
-    const flight = this.prepare_flight;
-    flight.waiters += 1;
-    let settled = false;
-    const onAbort = (): void => {
-      if (settled) return;
-      settled = true;
-      flight.waiters -= 1;
-      // 最后一个等待者也取消时中止共享准备，避免误伤同批其他子代理。
-      if (flight.waiters <= 0) flight.controller.abort(signal.reason);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    try {
-      const snapshot = await wait_with_signal(flight.promise, signal);
-      signal.throwIfAborted();
-      return snapshot;
-    } finally {
-      signal.removeEventListener("abort", onAbort);
-      if (!settled) {
-        settled = true;
-        flight.waiters -= 1;
-      }
+      await this.touch();
     }
   }
 
@@ -447,39 +410,30 @@ export class AgentWorkspaceService {
     image_output: ReturnType<typeof create_image_output>,
   ): AgentWorkspaceRunRequest {
     const imageTextHost = this.options.imageTextHost;
-    const restricted = request.subagent !== undefined;
-    const generate_files = restricted
-      ? undefined
-      : create_file_generator(this.root_path, this.options.generation);
     return {
       workspacePath: this.root_path,
       scriptPath: script_path,
       ...logs,
       timeoutMs: request.timeoutMs,
-      ...(restricted
-        ? {
-            restricted: true,
-            workDirectory: path.join(this.root_path, request.subagent!.workDir),
-          }
-        : {}),
+      ...(request.subagent
+        ? { workDirectory: path.join(this.root_path, request.subagent.workDir) }
+        : {
+            ...(request.doing && { doing: request.doing }),
+            generateFiles: async (options) => {
+              const generate = create_file_generator(this.root_path, this.options.generation);
+              const result = await generate(options);
+              request.onFilesGenerated?.();
+              return result;
+            },
+          }),
       emitImage: image_output.emitImage,
       ...(request.search === undefined ? {} : { search: request.search }),
-      ...(!restricted && request.doing !== undefined ? { doing: request.doing } : {}),
       packageSource: (source_signal) => this.options.packageSources.resolve(source_signal),
       inspectSources: async (sources, source_signal) => {
         const resolved = sources.map((source) => this.resolve_source_path(source));
         const result = await this.options.files.inspect_sources(resolved, undefined, source_signal);
         return result.map((entry, index) => ({ ...entry, source_path: sources[index]! }));
       },
-      ...(generate_files === undefined
-        ? {}
-        : {
-            generateFiles: async (options) => {
-              const result = await generate_files(options);
-              request.onFilesGenerated?.();
-              return result;
-            },
-          }),
       ...(imageTextHost && {
         renderImageText: create_image_text_renderer({
           root: this.root_path,
@@ -698,14 +652,9 @@ export class AgentWorkspaceService {
     }
   }
 
-  /** 进程内独占边界：默认与在途脚本及快照准备互斥；`allow_during_runs` 供同步文件保存使用。 */
-  private async exclusive<T>(action: () => Promise<T>, allow_during_runs = false): Promise<T> {
-    if (
-      this.exclusive_busy ||
-      this.prepare_flight !== null ||
-      (!allow_during_runs && this.active_runs > 0)
-    )
-      throw new AppErrors.AppError("runtime.busy");
+  /** 保存与提交都依赖稳定的文件内容，必须等所有脚本退出后再进入。 */
+  private async exclusive<T>(action: () => Promise<T>): Promise<T> {
+    if (this.exclusive_busy || this.batch) throw new AppErrors.AppError("runtime.busy");
     this.exclusive_busy = true;
     try {
       return await action();
@@ -735,25 +684,6 @@ export type AgentWorkspacePort = Pick<
 > & {
   uploads: Pick<AgentUploadStore, "upload" | "find_by_path" | "read_image" | "open">;
 };
-
-/** 共享 Promise 各自按调用方 signal 结束等待，不污染其他等待者。 */
-function wait_with_signal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
 
 /** 只有目标缺失和指纹不符可能来自外部改动。 */
 function is_drift({ reason }: AgentWorkspaceRejectedChange): boolean {

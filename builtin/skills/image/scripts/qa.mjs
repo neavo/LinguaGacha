@@ -7,7 +7,7 @@ const QA_MAX_PAGES_PER_SHARD = 30; // 单只子代理软上限，匹配图片预
 const QA_MAX_CONCURRENCY = 4; // 对齐单工程子代理并发槽上限。
 const QA_IMAGE_BATCH_SIZE = 10; // 单次并发 `emitImage` 上限，与视觉 QA 看图批次对齐。
 const QA_BATCH_TEXT_MAX_BYTES = 14 * 1024; // 留足余量低于 `workspace_run` 16 KiB 内联 stdout 截断上限。
-const SMALL_FONT_THRESHOLD = 12; // 与 `render.mjs` 报告低字号门槛一致，用于跨轮增量筛查。
+const SMALL_FONT_THRESHOLD = 12; // 渲染报告统计和跨轮对比使用同一低字号门槛。
 // 允许在 `qa-result.json` 中声明的轻量改包动作（需定位画多边形或重划格界的问题记入 `unresolved` 交主代理处理）。
 const QA_REPAIR_ACTIONS = new Set([
   "splitBubble",
@@ -24,15 +24,6 @@ const is_record = (value) => Boolean(value) && typeof value === "object" && !Arr
 const is_non_empty_string = (value) => typeof value === "string" && value.trim() !== "";
 /** 构造资产与页编号的复合键，使用 NUL 分隔避免与路径字符冲突。 */
 const page_key = (assetPath, pageId) => `${assetPath}\0${pageId}`;
-
-/** 读取结果对象中的可选数组字段；省略视为空数组，非数组则登记结构异常防止静默吞数据。 */
-function read_optional_list(data, field, issues, filePath, source) {
-  const value = data[field];
-  if (value === undefined) return [];
-  if (Array.isArray(value)) return value;
-  issues.push({ file: filePath, source, reason: `invalid_${field}` });
-  return [];
-}
 
 /** 计划与报告均可直接传对象，或传工作区内已保存的 JSON 路径。 */
 function read_json(input) {
@@ -84,7 +75,7 @@ function read_report_pages(input, requireQa = false) {
 }
 
 /** 判断单条报告区域记录是否处于低字号状态。 */
-function is_small_font_entry(entry) {
+export function is_small_font_entry(entry) {
   return (
     entry?.output === "translated" &&
     typeof entry.fontSize === "number" &&
@@ -94,7 +85,7 @@ function is_small_font_entry(entry) {
 
 /**
  * 读取一组 QA 渲染报告，按总页数决定主代理直查（`<= 20`）或并行子代理分片（`> 20`）。
- * 分片沿原资产与页序连续均分，严格保证每片 10–30 页且单批并发不超过 4 只。
+ * 连续均分为每片 10–30 页。分片数可超过并发上限，由调用方分批派发。
  */
 export function planQa(targets) {
   const pages = read_report_pages(targets, true);
@@ -102,7 +93,7 @@ export function planQa(targets) {
     return { mode: "direct", totalPages: pages.length, pages, shards: [] };
   }
 
-  // 兼顾 4 并发下限（每片 >= 10 页）与单只图片预算软上限（每片 <= 30 页）。
+  // 每片至少 10 页时尽量占满并发槽，超过单片预算时增加分片。
   const shardCount = Math.max(
     Math.min(QA_MAX_CONCURRENCY, Math.floor(pages.length / QA_MIN_PAGES_PER_SHARD)),
     Math.ceil(pages.length / QA_MAX_PAGES_PER_SHARD),
@@ -243,7 +234,6 @@ export function mergeQa(planInput, resultFiles) {
   }
   const reviewedPaths = new Set(); // 已确认完成审查的页面路径集合。
   const updatesById = new Map(); // `item_id` -> 首次收录的条目更新及来源分片。
-  const conflictedIds = new Set(); // 跨结果文件发生字段冲突的 `item_id`，不进入可提交列表。
   const itemConflicts = []; // 条目冲突明细，交主代理仲裁。
   const repairsByAsset = {}; // 按 `asset_path` 归类的待执行改包指令列表。
   const acceptedMinor = []; // 汇总的轻微瑕疵放行摘要。
@@ -270,6 +260,15 @@ export function mergeQa(planInput, resultFiles) {
     }
     const source = is_non_empty_string(data.shardId) ? data.shardId.trim() : filePath; // 冲突与异常归属标识。
 
+    /** 可选列表缺省时没有待处理项，类型错误则记入当前分片的问题。 */
+    function read_list(field) {
+      const value = data[field];
+      if (value === undefined) return [];
+      if (Array.isArray(value)) return value;
+      issues.push({ file: filePath, source, reason: `invalid_${field}` });
+      return [];
+    }
+
     if (!Array.isArray(data.reviewedPages)) {
       issues.push({ file: filePath, source, reason: "missing_reviewed_pages" });
     } else {
@@ -281,7 +280,7 @@ export function mergeQa(planInput, resultFiles) {
     }
 
     // 校验条目更新：`item_id` 对齐工程正整数主键，且至少修改 `dst` 或 `status` 之一。
-    for (const update of read_optional_list(data, "itemUpdates", issues, filePath, source)) {
+    for (const update of read_list("itemUpdates")) {
       if (
         !is_record(update) ||
         !Number.isInteger(update.item_id) ||
@@ -295,7 +294,6 @@ export function mergeQa(planInput, resultFiles) {
       const existing = updatesById.get(update.item_id);
       if (!existing) updatesById.set(update.item_id, { update, source });
       else if (existing.update.dst !== update.dst || existing.update.status !== update.status) {
-        conflictedIds.add(update.item_id);
         itemConflicts.push({
           item_id: update.item_id,
           existing,
@@ -305,7 +303,7 @@ export function mergeQa(planInput, resultFiles) {
     }
 
     // 校验改包动作白名单、载荷与目标 `(asset_path, pageId)` 合法性，提前拦截截断或错位页编号。
-    for (const repair of read_optional_list(data, "packageRepairs", issues, filePath, source)) {
+    for (const repair of read_list("packageRepairs")) {
       // 分格动作只接收单个对象，其余动作逐项检查，任一页无效则整条退回。
       const { action, params, asset_path } = repair ?? {};
       const edits = Array.isArray(params) ? params : [params];
@@ -320,15 +318,15 @@ export function mergeQa(planInput, resultFiles) {
         continue;
       }
       const ids = pageIdsByAsset.get(asset_path);
-      const invalid = edits.findIndex((edit) => !ids?.has(edit.pageId));
-      if (invalid !== -1) {
+      const invalid = edits.find((edit) => !ids?.has(edit.pageId));
+      if (invalid) {
         issues.push({
           file: filePath,
           source,
           reason: "unknown_page_id",
           field: "packageRepairs",
           asset_path,
-          pageId: edits[invalid].pageId ?? null,
+          pageId: invalid.pageId ?? null,
           repair,
         });
         continue;
@@ -337,12 +335,12 @@ export function mergeQa(planInput, resultFiles) {
       repairActions++;
     }
 
-    for (const note of read_optional_list(data, "acceptedMinor", issues, filePath, source)) {
+    for (const note of read_list("acceptedMinor")) {
       if (is_non_empty_string(note)) acceptedMinor.push(note.trim());
     }
 
     // 纯文本和资产级问题无需页号，页级问题必须能定位到对应资产。
-    for (const entry of read_optional_list(data, "unresolved", issues, filePath, source)) {
+    for (const entry of read_list("unresolved")) {
       if (is_non_empty_string(entry)) {
         unresolved.push({ issue: entry.trim(), source });
         continue;
@@ -368,6 +366,7 @@ export function mergeQa(planInput, resultFiles) {
   }
 
   // 冲突 `item_id` 留待主代理按 `itemConflicts` 仲裁，不自动落入可提交列表。
+  const conflictedIds = new Set(itemConflicts.map(({ item_id }) => item_id));
   const itemUpdates = [...updatesById.entries()]
     .filter(([id]) => !conflictedIds.has(id))
     .map(([, record]) => record.update);

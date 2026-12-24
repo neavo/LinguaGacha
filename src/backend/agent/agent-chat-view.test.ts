@@ -15,6 +15,7 @@ import { expect, it } from "vitest";
 
 import { AgentChatDoc } from "./agent-chat-data";
 import { AgentChatView } from "./agent-chat-view";
+import { AgentSubagentView } from "./agent-subagent";
 
 const cid = (n = 1) => n as ConversationId;
 const eid = (n: number) => n as EntryId;
@@ -119,7 +120,7 @@ it("压缩任务投影：起始时间补入、回执结算、无切点隐藏、�
   }
 });
 
-it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与终帧提交仅发增量", () => {
+it("已提交历史投影乱序工具结算并隐藏 continue，终帧替换草稿不重建历史", () => {
   const state = AgentChatDoc.definition.initial(null);
   state.inputs = {
     input: { roundId: "round", message: { text: "查询" }, delivery: "round" },
@@ -192,38 +193,11 @@ it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与�
   ]);
   expect(view.take_change().replace).toBe(true);
 
-  // 重试替换临时正文，停止时冻结，最终回执接替临时条目。
-  const sv = new AgentChatView();
-  const s2 = AgentChatDoc.definition.initial(null);
-  s2.inputs.input = { roundId: "round", message: { text: "问题" }, delivery: "round" };
-  s2.rounds.round = {
-    status: "running",
-    checkpoint: eid(0),
-    endedAt: null,
-    averageTokensPerSecond: null,
-  };
-  sv.conversations.set(cid(), { id: cid() });
-  sv.submissions.set(1, {
-    id: sid(1),
-    conversationId: cid(),
-    requestId: "input",
-    type: "input",
-    status: "placed",
-    entry: eid(1),
-  });
-  sv.records.set(
-    eid(1),
-    entry(1, { role: "user", content: "问题", timestamp: 1 }, { kind: "pi.user" }),
-  );
-  sv.records.set(
-    eid(2),
-    entry(2, fauxAssistantMessage("历史", { timestamp: 2 }), { kind: "pi.assistant" }),
-  );
-  sv.refresh(cid(), s2);
-  sv.take_change();
-  const old_entry = sv.entries[1];
-  const live: LiveState = {
-    run: { taskId: tid(5000), turns: 0, inputs: [sid(1)] },
+  // 正式回执接替同一任务的流式草稿，已提交的历史保持原引用。
+  const previous = view.entries[1];
+  const task = tid(5000);
+  view.live = {
+    run: { taskId: task, turns: 0, inputs: [sid(1)] },
     generation: {
       attempt: 0,
       message: fauxAssistantMessage("开头", { timestamp: 2000 }) as NonNullable<
@@ -231,50 +205,21 @@ it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与�
       >,
     },
   };
-  sv.live = live;
-  sv.refresh(cid(), s2);
-  expect(sv.take_change()).toMatchObject({
-    replace: false,
-    entries: [{ id: "assistant:5000", status: "running" }],
-  });
-  sv.live = live;
-  sv.refresh(cid(), s2);
-  expect(sv.take_change().entries).toEqual([]);
-
-  sv.live = {
-    ...live,
-    generation: {
-      attempt: 1,
-      message: { ...live.generation!.message!, content: [{ type: "text", text: "重试" }] },
-    },
-  };
-  sv.refresh(cid(), s2);
-  expect(sv.take_change().entries).toMatchObject([
-    { id: "assistant:5000", parts: [{ text: "重试" }] },
-  ]);
-  sv.live = live;
-  sv.refresh(cid(), s2, true);
-  expect(sv.take_change().entries).toEqual([]);
-
-  sv.live = {};
-  sv.observe({
+  view.refresh(cid(), state);
+  const draft = view.take_change().entries[0]!;
+  view.live = {};
+  view.observe({
     seq: 4 as Seq,
     changes: [
-      {
-        type: "entry",
-        value: entry(5002, fauxAssistantMessage("完整", { timestamp: 2000 }), {
-          byTaskId: tid(5000),
-          kind: "pi.assistant",
-        }),
-      },
+      { type: "entry", value: entry(5002, fauxAssistantMessage("完整"), { byTaskId: task }) },
     ],
   });
-  sv.refresh(cid(), s2, true);
-  expect(sv.take_change()).toMatchObject({
+  view.refresh(cid(), state, true);
+  expect(view.take_change()).toMatchObject({
     replace: false,
-    entries: [{ id: "assistant:5000", status: "success", parts: [{ text: "完整" }] }],
+    entries: [{ id: draft.id, status: "success", parts: [{ text: "完整" }] }],
   });
-  expect(sv.entries[1]).toBe(old_entry);
+  expect(view.entries[1]).toBe(previous);
 });
 
 it("切换分支时只显示当前分支可见工具与合法回执图片", () => {
@@ -407,262 +352,161 @@ it("切换分支时只显示当前分支可见工具与合法回执图片", () =
   expect(view.read_tool_image("tool:2:call-1", 0)?.data).toBe(pngA);
 });
 
-it("子代理按批内顺序展开，角色摘要随启动、结算和分支切换更新", () => {
-  const main_id = cid(1);
-  const branch_id = cid(2);
-  const early_branch_id = cid(3);
-  const sub_a = cid(10);
-  const sub_b = cid(11);
-  const sub_c = cid(12);
-  const sub_d = cid(13);
+it("子代理按批内顺序发布，父任务停止和分支切换后按角色恢复最近任务", () => {
   const state = AgentChatDoc.definition.initial(null);
-  state.inputs = { input: { roundId: "round", message: { text: "核对" }, delivery: "round" } };
-  state.rounds.round = {
-    status: "running",
-    checkpoint: eid(0),
-    endedAt: null,
-    averageTokensPerSecond: null,
-  };
-
-  const firstTask = {
+  state.inputs.input = { roundId: "round", message: { text: "核对" }, delivery: "round" };
+  const view = new AgentChatView();
+  const task = {
     id: tid(10),
-    conversationId: main_id,
+    conversationId: cid(),
     kind: "pi.tool",
     version: 4,
-    input: { kind: "model", assistant: eid(2), callId: "batch-1" },
+    input: { kind: "model", assistant: eid(2), callId: "first" },
     background: false,
     abortRequested: false,
     startedAt: 25,
     state: { status: "running", checkpoint: { phase: "call" } },
   } as const;
-  const view = new AgentChatView();
-  view.observe({
-    seq: 1 as Seq,
-    changes: [
-      { type: "conversation", value: { id: main_id } },
-      { type: "submission", value: sub(1, "input", 1) },
-      {
-        type: "entry",
-        value: entry(1, { role: "user", content: "核对", timestamp: 10 }, { kind: "pi.user" }),
-      },
-      {
-        type: "entry",
-        value: entry(
-          2,
-          fauxAssistantMessage(
-            [
-              fauxToolCall("subagent", { prompts: ["片1", "片2"] }, { id: "batch-1" }),
-              fauxToolCall("subagent", { prompts: ["片3"] }, { id: "batch-2" }),
-              fauxToolCall("subagent", { prompts: [] }, { id: "bad-batch" }),
-            ],
-            { stopReason: "toolUse", timestamp: 20 },
-          ),
-          { kind: "pi.assistant" },
-        ),
-      },
-      {
-        type: "task",
-        value: firstTask,
-      },
-    ],
-  });
-  view.refresh(main_id, state);
-  view.take_change();
-  // `subagent` 运行中不插入临时占位行。
-  expect(view.entries).toHaveLength(1);
+  view.submissions.set(1, sub(1, "input", 1));
+  view.records.set(1, entry(1, { role: "user", content: "核对", timestamp: 10 }));
+  view.records.set(
+    2,
+    entry(
+      2,
+      fauxAssistantMessage(
+        [
+          fauxToolCall("subagent", { prompts: ["甲", "乙"] }, { id: "first" }),
+          fauxToolCall("subagent", { prompts: [] }, { id: "empty" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+    ),
+  );
+  view.observe({ seq: 1 as Seq, changes: [{ type: "task", value: task }] });
+  view.refresh(cid(), state);
+  expect(view.take_change().entries).toHaveLength(1); // 子会话创建前没有占位行。
 
-  // 故意乱序登记 batchIndex=1 再登记 batchIndex=0，最终顺序按 batchIndex 升序。
-  view.register_subagent_start(sub_b, {
-    persona: "serena",
-    workDir: "work/subagents/serena-2",
-    toolCallId: "batch-1",
-    batchIndex: 1,
-    parentConversationId: main_id,
-    assistantEntryId: eid(2),
-    prompt: "片2",
-    createdAt: 32,
-    model: null,
-  });
-  view.register_subagent_start(sub_a, {
+  const first = {
     persona: "ruri",
-    workDir: "work/subagents/ruri-1",
-    toolCallId: "batch-1",
+    workDir: "work/a",
+    toolCallId: "first",
     batchIndex: 0,
-    parentConversationId: main_id,
     assistantEntryId: eid(2),
-    prompt: "片1",
+    prompt: "甲",
     createdAt: 30,
     model: null,
+  } as const;
+  const second = {
+    ...first,
+    persona: "serena",
+    batchIndex: 1,
+    prompt: "乙",
+    createdAt: 32,
+  } as const;
+  view.attach_live_subagent(new AgentSubagentView(cid(11), second));
+  view.attach_live_subagent(new AgentSubagentView(cid(10), first));
+  view.refresh(cid(), state);
+  expect(view.take_change()).toMatchObject({
+    replace: false,
+    entries: [
+      { subagent: { id: "10" }, status: "running" },
+      { subagent: { id: "11" }, status: "running" },
+    ],
   });
-  view.refresh(main_id, state);
-  const startDelta = view.take_change();
-  // 同批乱序到达在单次 refresh 中按 batchIndex 升序尾插，保持纯增量而不触发整表替换。
-  expect(startDelta.replace).toBe(false);
 
-  expect(view.entries.slice(1)).toMatchObject([
-    {
-      id: "tool:2:batch-1:10",
-      toolName: "subagent",
-      subagent: { id: "10", persona: "ruri" },
-      status: "running",
-      createdAt: 30,
-      endedAt: null,
-    },
-    {
-      id: "tool:2:batch-1:11",
-      toolName: "subagent",
-      subagent: { id: "11", persona: "serena" },
-      status: "running",
-      createdAt: 32,
-      endedAt: null,
-    },
-  ]);
-  expect(view.subagents.map((s) => s.id)).toEqual(["11", "10"]);
-
-  // batchIndex=1 率先完成，立刻原位定格为 success 且只发增量更新。
-  view.register_subagent_end(sub_b, {
+  view.register_subagent_end(cid(11), {
     status: "success",
     endedAt: 80,
     averageTokensPerSecond: 40,
   });
-  view.refresh(main_id, state);
-  const delta = view.take_change();
-  expect(delta.replace).toBe(false);
-  expect(delta.entries).toMatchObject([
-    { id: "tool:2:batch-1:11", status: "success", endedAt: 80 },
-  ]);
-  expect(view.subagents).toMatchObject([
-    { id: "11", status: "success", endedAt: 80 },
-    { id: "10", status: "running", endedAt: null },
-  ]);
+  view.refresh(cid(), state);
+  expect(view.take_change()).toMatchObject({
+    replace: false,
+    entries: [{ subagent: { id: "11" }, status: "success", endedAt: 80 }],
+  });
 
-  // 父工具任务结束但 batchIndex=0 缺失终态条目时，自动脱离 running 兜底为 stopped。
+  // 同批另一项缺少终态。空批没有子会话，仍须显示工具自身的错误。
+  view.detach_live_subagent(cid(11));
+  view.detach_live_subagent(cid(10));
   view.observe({
     seq: 2 as Seq,
     changes: [
       {
         type: "task",
         value: {
-          ...firstTask,
+          ...task,
           state: { status: "terminal", outcome: { status: "completed", result: null } },
         },
       },
+      {
+        type: "entry",
+        value: entry(3, {
+          role: "toolResult",
+          toolCallId: "empty",
+          toolName: "subagent",
+          content: [{ type: "text", text: "invalid" }],
+          isError: true,
+          timestamp: 95,
+        }),
+      },
     ],
   });
-  view.refresh(main_id, state);
-  expect(view.entries.find((e) => e.id === "tool:2:batch-1:10")).toMatchObject({
-    status: "stopped",
-    endedAt: null,
+  view.refresh(cid(), state);
+  const before = view.subagents;
+  expect(before).toMatchObject([
+    { id: "11", persona: "serena", status: "success", endedAt: 80 },
+    { id: "10", persona: "ruri", status: "stopped", endedAt: null },
+  ]);
+  expect(view.entries.at(-1)).toMatchObject({
+    kind: "tool_call",
+    status: "error",
+    output: ["invalid"],
   });
 
-  // 新角色加入后，摘要仍按角色顺序排列，失败的空批次不占槽位。
-  view.register_subagent_start(sub_c, {
-    persona: "rin",
-    workDir: "work/subagents/rin-3",
-    toolCallId: "batch-2",
-    batchIndex: 0,
-    parentConversationId: main_id,
-    assistantEntryId: eid(2),
-    prompt: "片3",
-    createdAt: 90,
-    model: null,
-  });
+  // 复用同一角色只替换它的摘要，早于两次派发的切点分别恢复旧摘要和空列表。
   view.observe({
     seq: 3 as Seq,
     changes: [
       {
         type: "entry",
         value: entry(
-          3,
-          {
-            role: "toolResult",
-            toolCallId: "bad-batch",
-            toolName: "subagent",
-            content: [{ type: "text", text: '{"code":"invalid_subagent_prompt"}' }],
-            isError: true,
-            timestamp: 95,
-            durationMs: 1,
-          },
-          { kind: "pi.toolResult" },
-        ),
-      },
-    ],
-  });
-  view.refresh(main_id, state);
-  const beforeReuse = view.subagents;
-  expect(beforeReuse).toMatchObject([
-    { id: "11", persona: "serena", status: "success", endedAt: 80 },
-    { id: "12", persona: "rin", status: "stopped" },
-    { id: "10", persona: "ruri", status: "stopped" },
-  ]);
-  const fallbackRow = view.entries.find((e) => e.id === "tool:2:bad-batch");
-  expect(fallbackRow).toMatchObject({
-    kind: "tool_call",
-    toolName: "subagent",
-    status: "error",
-    output: ['{"code":"invalid_subagent_prompt"}'],
-  });
-  expect(fallbackRow?.kind === "tool_call" ? fallbackRow.subagent : undefined).toBeUndefined();
-
-  // 同一角色再次启动时立即替换旧摘要，其余角色保留原状态和耗时。
-  view.observe({
-    seq: 4 as Seq,
-    changes: [
-      {
-        type: "entry",
-        value: entry(
           4,
-          fauxAssistantMessage(
-            [fauxToolCall("subagent", { prompts: ["片4"] }, { id: "batch-3" })],
-            { stopReason: "toolUse", timestamp: 110 },
-          ),
-          { kind: "pi.assistant" },
+          fauxAssistantMessage([fauxToolCall("subagent", { prompts: ["丙"] }, { id: "next" })], {
+            stopReason: "toolUse",
+          }),
         ),
       },
       {
         type: "task",
         value: {
-          ...firstTask,
+          ...task,
           id: tid(11),
-          input: { kind: "model", assistant: eid(4), callId: "batch-3" },
-          startedAt: 112,
+          input: { ...task.input, assistant: eid(4), callId: "next" },
         },
       },
     ],
   });
-  view.register_subagent_start(sub_d, {
-    persona: "serena",
-    workDir: "work/subagents/serena-4",
-    toolCallId: "batch-3",
-    batchIndex: 0,
-    parentConversationId: main_id,
-    assistantEntryId: eid(4),
-    prompt: "片4",
-    createdAt: 115,
-    model: null,
-  });
-  view.refresh(main_id, state);
+  view.attach_live_subagent(
+    new AgentSubagentView(cid(12), {
+      ...second,
+      assistantEntryId: eid(4),
+      toolCallId: "next",
+      batchIndex: 0,
+      prompt: "丙",
+      createdAt: 115,
+    }),
+  );
+  view.refresh(cid(), state);
   expect(view.subagents).toMatchObject([
-    { id: "13", persona: "serena", status: "running", endedAt: null },
-    ...beforeReuse.slice(1),
+    { id: "12", persona: "serena", status: "running" },
+    before[1]!,
   ]);
-
-  // 两个切点分别恢复旧任务和未派发状态。
-  view.observe({
-    seq: 5 as Seq,
-    changes: [
-      {
-        type: "conversation",
-        value: { id: branch_id, parent: { conversationId: main_id, at: eid(2) } },
-      },
-      {
-        type: "conversation",
-        value: { id: early_branch_id, parent: { conversationId: main_id, at: eid(1) } },
-      },
-    ],
-  });
-  view.refresh(branch_id, state);
-  expect(view.subagents).toEqual(beforeReuse);
-  view.refresh(early_branch_id, state);
-  expect(view.subagents).toEqual([]);
+  for (const [branch, at, expected] of [
+    [cid(2), 2, before],
+    [cid(3), 1, []],
+  ] as const) {
+    view.conversations.set(branch, { id: branch, parent: { conversationId: cid(), at: eid(at) } });
+    view.refresh(branch, state);
+    expect(view.subagents).toEqual(expected);
+  }
 });

@@ -351,23 +351,14 @@ it("已取消请求不派发，外部取消与总时限均在迟到响应前结�
   }
 });
 
-it("仅向 Vercel 网关发送 WebP 时透明转为 JPEG，保持原消息不变并正确处理放行、坏图与取消", async () => {
+/** 在 HTTP 边界观察真实协议载荷，转码不依赖图像宿主。 */
+function webp_request() {
   const convert = vi.fn<ImageToJpegConverter>(async () => "SlBFRw==");
-  const vercel_client = new LLMClient({
-    providers,
-    userAgent,
-    catalog,
-    convertImageToJpeg: convert,
-  });
-  const sent_payloads: JsonRecord[] = [];
-  const fetch_mock = vi.fn<typeof fetch>(async (_input, init) => {
-    expect(typeof init?.body).toBe("string");
-    sent_payloads.push(JSON.parse(init?.body as string) as JsonRecord);
-    return completion("stop", { content: "ok" });
-  });
-  vi.stubGlobal("fetch", fetch_mock);
-
-  const original_messages: LLMRequestBody["messages"] = [
+  const client = new LLMClient({ providers, userAgent, catalog, convertImageToJpeg: convert });
+  const send = vi.fn<typeof fetch>(async () => completion("stop", { content: "ok" }));
+  vi.stubGlobal("fetch", send);
+  const body = request_body({ api_url: "https://ai-gateway.vercel.sh/v1" });
+  body.messages = [
     {
       role: "user",
       content: [
@@ -378,90 +369,54 @@ it("仅向 Vercel 网关发送 WebP 时透明转为 JPEG，保持原消息不变
       ],
     },
   ];
-  const vercel_result = await vercel_client.request(
-    {
-      ...request_body({
-        provider: "openai-compatible",
-        api_url: "https://ai-gateway.vercel.sh/v1",
-      }),
-      messages: original_messages,
-    },
-    new AbortController().signal,
-  );
-  expect(vercel_result.response_result).toBe("ok");
-  expect(convert).toHaveBeenCalledTimes(1);
-  expect(convert).toHaveBeenCalledWith(
-    { type: "image", data: "V0VCUA==", mimeType: "image/webp" },
-    expect.any(AbortSignal),
-  );
-  // 原消息保持不可变，发送载荷仅 WebP 被替换为 JPEG，PNG 与 JPEG 原样保留。
-  expect(original_messages[0]?.content).toEqual([
-    { type: "text", text: "核对" },
-    { type: "image", mime_type: "image/webp", data: "V0VCUA==" },
-    { type: "image", mime_type: "image/png", data: "UE5H" },
-    { type: "image", mime_type: "image/jpeg", data: "SlBH" },
-  ]);
-  const sent_messages = sent_payloads[0]?.["messages"] as Array<{ content: unknown }> | undefined;
-  expect(sent_messages?.at(-1)?.content).toEqual([
+  return { client, body, convert, send };
+}
+
+it("Vercel 只转换 WebP，切换网关后仍可重用原图", async () => {
+  const { client, body, convert, send } = webp_request();
+  const signal = new AbortController().signal;
+  const original = structuredClone(body.messages);
+  await client.request(body, signal);
+  expect(body.messages).toEqual(original);
+  await client.request({ ...request_body(), messages: body.messages }, signal);
+  expect(convert).toHaveBeenCalledOnce();
+  const sent = send.mock.calls.map(([, init]) => {
+    const { messages } = JSON.parse(init!.body as string) as { messages: { content: unknown }[] };
+    return messages.at(-1)!.content;
+  });
+  expect(sent[0]).toEqual([
     { type: "text", text: "核对" },
     { type: "image_url", image_url: { url: "data:image/jpeg;base64,SlBFRw==" } },
     { type: "image_url", image_url: { url: "data:image/png;base64,UE5H" } },
     { type: "image_url", image_url: { url: "data:image/jpeg;base64,SlBH" } },
   ]);
+  expect(sent[1]).toContainEqual({
+    type: "image_url",
+    image_url: { url: "data:image/webp;base64,V0VCUA==" },
+  });
+});
 
-  // 非 Vercel 网关原样直通 WebP，不调用转码。
-  convert.mockClear();
-  const other_result = await vercel_client.request(
-    { ...request_body(), messages: original_messages },
-    new AbortController().signal,
-  );
-  expect(other_result.response_result).toBe("ok");
-  expect(convert).not.toHaveBeenCalled();
-  const other_messages = sent_payloads[1]?.["messages"] as Array<{ content: unknown }> | undefined;
-  expect(other_messages?.at(-1)?.content).toEqual([
-    { type: "text", text: "核对" },
-    { type: "image_url", image_url: { url: "data:image/webp;base64,V0VCUA==" } },
-    { type: "image_url", image_url: { url: "data:image/png;base64,UE5H" } },
-    { type: "image_url", image_url: { url: "data:image/jpeg;base64,SlBH" } },
-  ]);
-
-  // 坏图转码失败标为不可重试且不派发 HTTP 请求。
-  fetch_mock.mockClear();
-  convert.mockRejectedValueOnce(new AppError("request.validation_failed"));
-  const bad_image = await vercel_client.request(
-    {
-      ...request_body({ api_url: "https://ai-gateway.vercel.sh/v1" }),
-      messages: original_messages,
-    },
-    new AbortController().signal,
-  );
-  expect(bad_image).toMatchObject({ retryable: false, cancelled: false, timeout: false });
-  expect(bad_image.request_error).toBeDefined();
-  expect(fetch_mock).not.toHaveBeenCalled();
-
-  // 转码挂起期间外部取消，立即中止并以 cancelled 结算。
+it("转码失败不重试，取消能打断转码，两者都不发 HTTP 请求", async () => {
+  const { client, body, convert, send } = webp_request();
   const controller = new AbortController();
-  let observed_signal: AbortSignal | undefined;
+  convert.mockRejectedValueOnce(new AppError("request.validation_failed"));
+  expect(await client.request(body, controller.signal)).toMatchObject({
+    retryable: false,
+    cancelled: false,
+    request_error: expect.anything(),
+  });
+
+  const started = Promise.withResolvers<void>();
   convert.mockImplementationOnce(
     (_image, signal) =>
       new Promise((_resolve, reject) => {
-        observed_signal = signal;
-        signal.addEventListener("abort", () => reject(new AppError("runtime.cancelled")), {
-          once: true,
-        });
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        started.resolve();
       }),
   );
-  const pending = vercel_client.request(
-    {
-      ...request_body({ api_url: "https://ai-gateway.vercel.sh/v1" }),
-      messages: original_messages,
-    },
-    controller.signal,
-  );
-  await vi.waitFor(() => expect(observed_signal).toBeDefined());
+  const pending = client.request(body, controller.signal);
+  await started.promise;
   controller.abort();
-  const cancelled = await pending;
-  expect(observed_signal?.aborted).toBe(true);
-  expect(cancelled).toMatchObject({ cancelled: true, timeout: false });
-  expect(fetch_mock).not.toHaveBeenCalled();
+  expect(await pending).toMatchObject({ cancelled: true, timeout: false });
+  expect(send).not.toHaveBeenCalled();
 });

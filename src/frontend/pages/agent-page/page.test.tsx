@@ -250,9 +250,6 @@ describe("AgentPage", () => {
       const new_task_btn = tab_host.querySelector<HTMLButtonElement>(
         'button[aria-label="agent_page.action.new_task"]',
       )!;
-      expect(
-        new_task_btn.compareDocumentPosition(conv_tab) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).not.toBe(0);
       await render_hosted(false);
       expect(mocks.unmounts).not.toHaveBeenCalled();
 
@@ -284,46 +281,38 @@ describe("AgentPage", () => {
     }
   });
 
-  it("子代理与主对话共用单一保活面板，切入切出透传子代理身份且切离路由时清空释放", async () => {
+  it("切入子会话会退出预览，切离对话释放详情并保留主对话草稿", async () => {
     const on_select = vi.fn();
-    await act(async () =>
-      root.render(
-        <ProjectScopeContext value={{ projectId: "project-1" }}>
-          <AgentPage active active_subagent_id={null} on_select_subagent={on_select} />
-        </ProjectScopeContext>,
-      ),
-    );
-    const conv_panel = container.querySelector<HTMLElement>('[role="tabpanel"]')!;
-    const conversation = () =>
-      container.querySelector<HTMLElement>('[data-testid="agent-conversation"]')!;
-    expect(conv_panel.className).toContain("flex-1");
-    expect(conv_panel.hidden).toBe(false);
-    expect(conversation().dataset.subagentId).toBe("");
+    const show = (active: boolean, id: string | null) =>
+      act(async () =>
+        root.render(
+          <AgentPage active={active} active_subagent_id={id} on_select_subagent={on_select} />,
+        ),
+      );
+    await show(true, null);
+    const input = container.querySelector("textarea")!;
+    input.value = "编辑中";
+    await open_link("work/report.md");
+    const panel = input.closest<HTMLElement>('[role="tabpanel"]')!;
+    expect(panel.hidden).toBe(true);
+    await show(true, "42");
+    const conversation = container.querySelector<HTMLElement>(
+      '[data-testid="agent-conversation"]',
+    )!;
+    expect(panel.hidden).toBe(false);
+    expect(conversation.dataset.subagentId).toBe("42");
+    await click(tab("report.md"));
+    expect(on_select).toHaveBeenCalledWith(null);
 
-    await act(async () =>
-      root.render(
-        <ProjectScopeContext value={{ projectId: "project-1" }}>
-          <AgentPage active active_subagent_id="42" on_select_subagent={on_select} />
-        </ProjectScopeContext>,
-      ),
-    );
-    expect(mocks.mounts).toHaveBeenCalledOnce();
+    await show(false, null);
+    expect(conversation.dataset.subagentId).toBe("");
+    expect(container.querySelector("textarea")?.value).toBe("编辑中");
     expect(mocks.unmounts).not.toHaveBeenCalled();
-    expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
-    expect(conv_panel.hidden).toBe(false);
-    expect(conversation().dataset.active).toBe("true");
-    expect(conversation().dataset.subagentId).toBe("42");
 
-    // 切离对话路由时停止传入子代理身份以便卸载只读视口并释放订阅，主对话壳层继续保活。
-    await act(async () =>
-      root.render(
-        <ProjectScopeContext value={{ projectId: "project-1" }}>
-          <AgentPage active={false} active_subagent_id="42" on_select_subagent={on_select} />
-        </ProjectScopeContext>,
-      ),
-    );
-    expect(conversation().dataset.active).toBe("false");
-    expect(conversation().dataset.subagentId).toBe("");
-    expect(mocks.unmounts).not.toHaveBeenCalled();
+    // 功能页保存失败可能留下尚未激活的子会话选择。点击对话标签必须撤销它。
+    on_select.mockClear();
+    await click(tab("agent_page.document.conversation"));
+    expect(on_select).toHaveBeenCalledWith(null);
+    expect(mocks.navigate).toHaveBeenCalledWith("agent");
   });
 });

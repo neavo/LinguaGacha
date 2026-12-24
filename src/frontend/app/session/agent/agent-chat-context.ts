@@ -2,6 +2,7 @@ import type { AgentEntry, AgentRunOutput, AgentTokenSpeedSnapshot } from "@share
 import type { AgentSubagentSummary } from "@shared/agent-subagent";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
+import type { AgentTimelineStore } from "./agent-timeline-store";
 import type { AgentQuestionCountdownSnapshot } from "./agent-question-countdown";
 import type {
   AgentChatStore,
@@ -34,9 +35,12 @@ export function useAgentChatId(): string | null {
   return useSyncExternalStore(store.subscribe_controls, store.get_chat_id, store.get_chat_id);
 }
 
-/** 高频测速只通知当前回合状态条的实时数字。 */
-export function useAgentTokenSpeed(): AgentTokenSpeedSnapshot {
-  const store = use_agent_store();
+export type AgentSpeedSource = Pick<AgentChatStore, "get_token_speed" | "subscribe_token_speed">;
+
+/** 主对话和子会话共用回合底栏，各自只订阅所属会话的速度。 */
+export function useAgentTokenSpeed(source?: AgentSpeedSource): AgentTokenSpeedSnapshot {
+  const chat = use_agent_store();
+  const store = source ?? chat;
   return useSyncExternalStore(
     store.subscribe_token_speed,
     store.get_token_speed,
@@ -76,7 +80,14 @@ export function useAgentTimeline(): AgentTimelineSlice {
 
 /** 单个条目只在自己的内容变化或被快照移除时更新。 */
 export function useAgentEntry(id: string | null): AgentEntry | undefined {
-  const { timeline } = use_agent_store();
+  return useTimelineEntry(use_agent_store().timeline, id);
+}
+
+/** 主对话与子会话的条目按各自的时间线索引订阅。 */
+export function useTimelineEntry(
+  timeline: AgentTimelineStore,
+  id: string | null,
+): AgentEntry | undefined {
   const subscribe = useCallback(
     (listener: () => void) => timeline.subscribe_entry(id, listener),
     [timeline, id],

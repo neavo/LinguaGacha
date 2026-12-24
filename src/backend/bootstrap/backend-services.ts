@@ -153,6 +153,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly logManager: LogManager;
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
 
+  /** GUI 和 CLI 共用后端服务，平台能力由启动入口注入。 */
   public constructor(private readonly options: BackendServicesOptions) {
     if (options.backendParsersDirectory) {
       configure_javascript_parser(options.backendParsersDirectory);
@@ -325,6 +326,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     });
   }
 
+  /** 一次列出已打开的工程，对话正文由各自的会话连接恢复。 */
   public list_projects(): JsonRecord {
     return {
       projects: [...this.projects.values()].map((project) => this.project_list_receipt(project)),
@@ -349,6 +351,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     };
   }
 
+  /** 工程列表与重连清单共用当前缓存中的工程身份、设置和统计。 */
   public project_snapshot(project: OpenProject<Agent>): { project: JsonRecord } {
     const quality = project.cache.quality.readBlock();
     return {
@@ -723,6 +726,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return project;
   }
 
+  /** 工程可以并发运行，顶层状态按优先级汇总，各工程仍保留独立占用。 */
   private read_runtime(): RuntimeActivitySnapshot {
     const projects = Object.fromEntries(
       [...this.projects.values()].map((project) => [project.id, project.gate.get_snapshot()]),
@@ -741,6 +745,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return { revision: this.runtime_revision, owner, global: { modelTest }, projects };
   }
 
+  /** 只在发布时推进修订，重复读取快照保持同一版本。 */
   private publish_runtime(): void {
     this.runtime_revision++;
     this.publish_event(RUNTIME_ACTIVITY_EVENT_TOPIC, { runtime: this.read_runtime() });
@@ -781,6 +786,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     if (errors.length > 0) throw new AggregateError(errors, "Project cleanup failed.");
   }
 
+  /** 退出时等待所有工程释放资源，再汇总关闭失败。 */
   private async close_projects(): Promise<void> {
     const results = await Promise.allSettled(
       [...this.projects.values()].map((project) => this.dispose_project(project, true)),

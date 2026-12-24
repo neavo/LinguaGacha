@@ -74,11 +74,10 @@ export function create_agent_subagent_tool(
       signal.throwIfAborted();
       const results = await run(prompts, api, signal);
       // 部分成功或 `turn_limit` / `stopped` 交主代理局部回收，仅全批失败时置工具错误。
-      const all_failed = results.length > 0 && results.every((item) => item.status === "failed");
-      return {
-        ...agent_tool_result({ results }),
-        ...(all_failed ? { isError: true } : {}),
-      };
+      const receipt = agent_tool_result({ results });
+      return results.every((item) => item.status === "failed")
+        ? { ...receipt, isError: true }
+        : receipt;
     },
   });
 }

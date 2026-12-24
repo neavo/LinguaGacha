@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pixels } from "./inference.mjs";
+import { is_small_font_entry } from "./qa.mjs";
 
 import {
   AGENT_IMAGE_MAX_EDGE,
@@ -18,7 +19,6 @@ const QA_SUFFIX = ".webp"; // 路径冲突检查和实际输出使用同一后�
 const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 分组对齐。
 const MAX_BATCH_BYTES = 64_000_000; // 单批预估素材与距离场载荷上限，防止撑大跨进程帧。
 const RENDER_MODES = new Set(["all", "qa", "deliver"]); // 允许的产出模式：全部、仅 QA 或仅交付。
-const SMALL_FONT_THRESHOLD = 12; // 报告低字号提示门槛，与技能 QA 挤压核查口径一致。
 
 /** 从同一份快照按模式生成译图、双语双拼图或 QA 对照图。所有目标页成功后才发布目录。 */
 export async function render({
@@ -120,7 +120,7 @@ export async function render({
         if (entry.output === "translated") {
           summary.translated++;
           if (entry.fontSize === undefined) summary.eraseOnly++;
-          else if (entry.fontSize <= SMALL_FONT_THRESHOLD) summary.smallFontCount++;
+          else if (is_small_font_entry(entry)) summary.smallFontCount++;
         } else {
           summary.originals++;
         }

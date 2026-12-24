@@ -57,13 +57,5 @@ describe("Agent system prompt 加载与人格插入", () => {
         expect.objectContaining({ code: "file.invalid_structure" }),
       );
     }
-    const subagent_file = path.join(path.dirname(file), "subagent.md");
-    expect(() => load_agent_subagent_prompt(paths, new NativeFs())).toThrow(
-      expect.objectContaining({ code: "file.io_failed", cause: expect.any(Error) }),
-    );
-    fs.writeFileSync(subagent_file, " \r\n\t", "utf8");
-    expect(() => load_agent_subagent_prompt(paths, new NativeFs())).toThrow(
-      expect.objectContaining({ code: "file.invalid_structure" }),
-    );
   });
 });

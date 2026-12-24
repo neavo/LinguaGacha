@@ -408,63 +408,41 @@ it("停止轮次会释放尚在等待的 MCP 连接", async () => {
   expect(f.release).toHaveBeenCalledOnce();
 });
 
-it("同一 chat 下不同 sessionId 的工具绑定互相隔离，关闭子会话不影响父会话", async () => {
+it("工程副本沿用相同的 Pi 会话身份，分叉时只释放副本的进程", async () => {
   const f = fixture();
-  const parent_started = Promise.withResolvers<void>();
-  const parent_done = Promise.withResolvers<AcpPromptResult>();
-  const sub_started = Promise.withResolvers<void>();
-  const sub_done = Promise.withResolvers<AcpPromptResult>();
-  let calls = 0;
+  const context = normalizeContext({ messages: [user("继续")], tools: [echo] });
+  for (const chat of ["original", "copy"]) {
+    const stream = f.streams.stream("DEFAULT", chat, () => Symbol());
+    await stream(model, context, { sessionId: "shared" }).result();
+  }
+  expect(f.release).not.toHaveBeenCalled();
+  await f.streams.close_provider_session("copy", "shared");
+  expect(f.release).toHaveBeenCalledOnce();
+  await f.streams.close_session("original");
+  expect(f.release).toHaveBeenCalledTimes(2);
+});
 
-  f.client.new_session
-    .mockResolvedValueOnce({ sessionId: "acp-parent" })
-    .mockResolvedValueOnce({ sessionId: "acp-sub" });
-  f.client.start_prompt.mockImplementation((session_id, _blocks, _signal, on_chunk) => {
-    calls += 1;
-    if (session_id === "acp-parent") {
-      queueMicrotask(() => {
-        on_chunk(text("父会话输出"));
-        parent_started.resolve();
-      });
-      return handle(parent_done.promise);
-    }
+it("同一对话的子会话独立释放，主会话仍能完成在途请求", async () => {
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<AcpPromptResult>();
+  f.client.start_prompt.mockImplementationOnce((_session, _blocks, _signal, on_chunk) => {
     queueMicrotask(() => {
-      on_chunk(text("子会话输出"));
-      sub_started.resolve();
+      on_chunk(text("主会话"));
+      started.resolve();
     });
-    return handle(sub_done.promise);
+    return handle(done.promise);
   });
-
-  const parent_boundary = Symbol();
-  const sub_boundary = Symbol();
-  const stream = f.streams.stream("DEFAULT", "chat", (sid) =>
-    sid === "sub-session" ? sub_boundary : parent_boundary,
-  );
-  const parent_res = stream(
-    model,
-    normalizeContext({ messages: [user("父")], tools: [echo], systemPrompt: "p" }),
-    {
-      sessionId: "parent-session",
-    },
-  ).result();
-  const sub_res = stream(
-    model,
-    normalizeContext({ messages: [user("子")], tools: [echo], systemPrompt: "s" }),
-    {
-      sessionId: "sub-session",
-    },
-  ).result();
-
-  await Promise.all([parent_started.promise, sub_started.promise]);
-  expect(calls).toBe(2);
-
-  sub_done.resolve(finished);
-  expect(await sub_res).toMatchObject({ stopReason: "stop", content: [text("子会话输出")] });
-
-  // 仅关闭子会话 provider session，父会话必须继续平稳完成而不被释放。
-  await f.streams.close_provider_session("sub-session");
-  expect(f.release).toHaveBeenCalledTimes(1);
-
-  parent_done.resolve(finished);
-  expect(await parent_res).toMatchObject({ stopReason: "stop", content: [text("父会话输出")] });
+  const stream = f.streams.stream("DEFAULT", "chat", () => Symbol());
+  const run = (sessionId: string) =>
+    stream(model, normalizeContext({ messages: [user(sessionId)], tools: [echo] }), {
+      sessionId,
+    }).result();
+  const parent = run("parent");
+  await started.promise;
+  expect((await run("child")).stopReason).toBe("stop");
+  await f.streams.close_provider_session("chat", "child");
+  expect(f.release).toHaveBeenCalledOnce();
+  done.resolve(finished);
+  expect(await parent).toMatchObject({ stopReason: "stop", content: [text("主会话")] });
 });

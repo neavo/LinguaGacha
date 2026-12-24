@@ -51,29 +51,22 @@ async function start_workspace_runtime(): Promise<void> {
   process.on("message", (message: AgentWorkspaceRuntimeParentMessage) => {
     if (message.type === "response") request_channel.accept(message);
   });
-  const base_bindings = {
-    skillDirectories: start.skillDirectories,
-    userSkillDirectory: start.userSkillDirectory,
-    modelsDirectory: start.modelsDirectory,
-    acquireResource: async (resource: "gpu" | "models") => {
-      if (resource !== "models" && resource !== "gpu")
-        throw new Error("Unknown public workspace resource");
-      return acquire_workspace_resource(resource);
-    },
-    fontsDirectory: start.fontsDirectory,
-    emitImage: bind_emit_image(request_channel),
-  };
   Object.defineProperty(globalThis, "ws", {
-    value: start.restricted
-      ? create_agent_workspace_runtime_api({
-          ...base_bindings,
-          restricted: true,
-          ...(start.workDirectory === undefined ? {} : { workDirectory: start.workDirectory }),
-        })
-      : create_agent_workspace_runtime_api({
-          ...base_bindings,
-          setDoing: bind_doing(request_channel),
-        }),
+    value: create_agent_workspace_runtime_api({
+      skillDirectories: start.skillDirectories,
+      userSkillDirectory: start.userSkillDirectory,
+      modelsDirectory: start.modelsDirectory,
+      acquireResource: async (resource) => {
+        if (resource !== "models" && resource !== "gpu")
+          throw new Error("Unknown public workspace resource");
+        return acquire_workspace_resource(resource);
+      },
+      fontsDirectory: start.fontsDirectory,
+      emitImage: bind_emit_image(request_channel),
+      ...(start.workDirectory === undefined
+        ? { setDoing: bind_doing(request_channel) }
+        : { workDirectory: start.workDirectory }),
+    }),
   });
   process.channel?.unref();
 }

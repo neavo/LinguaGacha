@@ -20,7 +20,7 @@ import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 
-/** 将单张非 JPEG 图片透明转为发送用 Base64 JPEG，复用宿主转码与缓存。 */
+/** 宿主转码只提供发送用 JPEG 字节，原消息由调用方保留。 */
 export type ImageToJpegConverter = (
   image: Readonly<{ type: "image"; data: string; mimeType: string }>,
   signal: AbortSignal,
@@ -225,34 +225,22 @@ async function prepare_request_messages(
   ) {
     return messages;
   }
-  const has_webp = messages.some(
-    (message) =>
-      message.role === "user" &&
-      Array.isArray(message.content) &&
-      message.content.some((part) => part.type === "image" && part.mime_type === "image/webp"),
-  );
-  if (!has_webp) return messages; // 不含 WebP 时直接复用原引用，避免纯文本与 JPEG 请求额外分配
-  const converted: LLMMessage[] = []; // 浅拷贝消息数组，确保不修改调用方持有的原始消息对象
-  for (const message of messages) {
-    if (message.role !== "user" || !Array.isArray(message.content)) {
-      converted.push(message);
-      continue;
+  // 只复制消息和内容数组，媒体数据仍复用原值。逐张等待转码，避免并行解码占满内存。
+  const result = messages.slice();
+  for (const [i, message] of messages.entries()) {
+    if (typeof message.content === "string") continue;
+    const content = message.content.slice();
+    for (const [j, part] of content.entries()) {
+      if (part.type !== "image" || part.mime_type !== "image/webp") continue;
+      const data = await convert(
+        { type: "image", data: part.data, mimeType: part.mime_type },
+        signal,
+      );
+      content[j] = { type: "image", mime_type: "image/jpeg", data };
     }
-    const content = [];
-    for (const part of message.content) {
-      if (part.type === "image" && part.mime_type === "image/webp") {
-        const data = await convert(
-          { type: "image", data: part.data, mimeType: part.mime_type },
-          signal,
-        );
-        content.push({ type: "image" as const, mime_type: "image/jpeg", data });
-      } else {
-        content.push(part);
-      }
-    }
-    converted.push({ role: "user", content });
+    result[i] = { role: "user", content };
   }
-  return converted;
+  return result;
 }
 
 /** 从单次 HTTP 响应中提取的状态与重试等待信息。 */
