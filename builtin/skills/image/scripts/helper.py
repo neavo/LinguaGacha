@@ -1218,7 +1218,7 @@ def _group_area(root, page, group):
 
 
 def inspect_bubble_group(args, _runtime):
-    """只标注指定气泡组，保留整页原图作为参照。"""
+    """标注指定气泡组的 OCR 行框，保留整页原图参照并返回各行 `textBoxId` 与归一化 `boxNorm`。"""
     root = Path(args["root"])
     pages = json.loads((root / "scan.json").read_text(encoding="utf-8"))
     page = next((page for page in pages if page["pageId"] == args["pageId"]), None)
@@ -1241,7 +1241,7 @@ def inspect_bubble_group(args, _runtime):
         (30, 180, 30),
         2,
     )
-    lines = []
+    lines = []  # 目标气泡组内全部 OCR 行的编号与 `0~1000` 归一化外接框。
     for candidate in group:
         for line in candidate["lines"]:
             points = np.rint(np.asarray(line["box"]) * scale).astype(np.int32)
@@ -1256,7 +1256,14 @@ def inspect_bubble_group(args, _runtime):
                 (30, 180, 30),
                 1,
             )
-            lines.append({"textBoxId": line["textBoxId"]})
+            lines.append(
+                {
+                    "textBoxId": line["textBoxId"],
+                    "boxNorm": _norm_box(
+                        cv2.boundingRect(np.asarray(line["coreBox"], np.int32)), w, h
+                    ),
+                }
+            )
     return {"preview": save(Path(args["output"]), preview), "lines": lines}
 
 
