@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { index_project_items } from "./pages.mjs";
 
-const SUBAGENT_THRESHOLD = 20; // 总预览图数超过该值时派发并行子代理，否则主代理直查。
-const SHARD_MIN_IMAGES = 10; // 同目录/同资产相邻小片合并门槛（按预览图数计）。
+const SHARD_MIN_IMAGES = 10; // 同目录/同资产相邻小片合并与启用多片并行的图数门槛。
 const SHARD_MAX_IMAGES = 25; // 单片预览图上限，控制大包 TTFB 与重试成本。
 const SHARD_MAX_WORKLOAD = 260; // 单片工作量上限（图数×4 + 区域数），避免高密页失衡。
 const IMAGE_WEIGHT = 4; // 每张预览图折算的区域数。
@@ -70,7 +69,7 @@ function split_by_workload(pages, splitSingleGroup) {
     Math.ceil(images / SHARD_MAX_IMAGES),
     Math.ceil(load / SHARD_MAX_WORKLOAD),
   );
-  // 只有一个略超直查上限的章节时，也让多个角色分担。
+  // 单组且预览图数超过单片下限时，按图数拆出多片供并行处理。
   const target =
     load / (splitSingleGroup && count === 1 ? Math.ceil(images / SHARD_MIN_IMAGES) : count);
   const blocks = [];
@@ -103,7 +102,7 @@ function extract_relative_path(assetPath, fullPath) {
   return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
 }
 
-/** 统一从 `planQa` 产物读取全部非空分片（`direct` 模式亦为单元素 `shards`）。 */
+/** 统一从 `planQa` 产物读取全部非空分片。 */
 function read_plan_shards(plan) {
   const shards = Array.isArray(plan?.shards) && plan.shards.length ? plan.shards : null;
   if (!shards || shards.some((s) => !Array.isArray(s?.pages) || !s.pages.length)) {
@@ -115,7 +114,8 @@ function read_plan_shards(plan) {
 /** 从首轮计划或渲染报告读取页面列表；仅看图时需要从 `qa_path` 解析绝对预览路径。 */
 function read_report_pages(input, requireQa = false) {
   const data = read_json(input);
-  if (!requireQa && data?.mode) return read_plan_shards(data).flatMap((s) => s.pages);
+  if (!requireQa && Array.isArray(data?.shards))
+    return read_plan_shards(data).flatMap((s) => s.pages);
   const targets = Array.isArray(data) ? data : [data];
   const pages = [];
   for (const target of targets) {
@@ -163,14 +163,14 @@ export function is_small_font_entry(entry) {
 export function find_extreme_small_font_ids(entries) {
   const painted = (entries ?? []).filter(
     (entry) => entry?.output === "translated" && typeof entry.fontSize === "number",
-  );
-  let median = null;
+  ); // 同页实际绘字的条目，用于估算常规字号中位数。
+  let median = null; // 同页实绘字号中位数（样本不足时为 `null`）。
   if (painted.length >= RELATIVE_SMALL_FONT_MIN_PEERS) {
     const sorted = painted.map((entry) => entry.fontSize).sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
     median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   }
-  const flagged = new Set();
+  const flagged = new Set(); // 命中极低字号门槛的区域编号集合。
   for (const entry of painted) {
     if (
       entry.fontSize <= EXTREME_SMALL_FONT_THRESHOLD ||
@@ -201,21 +201,13 @@ function build_shard_record(shardId, pages) {
 }
 
 /**
- * 从渲染报告生成整册 QA 计划（`direct` 与 `subagents` 统一输出 `shards` 结构）：
+ * 从渲染报告生成子代理 QA 分片计划：
  * - 按资产与目录聚类，不跨资产硬拼；
  * - 按工作量（图数 + 区域密度）均衡切分并按重→轻（LPT）排序，减少最后一片的等待时间。
  */
 export function planQa(targets) {
   const pages = read_report_pages(targets, true);
   const totalImages = pages.reduce((sum, page) => sum + page.qaFiles.length, 0);
-  if (totalImages <= SUBAGENT_THRESHOLD) {
-    return {
-      mode: "direct",
-      totalPages: pages.length,
-      totalImages,
-      shards: [build_shard_record("direct", pages)],
-    };
-  }
 
   const entries = pages.map((page) => {
     const file = page.relativePath;
@@ -236,9 +228,10 @@ export function planQa(targets) {
       clusters.length === 1,
     ),
   );
-  // 相邻小片优先在目录内合并，再尝试同一资产。至少保留两片供并行处理。
+  // 相邻小片优先在目录内合并，再尝试同一资产；超过单角色门槛时至少保留两片供并行处理。
+  const minBlocks = totalImages > SHARD_MIN_IMAGES ? 2 : 1;
   for (const sameDirectory of [true, false]) {
-    for (let i = 1; i < blocks.length && blocks.length > 2;) {
+    for (let i = 1; i < blocks.length && blocks.length > minBlocks;) {
       const left = blocks[i - 1];
       const right = blocks[i];
       const a = left.pages.at(-1);
@@ -266,7 +259,6 @@ export function planQa(targets) {
     .map((block, index) => build_shard_record(`s${index + 1}`, block.pages));
 
   return {
-    mode: "subagents",
     totalPages: pages.length,
     totalImages,
     shards,
@@ -389,7 +381,7 @@ function build_qa_batches(pages) {
 }
 
 /**
- * 一次性读取并绑定单个 QA 分片（`direct` 传 `'direct'`）与工程 `items` 快照。
+ * 一次性读取并绑定单个 QA 分片与工程 `items` 快照。
  * 严格按 `(file_path, row_number)` 关联，并按收紧后的图数与字节上限切批。
  */
 export function readQaShard(planInput, shardId, items) {
@@ -427,7 +419,7 @@ export function readQaShard(planInput, shardId, items) {
   };
 }
 
-/** 从结果文件路径提取简短来源标识（子代理取专属目录名，直查取文件名）。 */
+/** 从子代理结果文件路径提取简短来源标识（取专属目录名，回退文件名）。 */
 function qa_result_source(filePath) {
   const dir = path.basename(path.dirname(filePath));
   const base = path.basename(filePath);
@@ -449,14 +441,14 @@ export function mergeQa(planInput, resultFiles) {
     );
   }
 
-  const reviewedPaths = new Set();
-  const updatesById = new Map();
-  const itemConflicts = [];
-  const repairsByAsset = {};
-  const acceptedMinor = [];
-  const unresolved = [];
-  const issues = [];
-  let repairActions = 0;
+  const reviewedPaths = new Set(); // 已确认核查过的页面路径集合。
+  const updatesById = new Map(); // 按 `item_id` 去重后的条目修改映射。
+  const itemConflicts = []; // 同一 `item_id` 出现异值修改的冲突列表。
+  const repairsByAsset = {}; // 按 `asset_path` 分组的轻量改包动作列表。
+  const acceptedMinor = []; // 放行轻微瑕疵说明汇总。
+  const unresolved = []; // 待主代理重划格界、仲裁或记入交付说明的未决项。
+  const issues = []; // JSONL 破损、未知页/区或违约改包等结构问题。
+  let repairActions = 0; // 通过校验的改包动作总数。
 
   const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
   if (!Array.isArray(files)) throw new Error("Expected result file path or array of paths");
@@ -601,6 +593,25 @@ export function mergeQa(planInput, resultFiles) {
           });
           continue;
         }
+        // 常规视觉 QA 仅允许原区切消字模式，禁止在 `packageRepairs` 中夹带手绘多边形或新建补录。
+        if (
+          action === "editRegions" &&
+          edits.some(
+            (edit) =>
+              edit.polygons !== undefined || edit.mode !== undefined || edit.create !== undefined,
+          )
+        ) {
+          issues.push({
+            file: filePath,
+            source,
+            line: number,
+            reason: "disallowed_polygon_edit",
+            field: "packageRepairs",
+            asset_path,
+            repair,
+          });
+          continue;
+        }
         (repairsByAsset[asset_path] ??= []).push({
           ...repair,
           source,
@@ -679,7 +690,7 @@ export function diffQaReports(baselineInput, currentTargets, repairedPages) {
   const baselinePages = read_report_pages(baselineInput);
   const currentPages = read_report_pages(currentTargets);
 
-  const smallRegions = new Set();
+  const smallRegions = new Set(); // 首轮基线中已处于低字号（`<= 12`）的区域键集合。
   for (const page of baselinePages) {
     const key = page_key(page.asset_path, page.pageId);
     for (const entry of page.entries) {
@@ -688,7 +699,7 @@ export function diffQaReports(baselineInput, currentTargets, repairedPages) {
   }
 
   const currentKeys = new Set(currentPages.map((page) => page_key(page.asset_path, page.pageId)));
-  const repairedSet = new Set();
+  const repairedSet = new Set(); // 本轮实际执行过改包的页面键集合。
   for (const { asset_path, pageId } of repairedPages ?? []) {
     const key = page_key(asset_path, pageId);
     if (!is_non_empty_string(asset_path) || !is_non_empty_string(pageId) || !currentKeys.has(key)) {
@@ -697,8 +708,8 @@ export function diffQaReports(baselineInput, currentTargets, repairedPages) {
     repairedSet.add(key);
   }
 
-  const pagesByAsset = {};
-  const reasons = [];
+  const pagesByAsset = {}; // 按资产聚合的需定点复核 `pageId` 列表。
+  const reasons = []; // 各命中页的客观触发源与区域明细。
   for (const page of currentPages) {
     const key = page_key(page.asset_path, page.pageId);
     const triggers = new Set();

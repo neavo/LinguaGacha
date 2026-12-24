@@ -31,7 +31,7 @@ function is_cjk_join_char(character) {
   );
 }
 
-/** 折叠非高密区域中偶发的物理换行，避免锁死排版引擎自动折行。 */
+/** 折叠物理换行，避免锁死排版引擎自动折行。 */
 function collapse_line_wraps(text) {
   let result = "";
   for (const raw of text.split(/[\r\n]+/u)) {
@@ -51,6 +51,16 @@ function collapse_line_wraps(text) {
     result = needsSpace ? `${result} ${piece}` : `${result}${piece}`;
   }
   return result;
+}
+
+/** 高密长文块以空行保留显式段落，段内物理换行统一折叠。 */
+function normalize_dense_paragraphs(text) {
+  return text
+    .replace(/\r\n?/gu, "\n")
+    .split(/\n[ \t]*\n+/u)
+    .map(collapse_line_wraps)
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** 压缩空白并截断原始文本，便于主代理定位单页失败原因。 */
@@ -74,29 +84,30 @@ function read_image_block(filePath) {
 }
 
 /**
- * 构造共享系统提示词：固定四段式结构吃满前缀缓存，并采用原生跨协议 JSONL 逐行输出。
- * 筛选口径与 `SKILL.md`「内容取舍」及 QA 判定保持同步。
+ * 构造共享系统提示词：固定前半段结构复用前缀缓存，并采用跨协议 JSONL 逐行输出。
+ * 阶段一专注视觉转写与预译（不筛选译或不译），内容取舍统一收口到 `SKILL.md` 的视觉 QA。
  */
 function build_system_prompt({ targetLanguage, context }) {
   const target = is_non_empty_string(targetLanguage) ? targetLanguage.trim() : "目标语言";
   const lines = [
-    `你是漫画与图片识字及${target}译者，将每页保留的编号区域忠实转写为 \`src\` 并自然译为${target} \`dst\`。`,
+    `你是漫画与图片识字及${target}译者，将每页有文字的编号区域忠实转写为 \`src\` 并预译为${target} \`dst\`。`,
     "",
     "### 图像约定",
     '每页附两类同编号（1、2…）图片；未收到图片时仅输出一行 `{"_error":"no_image"}`：',
-    "- `REF`（整页参考图）：判断气泡归属、语气、阅读顺序及正文/不译项。",
+    "- `REF`（整页参考图）：提供整页语境、阅读顺序与画面关联。",
     "- `CROPS`（高清切片集）：顶栏为蓝（`bubble`）或橙（`unframed`）编号，外围已淡化；认字严格以对应切片内清晰文字为准，忽略淡化边缘，禁止脑补。",
     "",
-    "### 筛选与翻写",
-    "1. **蓝栏（`bubble`）默认保留**：保留对白、独白、心声、旁白框、人物简介、梗概及框内标题；跳过纯拟声/装饰字与误检。",
-    "2. **橙栏（`unframed`）默认跳过**：艺术字（拟声、氛围词、标题、招式名）、背景装饰字（包装、招牌、海报、界面等）、出版杂项与误检一律跳过；**仅保留**常规字体的剧情旁白、心理活动与低语吐槽，拿不准一律跳过（下方「术语与背景约定」另有范围时从其约定）。",
-    "3. **转写（`src`）**：按阅读顺序转写，保留原文字体系、浊点/小假名、标点与星号；省去常规振假名，仅词义不同的创意注音写为 `主体(读音)`；普通区合为单行禁含 `\\n`，仅 `dense` 区保留段落 `\\n`。",
-    `4. **翻译（\`dst\`）**：忠实原意与口吻，含粗俗、露骨或过激描写亦如实直译，不回避或淡化；只写最终译文，不加括号注释或自我修正；普通区禁含 \`\\n\`，省略号统一 \`……\`，句末无句逗号不补。`,
+    "### 识字与预译",
+    "1. **有字全翻**：不区分蓝橙栏、不判断是否需要翻译；只要切片内存在清晰可读文字（对白、旁白、独白、拟声词、招牌、标题、短信、页码、边栏等），一律输出 `src` 与 `dst`。",
+    '2. **无字标空**：仅当切片内全是画稿线条、草丛、手部/人物图案、阴影、网点或孤立噪点、**没有明确字符**时输出 `{"id":编号,"empty":true}`；严禁把线条或图案臆想为假名、字母、拟声词或标点。',
+    "3. **连体独立**：连体气泡已拆为多个相邻编号时，各编号仅转写并翻译本切片内清晰文字，严禁抄入相邻切片或跨框合并。",
+    "4. **转写（`src`）**：按阅读顺序转写，保留原文字体系、浊点/小假名、标点与星号；省去常规振假名，仅词义不同的创意注音写为 `主体(读音)`。",
+    `5. **预译（\`dst\`）**：忠实原意与口吻，含粗俗、露骨或过激描写亦如实直译，不回避或淡化；拟声词与短标识给出简明自然的${target}对应词；只写最终译文，不加括号注释或自我修正；省略号统一 \`……\`，句末无句逗号不补。`,
     "",
     "### 输出格式",
     "按编号顺序逐号输出严格 `JSONL`（禁漏号、重号、增号、合并、代码块、解释或行尾逗号）：",
-    '- 跳过：`{"id":1,"skip":true}`',
-    '- 保留：`{"id":2,"src":"原文","dst":"译文"}`',
+    '- 无字误检：`{"id":1,"empty":true}`',
+    '- 有字区域：`{"id":2,"src":"原文","dst":"译文"}`',
   ];
   if (is_non_empty_string(context)) {
     lines.push("", "### 术语与背景约定", context.trim());
@@ -104,12 +115,11 @@ function build_system_prompt({ targetLanguage, context }) {
   return lines.join("\n");
 }
 
-/** 格式化单页用户提示词：列出完整 1..N 编号及类型/方向/高密标记。 */
+/** 格式化单页用户提示词：列出完整 1..N 编号及类型与方向。 */
 function format_page_prompt(page) {
   const items = page.regions.map((region) => {
     const dir = region.direction === "vertical-rl" ? "V" : "H";
-    const dense = region.dense ? ",dense" : "";
-    return `${region.num}[${region.kind},${dir}${dense}]`;
+    return `${region.num}[${region.kind},${dir}]`;
   });
   return [`页面：${page.path}（共 ${page.regions.length} 行 JSONL）`, items.join(" ")].join("\n");
 }
@@ -140,8 +150,8 @@ export async function prepareRecognize(scans, workDir, options = {}) {
   const systemPrompt = build_system_prompt({ targetLanguage, context });
 
   const names = new Set(); // 资产主名去重集合。
-  const batches = [];
-  const pages = [];
+  const batches = []; // 各资产批次的扫描摘要，写入会话元数据。
+  const pages = []; // 全部非空候选页的请求元数据列表。
   let skippedEmptyPages = 0; // 零候选页数，直接跳过识图。
   let probeFile = null; // 探针请求清单路径（页数达门槛时生成）。
   let requestFile = null; // 主请求清单路径（余量或全量）。
@@ -306,7 +316,10 @@ async function parse_page_jsonl(text, page) {
     }
     seen.add(id);
 
-    if (record.skip === true) continue;
+    // 仅纯画稿无字误检滤除（`empty: true` 或空 `src`）；拒绝旧版 `skip`，防止有字区被静默丢弃。
+    if (record.empty === true || (typeof record.src === "string" && record.src.trim() === "")) {
+      continue;
+    }
     const { src, dst } = record;
     if (!is_non_empty_string(src) || !is_non_empty_string(dst)) {
       return {
@@ -315,9 +328,9 @@ async function parse_page_jsonl(text, page) {
         detail: `invalid text for region #${id}`,
       };
     }
-    // 高密区保留段落，普通区交由排版引擎重新断行。
+    // 高密区按空行保留段落并折叠段内物理换行，普通区统一折叠为单行交由排版引擎自动折行。
     const clean = (value) =>
-      region.dense ? value.replace(/\r\n?/gu, "\n").trim() : collapse_line_wraps(value);
+      region.dense ? normalize_dense_paragraphs(value) : collapse_line_wraps(value);
     kept.set(region.regionId, { src: clean(src), dst: clean(dst) });
   }
 
@@ -366,7 +379,7 @@ export async function collectRecognize(sessionDir, resultFiles) {
   const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
   if (!Array.isArray(files)) throw new Error("Expected result file path or array of paths");
 
-  const pageById = new Map(pages.map((page) => [page.requestId, page]));
+  const pageById = new Map(pages.map((page) => [page.requestId, page])); // `requestId` 到页元数据的索引。
   const states = new Map(); // 已校验成功的页面不再被旧失败覆盖。
   for (const file of files) {
     const indexPath = path.resolve(file);
@@ -391,11 +404,11 @@ export async function collectRecognize(sessionDir, resultFiles) {
     directory,
     selected: [],
     translations: [],
-  }));
-  const failedPages = [];
-  let succeededPages = 0;
-  let selectedRegions = 0;
-  let prunedRegions = 0;
+  })); // 按资产批次聚合的选区与预译列表。
+  const failedPages = []; // 本轮未通过校验的失败页，用于生成续跑清单。
+  let succeededPages = 0; // 已通过严格校验的候选页数。
+  let selectedRegions = 0; // 保留入包的有字区域总数。
+  let emptyRegions = 0; // 滤除的无字画稿误检总数。
 
   for (const page of pages) {
     const state = states.get(page.requestId);
@@ -418,7 +431,7 @@ export async function collectRecognize(sessionDir, resultFiles) {
     for (const region of page.regions) {
       const picked = state.kept.get(region.regionId);
       if (!picked) {
-        prunedRegions++;
+        emptyRegions++;
         continue;
       }
       const selected = { pageId: page.pageId, regionId: region.regionId, message: picked.src };
@@ -442,7 +455,7 @@ export async function collectRecognize(sessionDir, resultFiles) {
       succeededPages,
       failedPages: failedPages.length,
       selectedRegions,
-      prunedRegions,
+      emptyRegions,
     },
     retryFile,
     failedPages,
@@ -452,7 +465,8 @@ export async function collectRecognize(sessionDir, resultFiles) {
 
 /**
  * 读取已封包目录的 `items.json` 真实行号，与工程最新 `items` 快照按 `(file_path, row_number)` 对齐，
- * 生成可直接写入 `items.updates` 的回填列表。跳过备用整泡，保留继承的非空译文。
+ * 生成可直接写入 `items.updates` 的回填列表：气泡默认 `PROCESSED` 显示，无框预存译文并显式保持 `EXCLUDED`，
+ * 跳过备用整泡，并完整保留已继承的非空译文与状态。
  */
 export function buildImportUpdates(packedBatches, merged, projectItems) {
   if (!Array.isArray(packedBatches)) throw new Error("Expected packedBatches array");
@@ -462,13 +476,13 @@ export function buildImportUpdates(packedBatches, merged, projectItems) {
   const itemByKey = index_project_items(
     projectItems,
     new Set(packedBatches.map((batch) => batch.asset_path)),
-  );
+  ); // `(file_path, row_number)` 到工程条目快照的索引。
 
-  const updates = [];
-  const unmatched = [];
-  const mismatched = [];
-  let totalMatched = 0;
-  let skippedInherited = 0;
+  const updates = []; // 待写入 `items.updates` 的回填记录。
+  const unmatched = []; // 资产与识别结果未能对齐的区域明细。
+  const mismatched = []; // 原文不一致或译文为空的异常明细。
+  let totalMatched = 0; // 成功对齐的活跃区域总数。
+  let skippedInherited = 0; // 因已继承非空译文而原样保留的条目数。
 
   for (const [index, packed] of packedBatches.entries()) {
     const assetPath = packed?.asset_path;
@@ -482,14 +496,15 @@ export function buildImportUpdates(packedBatches, merged, projectItems) {
     }
 
     const { book, records } = read_image_package_manifest(path.resolve(preparedDir, "package"));
-    const activeRegions = select_image_regions(book);
+    const activeRegions = select_image_regions(book); // 当前版式实际入库的活跃区域集合（不含备用整泡）。
     const transByKey = new Map(
       (mergedBatch.translations ?? []).map((entry) => [`${entry.pageId}/${entry.regionId}`, entry]),
-    );
+    ); // `pageId/regionId` 到阶段一预译记录的索引。
 
     for (const [row, record] of records.entries()) {
       const regionKey = `${record.pageId}/${record.regionId}`;
-      if (!activeRegions.has(regionKey)) continue; // 备用整泡不入工程条目。
+      const region = activeRegions.get(regionKey);
+      if (!region) continue; // 备用整泡不入工程条目。
       const entry = transByKey.get(regionKey);
       transByKey.delete(regionKey);
 
@@ -519,17 +534,17 @@ export function buildImportUpdates(packedBatches, merged, projectItems) {
       }
 
       totalMatched++;
-      // 替换资产也会继承 `EXCLUDED` 和旧译文。保留译文，单独启用本轮选中的条目。
+      // 替换资产已继承非空译文时，保留既有译文与启禁状态不覆写。
       if (is_non_empty_string(item.dst)) {
-        if (item.status === "PROCESSED") skippedInherited++;
-        else updates.push({ item_id: item.item_id, fp: item.fp, status: "PROCESSED" });
+        skippedInherited++;
         continue;
       }
+      // 显式传 `status`，防止写入无框预译 `dst` 时被后端默认提升为 `PROCESSED`。
       updates.push({
         item_id: item.item_id,
         fp: item.fp,
         dst: entry.dst,
-        status: "PROCESSED",
+        status: region.kind === "bubble" ? "PROCESSED" : "EXCLUDED",
       });
     }
     // 反向核对选区，避免拿错包时只遍历包内记录却报告全部匹配。
