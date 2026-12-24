@@ -17,8 +17,8 @@ import {
   resolve_mascot_stance,
   resolve_tick_interval,
   resume_mascot_routine,
+  step_auto_speech,
   step_mascot_routine,
-  step_work_speech,
   type MascotActionState,
   type MascotInteraction,
 } from "./lingua-mascot-state";
@@ -260,18 +260,21 @@ describe("lingua-mascot-state", () => {
     ).toBe("stand");
   });
 
-  it("台词防复读、Tip 去重、气泡四级裁决与按任务类型分池的工作反馈排期符合契约", () => {
-    const s_dizzy = pick_session_speech("dizzy", () => 0);
-    expect(pick_session_speech("dizzy", () => 0).key).not.toBe(s_dizzy.key);
+  it("同场景避免连续复读，提示在会话内只出现一次", () => {
+    const first = pick_session_speech("dizzy", () => 0);
+    expect(pick_session_speech("dizzy", () => 0).key).not.toBe(first.key);
 
     const both = { search_model: true, media_model: true };
     expect(claim_session_mascot_tip({ search_model: false, media_model: false })).toBeNull();
     const tip = claim_session_mascot_tip(both, () => 0)!;
     expect(claim_session_mascot_tip(both, () => 0)!.id).not.toBe(tip.id);
     expect(claim_session_mascot_tip(both)).toBeNull();
+  });
 
+  it("拖拽隐藏气泡，庆祝和交互台词优先于提示", () => {
+    const tip = claim_session_mascot_tip({ search_model: true, media_model: false });
     const now = 20_000;
-    const k1 = s_dizzy.key;
+    const bump = pick_session_speech("bump");
     const speech_key = pick_session_speech("celebrate").key;
     const options = {
       interaction: { ...base_interaction, celebration: speech_key },
@@ -291,79 +294,47 @@ describe("lingua-mascot-state", () => {
     expect(
       resolve_mascot_bubble({
         ...options,
-        pose: "sleep",
-        active_tip: null,
-        interaction: base_interaction,
-      }),
-    ).toBeNull();
-    expect(
-      resolve_mascot_bubble({
-        ...options,
         pose: "pout",
-        interaction: { ...base_interaction, speech: { kind: "bump", key: k1 } },
+        interaction: { ...base_interaction, speech: bump },
       }),
-    ).toEqual({ kind: "speech", speech_key: k1 });
-    const working = {
-      ...options,
-      pose: "working",
-      interaction: {
-        ...base_interaction,
-        work_speech_until: now + 1,
-        speech: { kind: "batch_working", key: k1 },
-      },
-    } as const;
-    expect(resolve_mascot_bubble(working)).toEqual({ kind: "tip", tip });
-    expect(resolve_mascot_bubble({ ...working, active_tip: null })).toEqual({
-      kind: "speech",
-      speech_key: k1,
-    });
+    ).toEqual({ kind: "speech", speech_key: bump.key });
+  });
 
-    // 长任务工作反馈：排期 -> 阻塞顺延 -> 按 batch_running 区分词库 -> 离开清零
-    const s1 = step_work_speech(
-      {
-        pose: "working",
-        batch_running: false,
-        work_speech_at: 0,
-        work_speech_until: 0,
-        blocked: false,
-        now,
-      },
-      () => 0,
-    );
-    const s2 = step_work_speech(
-      {
-        pose: "working",
-        batch_running: false,
-        work_speech_at: s1.work_speech_at,
-        work_speech_until: 0,
-        blocked: true,
-        now: s1.work_speech_at,
-      },
-      () => 0,
-    );
-    const s3 = step_work_speech(
-      {
-        pose: "working",
-        batch_running: true,
-        work_speech_at: s2.work_speech_at,
-        work_speech_until: 0,
-        blocked: false,
-        now: s2.work_speech_at,
-      },
-      () => 0,
-    );
-    expect(s2.work_speech_at).toBeGreaterThan(s1.work_speech_at);
-    expect(s3.trigger_kind).toBe("batch_working");
-    expect(
-      step_work_speech({
-        pose: "idle",
-        batch_running: false,
-        work_speech_at: s3.work_speech_at,
-        work_speech_until: s3.work_speech_until,
-        blocked: false,
-        now: s2.work_speech_at + 500,
-      }),
-    ).toEqual({ work_speech_at: 0, work_speech_until: 0, trigger_kind: null });
+  it("提示占位时推迟开口，提示消失后只在当前姿态的展示期内说话", () => {
+    const tip = claim_session_mascot_tip({ search_model: true, media_model: false })!;
+    const first = step_auto_speech(null, "working", 0, false)!;
+    const retry = step_auto_speech(first, "working", first.next_at, true)!;
+    expect(retry.bubble).toBeNull();
+    expect(retry.next_at).toBeGreaterThan(first.next_at);
+
+    expect(step_auto_speech(retry, "working", retry.next_at - 1, false)?.bubble).toBeNull();
+    const now = retry.next_at;
+    const auto_speech = step_auto_speech(retry, "working", now, false)!;
+    const options = {
+      pose: "working",
+      interaction: { ...base_interaction, auto_speech },
+      active_tip: null,
+      show_star: false,
+      now,
+    } as const;
+    expect(resolve_mascot_bubble({ ...options, active_tip: tip })).toEqual({ kind: "tip", tip });
+    expect(resolve_mascot_bubble(options)?.kind).toBe("speech");
+    expect(resolve_mascot_bubble({ ...options, pose: "idle" })).toBeNull();
+    expect(resolve_mascot_bubble({ ...options, now: auto_speech.bubble!.until })).toBeNull();
+  });
+
+  it("切到空闲时丢弃已到期的工作排期，重新等待首句，入睡后停止", () => {
+    const work = step_auto_speech(null, "working", 0, false)!;
+    const idle = step_auto_speech(work, "idle", work.next_at, false)!;
+    expect(idle.bubble).toBeNull();
+    expect(idle.next_at).toBeGreaterThan(work.next_at);
+    const talking = step_auto_speech(idle, "idle", idle.next_at, false)!;
+    expect(talking.bubble).not.toBeNull();
+    expect(talking.next_at).toBeGreaterThan(talking.bubble!.until);
+    expect(step_auto_speech(talking, "sleep", talking.next_at, false)).toBeNull();
+  });
+
+  it("气泡向横轨空间较大的一侧展开", () => {
     expect([resolve_bubble_side(100, 400), resolve_bubble_side(300, 400)]).toEqual([
       "right",
       "left",
