@@ -311,7 +311,7 @@ describe("AgentPage", () => {
 
     // 功能页保存失败可能留下尚未激活的子会话选择。点击对话标签必须撤销它。
     on_select.mockClear();
-    await click(tab("agent_page.document.conversation"));
+    await click(tab("agent_page.main_agent"));
     expect(on_select).toHaveBeenCalledWith(null);
     expect(mocks.navigate).toHaveBeenCalledWith("agent");
   });

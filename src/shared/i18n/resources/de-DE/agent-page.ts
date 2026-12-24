@@ -1,6 +1,5 @@
 export const de_de_agent_page = {
   document: {
-    conversation: "Unterhaltung",
     open: "Öffnen",
     save_as: "Speichern unter",
   },
@@ -152,6 +151,7 @@ export const de_de_agent_page = {
     input: "Eingabe",
     output: "Ausgabe",
   },
+  main_agent: "Hauptagent",
   subagent: {
     title: "Subagent",
     personas: {

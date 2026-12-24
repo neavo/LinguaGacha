@@ -2,7 +2,6 @@ import type { zh_cn_agent_page } from "../zh-CN/agent-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_agent_page = {
   document: {
-    conversation: "会話",
     open: "開く",
     save_as: "名前を付けて保存",
   },
@@ -151,6 +150,7 @@ export const ja_jp_agent_page = {
     input: "入力",
     output: "出力",
   },
+  main_agent: "メインエージェント",
   subagent: {
     title: "サブエージェント",
     personas: {

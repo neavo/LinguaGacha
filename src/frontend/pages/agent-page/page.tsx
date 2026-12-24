@@ -145,7 +145,7 @@ function AgentPages({
           data-needs-response={pendingQuestion && !main_conversation_active ? "" : undefined}
         >
           <MessageSquareText aria-hidden="true" />
-          <span className="agent-pages__filename">{t("agent_page.document.conversation")}</span>
+          <span className="agent-pages__filename">{t("agent_page.main_agent")}</span>
         </TabsTrigger>
       </span>
       {state.documents.map((document) => (

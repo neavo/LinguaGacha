@@ -1,6 +1,5 @@
 export const vi_vn_agent_page = {
   document: {
-    conversation: "Cuộc trò chuyện",
     open: "Mở",
     save_as: "Lưu thành",
   },
@@ -149,6 +148,7 @@ export const vi_vn_agent_page = {
     input: "Đầu vào",
     output: "Đầu ra",
   },
+  main_agent: "Tác tử chính",
   subagent: {
     title: "Tác tử phụ",
     personas: {

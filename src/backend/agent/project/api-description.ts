@@ -33,13 +33,15 @@ export function format_project_typescript_api(options?: { restricted?: boolean }
         ]),
     "  type TranslationOutputPaths = ProjectTranslationOutputPaths;",
     "  function inspectSources(source_paths: string[]): Promise<SourceInspection[]>;",
+    "  /** 计算交付目录；传入 `directory` 时须为本机绝对路径。 */",
     "  function getOutputPaths(directory?: string): Promise<TranslationOutputPaths>;",
     ...(restricted
       ? []
       : [
+          "  /** 基于已提交译文生成暂存产物至 `work/`。 */",
           "  function generateFiles(options?: GenerateFilesOptions): Promise<TranslationFileGenerationResult>;",
         ]),
-    "  /** `items` 传入按文件连续且文件内自然排列的工程条目数组或异步流，返回目标条目及同文件前后各 2 条非空原文（去重并保持首次出现顺序）。 */",
+    "  /** `items` 传入按文件连续且自然排列的条目数组或异步流，返回目标及同文件前后各 2 条非空原文（去重保序）。 */",
     "  function queryItemContexts<Item extends { item_id: number; file_path: string; src: string }>(items: AsyncIterable<Item> | Iterable<Item>, item_ids: readonly number[]): Promise<{ contexts: Array<{ target_item_id: number; item_ids: number[] }>; items: Item[]; missing_item_ids: number[] }>;",
     "}",
   ].join("\n");

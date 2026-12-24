@@ -1402,10 +1402,7 @@ export class AgentChat {
       createdAt,
       model,
     };
-    const instructions = [
-      `你的专属可写工作目录为：\`${workDir}\`（绝对路径：\`${workDirAbs}\`，脚本内可通过 \`ws.workDirectory\` 读取）。`,
-      "全部自建脚本、中间文件与产出必须写在该目录内，严禁改动外部路径。",
-    ].join("\n");
+    const instructions = `专属工作目录：\`${workDir}\`（绝对路径见 \`ws.workDirectory\`）。`;
     let providerSessionId!: string; // Pi 在创建会话的同一事务内初始化 `ProviderDoc`。
     const subConv = await this.harness.createConversation(
       {
