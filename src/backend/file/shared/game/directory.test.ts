@@ -2,10 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { spy_rename } from "../../../../test/native-fs-fixture";
 import { NativeFs } from "../../../../native/native-fs";
+import { NativePathPolicy } from "../../../../native/native-path";
 import { write_game_directory, type GameDirectoryChanges } from "./directory";
 import { GameDirectoryOperations } from "./game-directory-operations";
 
+/** 同一计划覆盖替换、新增、创建空目录和移除旧归档。 */
 function fixture(root: string) {
   fs.mkdirSync(path.join(root, "existing-directory"), { recursive: true });
   fs.writeFileSync(path.join(root, "existing-directory/keep.txt"), "keep");
@@ -21,14 +24,6 @@ function fixture(root: string) {
       removes: ["archive.bin"],
     };
   };
-}
-
-function spy_rename(
-  native: NativeFs,
-  handler: (from: string, to: string, orig: NativeFs["rename"]) => void,
-) {
-  const orig = native.rename.bind(native);
-  return vi.spyOn(native, "rename").mockImplementation((from, to) => handler(from, to, orig));
 }
 
 it("正常提交通过同卷移动落盘并支持清理失败后的终态回收", async () => {
@@ -72,6 +67,30 @@ it("正常提交通过同卷移动落盘并支持清理失败后的终态回收"
   expect(fs.existsSync(path.join(temp.path, ".tmp"))).toBe(false);
 });
 
+it("提交退避期间取消，不再写入且恢复已移动的原文件", async () => {
+  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-dir-cancel-"));
+  const controller = new AbortController();
+  const policy = new NativePathPolicy();
+  vi.spyOn(policy, "is_windows").mockReturnValue(true);
+  const target = path.join(tmp.path, "existing.txt");
+  const rename = fs.promises.rename;
+  let attempts = 0;
+  vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+    if (String(from).endsWith(path.join("stage", "existing.txt"))) {
+      attempts++;
+      setImmediate(() => controller.abort(new Error("cancel during retry")));
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    await rename(from, to);
+  });
+  await expect(
+    write_game_directory(tmp.path, new NativeFs(policy), fixture(tmp.path), controller.signal),
+  ).rejects.toThrow("cancel during retry");
+  expect(attempts).toBe(1);
+  expect(fs.readFileSync(target, "utf8")).toBe("original");
+  expect(fs.existsSync(path.join(tmp.path, ".tmp"))).toBe(false);
+});
+
 it("任意提交阶段失败/取消、缺失移除目标及阶段切换失败均按原子语义处理", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-dir-rollback-"));
   for (const phase of [
@@ -97,17 +116,19 @@ it("任意提交阶段失败/取消、缺失移除目标及阶段切换失败均
           controller.abort(new Error("directory-cancel failure"));
       });
     } else if (phase === "save" || phase === "save-cancel" || phase === "remove") {
-      spy_rename(native, (from, to, orig) => {
+      spy_rename(native, async (from, to, move) => {
+        if (phase === "save-cancel" && from.includes(path.sep + "stage" + path.sep))
+          throw new Error("Unexpected write after cancellation");
         if (to.includes(path.sep + "rollback" + path.sep)) {
           if (phase === "save" || (phase === "remove" && from.endsWith("archive.bin")))
             throw new Error(phase + " failure");
-          orig(from, to);
+          await move();
           if (phase === "save-cancel") controller.abort(new Error("save-cancel failure"));
-        } else orig(from, to);
+        } else await move();
       });
     } else {
-      spy_rename(native, (from, to, orig) => {
-        orig(from, to);
+      spy_rename(native, async (from, to, move) => {
+        await move();
         if (from.includes(path.sep + "stage" + path.sep) && to.endsWith("added.txt")) {
           if (phase === "cancel") controller.abort(new Error("cancel failure"));
           else throw new Error("commit failure");
@@ -141,9 +162,9 @@ it("任意提交阶段失败/取消、缺失移除目标及阶段切换失败均
     const pdir = path.join(temp.path, `phase-${phase}`);
     const local = new NativeFs();
     local.write_file_sync(path.join(pdir, "original"), "old");
-    spy_rename(local, (from, to, orig) => {
+    spy_rename(local, async (_from, to, move) => {
       if (path.basename(path.dirname(to)) === phase) throw new Error("phase failure");
-      orig(from, to);
+      await move();
     });
     await expect(
       write_game_directory(pdir, local, async (staging) => {
@@ -171,9 +192,9 @@ it("恢复失败保留回滚/暂存材料、已有 .tmp 不被接管，新目录
   const d1 = path.join(temp.path, "dir-fail");
   const n1 = new NativeFs();
   const s1 = fixture(d1);
-  spy_rename(n1, (from, to, orig) => {
+  spy_rename(n1, async (from, _to, move) => {
     if (from === path.join(d1, "archive.bin")) throw new Error("remove failure");
-    orig(from, to);
+    await move();
   });
   const rmdir1 = n1.remove_empty_dir.bind(n1);
   vi.spyOn(n1, "remove_empty_dir").mockImplementation((d) => {
@@ -189,10 +210,10 @@ it("恢复失败保留回滚/暂存材料、已有 .tmp 不被接管，新目录
   const d2 = path.join(temp.path, "file-fail");
   const n2 = new NativeFs();
   const s2 = fixture(d2);
-  spy_rename(n2, (from, to, orig) => {
+  spy_rename(n2, async (from, to, move) => {
     if (to.endsWith("added.txt")) throw new Error("commit failed");
     if (from.includes(path.sep + "rollback" + path.sep)) throw new Error("restore failed");
-    orig(from, to);
+    await move();
   });
   await expect(write_game_directory(d2, n2, s2)).rejects.toThrow(
     /Rollback:.*rollback[\s\S]*Recovery or cleanup failed:.*restore failed[\s\S]*Staging:/u,
@@ -214,9 +235,9 @@ it("恢复失败保留回滚/暂存材料、已有 .tmp 不被接管，新目录
     fs.mkdirSync(sub);
     const local = new NativeFs();
     const controller = new AbortController();
-    spy_rename(local, (from, to, orig) => {
+    spy_rename(local, async (_from, to, move) => {
       if (failure === "commit" && to.endsWith("second")) throw new Error("injected commit");
-      orig(from, to);
+      await move();
       if (failure === "cancel") controller.abort(new Error("injected cancel"));
     });
     await expect(

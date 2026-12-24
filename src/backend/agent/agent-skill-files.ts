@@ -159,6 +159,7 @@ export async function change_skill_file(root: string, change: AgentSkillFileChan
     change.destination.startsWith(`${change.path}/`)
   )
     throw new AppError("request.validation_failed");
+  // 技能管理命令已串行，检查与移动之间不让出执行，避免覆盖刚创建的文件。
   if (fs.exists(destination)) throw new AppError("file.already_exists");
   fs.rename(target, destination);
 }

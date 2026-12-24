@@ -210,7 +210,7 @@ async function initialize(directory: string): Promise<void> {
     path.join(staging, "pyproject.toml"),
     `[project]\nname = "lg-python"\nversion = "0.0.0"\nrequires-python = "==${DEFAULT_PYTHON_VERSION}.*"\ndependencies = []\n`,
   );
-  fs.rename(staging, directory);
+  await fs.rename_async(staging, directory, { overwrite: false });
 }
 
 /** 旧版曾向 dependencies 写入 `"lg-runtime"`；忽略注释与仅剩 source 的手工修改残留。 */

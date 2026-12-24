@@ -409,11 +409,10 @@ function create_native_fs_boundary_rule() {
           if (!["node:fs", "node:fs/promises"].includes(import_entry.specifier)) {
             continue;
           }
-          // 独立工作区进程直接使用 Node IO，宿主通过 NativeFs 处理 ASAR 和平台差异。
+          // 独立工作区引导直接使用 Node IO，其余后端与 SDK 统一经 NativeFs 处理 ASAR 和平台差异。
           if (
             relative_path === NATIVE_FS_RELATIVE_PATH ||
-            relative_path === AGENT_RUNTIME_BOOTSTRAP_PATH ||
-            relative_path === "src/backend/agent/node/prepare.ts"
+            relative_path === AGENT_RUNTIME_BOOTSTRAP_PATH
           ) {
             continue;
           }

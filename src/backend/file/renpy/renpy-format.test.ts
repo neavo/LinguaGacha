@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
+import { spy_rename } from "../../../test/native-fs-fixture";
 
 import type { Item } from "../../../domain/item";
 import { NativeFs } from "../../../native/native-fs";
@@ -261,14 +262,13 @@ it("失效元数据在落盘前失败，配套输出提交失败后原子回滚�
     ["notes.txt", Buffer.from("unrelated")],
   ]);
   for (const [n, b] of old) native.write_file_sync(path.join(dir, n), b);
-  const rename = native.rename.bind(native);
-  vi.spyOn(native, "rename").mockImplementation((from, to) => {
+  spy_rename(native, async (from, to, move) => {
     if (
       from.includes(path.sep + "stage" + path.sep) &&
       to.endsWith(path.normalize(RENPY_STRINGS_FILE))
     )
       throw new Error("injected commit failure");
-    rename(from, to);
+    await move();
   });
   await expect(
     format.write_to_path([{ ...item, status: "PROCESSED", dst: "译文 [lg_name]。" }], context),

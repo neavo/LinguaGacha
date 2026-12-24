@@ -285,6 +285,78 @@ describe("原生文件系统门面", () => {
     expect(bytes).toBeInstanceOf(Uint8Array);
     expect(Buffer.from(bytes).toString("utf-8")).toBe("xlsx");
   });
+
+  it("Windows 释放短暂占用后继续提交，持续占用则返回原始错误", async () => {
+    // 固定文件系统调用的完成时机，避免真实 IO 与假时钟竞争。
+    const native = new NativeFs(new NativePathPolicy("win32"));
+    vi.spyOn(native, "make_dir_async").mockResolvedValue(undefined);
+    const busy = Object.assign(new Error("busy"), { code: "EBUSY" });
+    const denied = Object.assign(new Error("locked"), { code: "EPERM" });
+    const rename = vi
+      .spyOn(fs.promises, "rename")
+      .mockRejectedValueOnce(denied)
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(denied);
+
+    vi.useFakeTimers();
+    const pending = native.rename_async("stage", "target");
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(rename).toHaveBeenCalledTimes(3);
+
+    rename.mockClear();
+    const failed = expect(native.rename_async("stage", "target")).rejects.toBe(denied);
+    await vi.runAllTimersAsync();
+    await failed;
+    expect(rename).toHaveBeenCalledTimes(6);
+  });
+
+  it("退避期间出现同名目标时停止重试，保留外部文件", async () => {
+    const policy = new NativePathPolicy();
+    vi.spyOn(policy, "is_windows").mockReturnValue(true);
+    const native = new NativeFs(policy);
+    const source = path.join(temp_dir, "stage");
+    const target = path.join(temp_dir, "target");
+    fs.writeFileSync(source, "stage");
+    vi.spyOn(fs.promises, "rename").mockImplementationOnce(async () => {
+      fs.writeFileSync(target, "external");
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+    await expect(native.rename_async(source, target, { overwrite: false })).rejects.toMatchObject({
+      code: "EEXIST",
+    });
+    expect(fs.readFileSync(target, "utf8")).toBe("external");
+    expect(fs.readFileSync(source, "utf8")).toBe("stage");
+  });
+
+  it("退避等待可立即取消并保留任务的原始原因", async () => {
+    const native = new NativeFs(new NativePathPolicy("win32"));
+    vi.spyOn(native, "make_dir_async").mockResolvedValue(undefined);
+    const rename = vi
+      .spyOn(fs.promises, "rename")
+      .mockRejectedValue(Object.assign(new Error("busy"), { code: "EBUSY" }));
+    const controller = new AbortController();
+    const reason = new Error("cancel");
+    vi.useFakeTimers();
+    const pending = native.rename_async("stage", "target", { signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0); // 进入首次退避，不推进重试时间。
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(rename).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["win32", "EIO"],
+    ["linux", "EPERM"],
+  ] as const)("%s 遇到 %s 时直接报告重命名失败", async (platform, code) => {
+    const native = new NativeFs(new NativePathPolicy(platform));
+    vi.spyOn(native, "make_dir_async").mockResolvedValue(undefined);
+    const error = Object.assign(new Error("rename failed"), { code });
+    const rename = vi.spyOn(fs.promises, "rename").mockRejectedValue(error);
+    await expect(native.rename_async("stage", "target")).rejects.toBe(error);
+    expect(rename).toHaveBeenCalledOnce();
+  });
 });
 
 /** 普通 Node 无法复现 Electron 的同步递归删除差异，正式门面必须在发行运行时中验证。 */

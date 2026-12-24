@@ -12,6 +12,7 @@ const AGENT_SDK_PACKAGES = [
     entries: {
       "literal-matcher": "src/shared/text/literal-matcher.ts",
       downloader: "src/native/downloader.ts",
+      fs: "src/native/workspace-fs.ts",
       json: "src/shared/utils/json-tool.ts",
     },
   },

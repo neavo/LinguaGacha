@@ -72,9 +72,10 @@ export async function write_game_directory(
   const base = path.join(root, GAME_WORKSPACE_DIRECTORY);
   const execution = randomUUID();
   /** 同卷重命名先确认阶段，再更新本次实际路径。 */
-  const move_workspace = (phase: "writing" | "garbage") => {
+  const move_workspace = async (phase: "writing" | "garbage") => {
     const destination = path.join(base, phase, execution);
-    fs.rename(workspace!, destination);
+    // 进入写入阶段前仍可取消。终态确认和回滚必须独立于原任务的取消信号。
+    await fs.rename_async(workspace!, destination, phase === "writing" ? { signal } : undefined);
     workspace = destination;
     staging = path.join(workspace, "stage");
     if (rollback !== null) rollback = path.join(workspace, "rollback");
@@ -127,7 +128,7 @@ export async function write_game_directory(
     const plan = await stage(staging);
     signal?.throwIfAborted();
     if (plan === null) {
-      move_workspace("garbage");
+      await move_workspace("garbage");
       await cleanup_game_workspace(workspace!, fs, report);
       remove_empty_workspace();
       return;
@@ -194,15 +195,14 @@ export async function write_game_directory(
       if (!fs.stat(path.join(staging, name)).isFile())
         throw new Error("Missing staged file: " + name);
     }
-    move_workspace("writing"); // 正式目录变更必须晚于阶段切换。
+    await move_workspace("writing"); // 正式目录变更必须晚于阶段切换。
     rollback = path.join(workspace!, "rollback");
     await fs.make_dir_exclusive(rollback);
     /** 修改前同卷移动旧目标，失败时按登记顺序逆序恢复。 */
-    const save_target = (name: string) => {
-      const target = path.join(root, name);
+    const save_target = async (name: string, target: string) => {
       if (existing_targets.has(name)) {
         const saved = path.join(rollback!, name);
-        fs.rename(target, saved);
+        await fs.rename_async(target, saved, { signal });
         recovery_files.set(name, saved); // 移动后立即登记，取消不能落在两步之间。
       } else recovery_files.set(name, null);
     };
@@ -219,18 +219,19 @@ export async function write_game_directory(
       }
     }
     for (const name of plan.writes) {
-      await checkpoint();
+      signal?.throwIfAborted();
       const destination = path.join(root, name);
       assert_regular_path(destination, fs);
-      save_target(name);
-      fs.rename(path.join(staging, name), destination); // 暂存位于游戏目录所在卷，直接替换避免在目标旁生成临时文件。
+      await save_target(name, destination);
+      signal?.throwIfAborted(); // 备份已登记，取消时可直接回滚，避免继续写入。
+      await fs.rename_async(path.join(staging, name), destination, { signal });
     }
     for (const name of plan.removes ?? []) {
-      await checkpoint();
+      signal?.throwIfAborted();
       const target = path.join(root, name);
       assert_regular_path(target, fs);
       fs.stat(target); // 缺失的删除目标仍须报告错误。
-      save_target(name);
+      await save_target(name, target);
     }
     signal?.throwIfAborted();
     // 此处完成来源转换。后续清理失败不能撤销已提交的游戏。
@@ -239,7 +240,7 @@ export async function write_game_directory(
     for (const [name, saved] of [...recovery_files].reverse()) {
       try {
         assert_regular_path(path.join(root, name), fs);
-        if (saved !== null) fs.rename(saved, path.join(root, name));
+        if (saved !== null) await fs.rename_async(saved, path.join(root, name));
         else fs.unlink(path.join(root, name), { force: true });
       } catch (error) {
         recovery_errors.push(read_error_message(error));
@@ -254,7 +255,7 @@ export async function write_game_directory(
     }
     if (!recovery_errors.length && workspace) {
       try {
-        move_workspace("garbage");
+        await move_workspace("garbage");
       } catch (error) {
         recovery_errors.push(workspace + ": " + read_error_message(error));
       }
@@ -292,7 +293,7 @@ export async function write_game_directory(
     });
   }
   try {
-    move_workspace("garbage");
+    await move_workspace("garbage");
   } catch (cause) {
     throw new AppError("file.io_failed", {
       cause,

@@ -136,7 +136,7 @@ async function read_batch_request_json(file: string): Promise<unknown> {
 async function publish_json(file: string, value: unknown): Promise<void> {
   const temporary = file + ".tmp";
   await fs.write_file(temporary, JSON.stringify(value, null, 2));
-  fs.rename(temporary, file);
+  await fs.rename_async(temporary, file);
 }
 /** 通用请求只拥有工作区成果，批次生命周期和网络恢复均使用共享服务。 */
 export class BatchRequestService {

@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { remove } from "@lg/utils/fs";
 import { align } from "./inference.mjs";
 import {
   ffmpeg,
@@ -98,7 +99,7 @@ export async function request(directory, { prompt, ranges, format = "auto" }) {
     const args = ["-v", "error", "-y", "-ss", String(start), "-t", String(end - start)];
     await ffmpeg([...args, "-i", file, ...output.args, clip]);
     const bytes = await readFile(clip);
-    await rm(clip);
+    await remove(clip);
     if (bytes.length === 0 || bytes.length >= MEDIA_INPUT_MAX_BYTES)
       throw new Error("媒体片段必须非空且小于 50 MB");
     const body = JSON.stringify({

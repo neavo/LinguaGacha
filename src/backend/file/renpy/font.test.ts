@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
+import { spy_rename } from "../../../test/native-fs-fixture";
 import { font_fixture } from "../../../test/font-fixture";
 import {
   archive_fixture,
@@ -202,11 +203,10 @@ it("字体提交失败恢复原归档和散装文件，并能重试", async () =
     new GamePrepareWorker(null, native).run,
     native,
   );
-  const rename = native.rename.bind(native);
-  const spy = vi.spyOn(native, "rename").mockImplementation((from, to) => {
+  const spy = spy_rename(native, async (from, _to, move) => {
     if (from.includes(path.join("stage", "game", "zz_lg_font.rpy")))
       throw new Error("font commit failed");
-    rename(from, to);
+    await move();
   });
   await expect(service.apply(request)).rejects.toThrow("font commit failed");
   spy.mockRestore();

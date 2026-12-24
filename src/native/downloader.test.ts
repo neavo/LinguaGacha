@@ -548,3 +548,24 @@ it("取消探路与下载中途取消均原样抛因并保留断点文件", asyn
   expect(fs.readFileSync(`${target}.part`, "utf8")).toBe("partial");
   expect(fs.existsSync(target)).toBe(false);
 });
+
+it("提交遇到占用时取消下载，保留完整断点且不再发布", async () => {
+  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-commit-"));
+  const target = path.join(tmp.path, "model.bin");
+  const controller = new AbortController();
+  const reason = new Error("cancel before retry");
+  vi.spyOn(fs.promises, "rename").mockImplementationOnce(async () => {
+    controller.abort(reason);
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  await expect(
+    download({
+      target_path: target,
+      urls: ["https://a"],
+      signal: controller.signal,
+      fetch: async () => new Response("model", { headers: { "content-length": "5" } }),
+    }),
+  ).rejects.toBe(reason);
+  expect(fs.readFileSync(`${target}.part`, "utf8")).toBe("model");
+  expect(fs.existsSync(target)).toBe(false);
+});

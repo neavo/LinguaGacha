@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
+import { spy_rename } from "../../../../test/native-fs-fixture";
 import { NativeFs } from "../../../../native/native-fs";
 import { evb_fixture } from "../../../../test/evb-fixture";
 import { font_fixture } from "../../../../test/font-fixture";
@@ -171,11 +172,10 @@ it.each(["commit", "cancel"] as const)("字体修改 %s 失败时原子恢复原
     game: (await discover_rpgmaker_source(temp.path, local))!,
   };
   const controller = new AbortController();
-  const rename = local.rename.bind(local);
-  vi.spyOn(local, "rename").mockImplementation((from, to) => {
+  spy_rename(local, async (from, to, move) => {
     const removing = from === encrypted && to.includes(path.sep + "rollback" + path.sep);
     if (removing && phase === "commit") throw new Error("commit failure");
-    rename(from, to);
+    await move();
     if (removing) controller.abort(new Error("cancel failure"));
   });
   await expect(

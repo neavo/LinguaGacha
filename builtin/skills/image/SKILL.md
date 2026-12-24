@@ -57,7 +57,7 @@ for (const b of batches) {
   scans.push({ name: b.name, readingDirection: b.readingDirection, spreads: b.spreads, scan: await image.scan(b.sources, `work/image/${b.name}/scan`) });
 }
 const meta = await ws.readDataset('project_meta');
-const session = image.prepareRecognize(scans, 'work/image/recognize', { targetLanguage: meta.target_language, context: '' });
+const session = await image.prepareRecognize(scans, 'work/image/recognize', { targetLanguage: meta.target_language, context: '' });
 await writeFile('work/image/import-plan.json', JSON.stringify({ scans }, null, 2));
 console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages, probeFile: session.probeFile, requestFile: session.requestFile });
 ```

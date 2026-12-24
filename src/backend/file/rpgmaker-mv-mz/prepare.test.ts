@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { spy_rename } from "../../../test/native-fs-fixture";
 import { NativeFs } from "../../../native/native-fs";
 import { evb_fixture } from "../../../test/evb-fixture";
 import { encrypted_media, MEDIA_KEY } from "../../../test/media-fixture";
@@ -152,15 +153,14 @@ it("媒体损坏、提交失败与多密文冲突均原子回滚，EVB 身份变
     if (kind === "collision")
       native.write_file_sync(path.join(dir, "www/img/a.png_"), encrypted_media(PLAIN));
     if (kind === "commit") {
-      const rename = native.rename.bind(native);
-      vi.spyOn(native, "rename").mockImplementation((from, to) => {
+      spy_rename(native, async (from, to, move) => {
         if (
           from === path.join(dir, "www/img/a.rpgmvp") &&
           to.includes(path.sep + "rollback" + path.sep)
         ) {
           throw new Error("commit failure");
         }
-        rename(from, to);
+        await move();
       });
     }
     await expect(

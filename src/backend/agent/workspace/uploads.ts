@@ -139,7 +139,8 @@ export class AgentUploadStore {
       }
       signal.throwIfAborted();
       // 文件先落盘，登记成功后才公开。关闭会等待整个上传，重置随后清理目录。
-      this.fs.rename(temporary, destination);
+      await this.fs.rename_async(temporary, destination, { signal });
+      signal.throwIfAborted(); // 重命名等待期间可能已关闭会话，登记前仍可安全回收文件。
       const record: AgentFileAttachment = {
         kind: "file",
         uploadId: id,

@@ -8,25 +8,41 @@ import { read_zip_members } from "../../file/shared/zip-members";
 import { ProjectAssetPathIndex } from "../../../shared/project/project-asset-paths";
 import { is_portable_relative_path } from "../../../shared/utils/file-name";
 import { default_native_fs as fs } from "../../../native/native-fs";
+import { rename } from "../../../native/workspace-fs";
+
+/** 只回收本次已取得的暂存路径，清理失败时保留原始错误。 */
+async function discard_package(
+  temporary: string,
+  recursive: boolean,
+  cause: unknown,
+): Promise<never> {
+  try {
+    await fs.remove_async(temporary, { recursive, force: true });
+  } catch (cleanup) {
+    throw new AggregateError([cause, cleanup], "Package operation and cleanup failed.", { cause });
+  }
+  throw cause;
+}
 
 /** 旧包只经过容器校验并原子展开，领域 skill 决定如何解释成员。 */
 export async function unpack(source: string, directory: string): Promise<{ members: string[] }> {
   source = path.resolve(source);
   directory = path.resolve(directory);
-  if (fs.exists(directory)) throw new Error("Package output directory already exists");
+  if (await fs.entry_exists_async(directory))
+    throw Object.assign(new Error("Package output directory already exists"), { code: "EEXIST" });
   await fs.make_dir_async(path.dirname(directory));
   const temporary = `${directory}.${randomUUID()}.tmp`;
+  await fs.make_dir_exclusive(temporary);
   try {
-    await fs.make_dir_exclusive(temporary);
     const members = read_zip_members(fs.read_file(source), source);
     for (const [name, member] of members) {
       const output = path.join(temporary, name);
       await pipeline(Readable.from(member.contentIterator()), fs.create_write_stream(output));
     }
-    fs.rename(temporary, directory);
+    await rename(temporary, directory, { overwrite: false });
     return { members: [...members.keys()] };
-  } finally {
-    await fs.remove_async(temporary, { recursive: true, force: true });
+  } catch (error) {
+    return discard_package(temporary, true, error);
   }
 }
 
@@ -37,19 +53,24 @@ export async function pack(
 ): Promise<{ output_path: string; members: number }> {
   directory = path.resolve(directory);
   output = path.resolve(output);
-  if (fs.exists(output)) throw new Error("Package output already exists");
+  if (await fs.entry_exists_async(output))
+    throw Object.assign(new Error("Package output already exists"), { code: "EEXIST" });
   const files = collect_files(directory);
   const paths = new ProjectAssetPathIndex();
   for (const file of files) paths.add(file.member);
-  await fs.make_dir_async(path.dirname(output));
   const temporary = `${output}.${randomUUID()}.tmp`;
+  await fs.make_dir_async(path.dirname(output));
+  const handle = await fs.open_file(temporary, "wx");
   try {
-    await pipeline(createZipArchive(stream_entries(files)), fs.create_write_stream(temporary));
-    if (fs.exists(output)) throw new Error("Package output already exists");
-    fs.rename(temporary, output);
+    // 压缩不占用目标锁，所有写入和句柄关闭完成后才竞争正式路径。
+    {
+      await using file = handle;
+      await pipeline(createZipArchive(stream_entries(files)), file.createWriteStream());
+    }
+    await rename(temporary, output, { overwrite: false });
     return { output_path: output, members: files.length };
-  } finally {
-    await fs.remove_async(temporary, { force: true });
+  } catch (error) {
+    return discard_package(temporary, false, error);
   }
 }
 

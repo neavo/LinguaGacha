@@ -1,7 +1,8 @@
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, copyFileSync, renameSync, existsSync, writeFileSync, rmSync } from "node:fs";
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { remove, rename } from "@lg/utils/fs";
 import {
   AGENT_IMAGE_MAX_EDGE,
   IMAGE_STATE_MEMBER,
@@ -39,27 +40,39 @@ function save_book(root, book) {
   }
 }
 
-/** 扫描和编辑会原地写入掩码。每次尝试都从空目录开始，校验成功后再整目录发布。 */
-function publish_directory(output, build) {
+/** 在目标同卷独占暂存目录，整册生成后才竞争目标名。成功改名后暂存路径已不再归本次操作。 */
+export async function publish_directory(target, build) {
+  const parent = path.dirname(target);
+  await mkdir(parent, { recursive: true });
+  const stage = await mkdtemp(path.join(parent, ".image-"));
+  try {
+    const result = await build(stage);
+    await rename(stage, target, { overwrite: false });
+    return result;
+  } catch (cause) {
+    try {
+      await remove(stage, { recursive: true, force: true });
+    } catch (cleanup) {
+      throw new AggregateError([cause, cleanup], "Image operation and cleanup failed.", { cause });
+    }
+    throw cause;
+  }
+}
+
+/** 扫描和编辑会原地写入掩码。设备回退时重新生成目录，文件占用重试则复用已有结果。 */
+function build_image_directory(output, build) {
   const target = path.resolve(output);
   return run_with_webgpu_fallback(async () => {
     if (existsSync(target)) throw new Error(`Image work directory already exists: ${target}`);
-    const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`);
-    try {
-      const result = await build(stage);
-      renameSync(stage, target);
-      return { directory: target, ...result };
-    } catch (error) {
-      await rm(stage, { recursive: true, force: true });
-      throw error;
-    }
+    const result = await publish_directory(target, build);
+    return { directory: target, ...result };
   });
 }
 
 /** 整册共享识别会话。选字前只生成原稿与候选区域。 */
 export async function scan(sources, directory, device = "auto") {
   if (sources.length === 0) throw new Error("At least one source image is required");
-  return publish_directory(directory, async (stage) => {
+  return build_image_directory(directory, async (stage) => {
     await mkdir(path.join(stage, "originals"), { recursive: true });
     const pageSpecs = [];
     for (const source of sources) {
@@ -127,7 +140,7 @@ export async function edit_regions(directory, edits, output, options = {}) {
   const previousPackage = path.join(previousRoot, "package");
   read_image_package_manifest(previousPackage); // 提前拦截非法源目录。
 
-  return publish_directory(output, async (stage) => {
+  return build_image_directory(output, async (stage) => {
     const packageDirectory = path.join(stage, "package");
     await cp(previousPackage, packageDirectory, { recursive: true });
     const partitionFile = path.join(previousRoot, "partitions.json");
@@ -161,7 +174,7 @@ export async function prepare_book(directory, selected, output, options = {}, re
   const update = repair?.previous;
   const root = path.resolve(directory);
 
-  return publish_directory(output, async (stage) => {
+  return build_image_directory(output, async (stage) => {
     const packageDirectory = path.join(stage, "package");
     const previousDirectory = update ? path.resolve(update, "package") : undefined;
     await mkdir(packageDirectory, { recursive: true });

@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { uv } from "@lg/uv";
+import { remove } from "@lg/utils/fs";
 import { ffmpeg_path } from "./ffmpeg.mjs";
 import { MEDIA_MODELS, require_models } from "./models.mjs";
 import { speech_result } from "./speech.mjs";
@@ -280,7 +280,7 @@ export async function scan(source, { out, device = "auto", info }) {
   const video = info.video;
   if (!video) throw new Error("Audio-only media has no picture.");
   return run_vision_operation(device, async (runtime) => {
-    await rm(out, { recursive: true, force: true }); // 重跑不能混入上一轮的裁图。
+    await remove(out, { recursive: true, force: true }); // 重跑不能混入上一轮的裁图。
     const scanned = await helper("scan", { ffmpeg: ffmpeg_path(), source, ...video, out }, runtime);
     // 区间终点是末次检测加 1 秒，片尾不足一秒的部分截到时长。
     return {
