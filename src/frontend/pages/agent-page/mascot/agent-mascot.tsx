@@ -71,8 +71,8 @@ import {
   resolve_tick_interval,
   resume_mascot_routine,
   settle_routine_walk,
+  step_auto_speech,
   step_mascot_routine,
-  step_work_speech,
   session_celebration,
   subscribe_mascot_session,
   update_mascot_session_runtime,
@@ -349,6 +349,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       interaction: {
         ...current.interaction,
         ...feedback,
+        auto_speech: null,
         celebration: null,
         last_active_at: now,
         routine: null,
@@ -580,24 +581,23 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
     const claimed_tip = chat_started ? claim_session_mascot_tip(props.tip_context) : null;
     const celebration = session_celebration(completed_round_id);
-    const working = activity === "working";
 
     update_mascot_session_runtime((snapshot) => {
       const current = snapshot.interaction;
       // 离开忙碌或庆祝时重新计时，避免切到空闲工程就入睡。
       const refresh_active_at =
         activity !== "idle" || snapshot.activity !== "idle" || current.celebration !== celebration;
-      const next_routine =
-        activity === "idle" && celebration !== null
-          ? null
-          : activity === "attention" || activity === "error"
-            ? settle_routine_walk(current.routine, now)
-            : current.routine;
+      const celebrating = activity === "idle" && celebration !== null;
+      const next_routine = celebrating
+        ? null
+        : activity === "attention" || activity === "error"
+          ? settle_routine_walk(current.routine, now)
+          : current.routine;
       const next = {
         ...current,
         celebration,
-        work_speech_at: working ? current.work_speech_at : 0,
-        work_speech_until: working ? current.work_speech_until : 0,
+        // 停表期间也可能切换工程，不能等下一拍才取消旧排期。
+        auto_speech: snapshot.activity === activity && !celebrating ? current.auto_speech : null,
         error_until: error_entered ? now + MASCOT_TIMING.ERROR_DURATION_MS : current.error_until,
         last_active_at: refresh_active_at ? now : current.last_active_at,
         routine: next_routine,
@@ -769,18 +769,18 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     update_mascot_session_runtime(() => next);
   }, [rail_ready]);
 
-  // 下一次瞬时表情或工作气泡到期时刻，供停表期精准唤醒。
+  // 下一次瞬时表情或偶发自言自语到期时刻，供停表期精准唤醒。
   const next_expiry = [
     interaction.dizzy_until,
     interaction.pout_until,
     interaction.happy_until,
     interaction.error_until,
-    interaction.work_speech_until,
+    interaction.auto_speech?.bubble?.until ?? 0,
   ]
     .filter((until) => until > now)
     .reduce((min, until) => Math.min(min, until), Number.POSITIVE_INFINITY);
 
-  // 隐藏页面或启用减动效时停表。待机和工作共用动作节拍，只有工作时安排工作气泡。
+  // 隐藏页面或启用减动效时停表。待机和工作共用动作节拍与偶发自言自语排期。
   useEffect(() => {
     if (!animating) return;
     let last_tick_at = Date.now();
@@ -807,14 +807,6 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           dt_ms,
           now: tick_now,
         });
-        const { work_speech_at, work_speech_until, trigger_kind } = step_work_speech({
-          pose: current_pose,
-          batch_running,
-          work_speech_at: current.work_speech_at,
-          work_speech_until: current.work_speech_until,
-          blocked: snapshot.active_tip !== null,
-          now: tick_now,
-        });
         return {
           ...snapshot,
           tick: snapshot.tick + 1,
@@ -825,15 +817,18 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
             ...current,
             routine,
             action,
-            work_speech_at,
-            work_speech_until,
-            speech: trigger_kind ? pick_session_speech(trigger_kind) : current.speech,
+            auto_speech: step_auto_speech(
+              current.auto_speech,
+              current_pose,
+              tick_now,
+              snapshot.active_tip !== null,
+            ),
           },
         };
       });
     }, tick_interval);
     return () => window.clearInterval(timer);
-  }, [animating, activity, tick_interval, batch_running, max_left]);
+  }, [animating, activity, tick_interval, max_left]);
 
   // 减动效或页面隐藏停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
   useEffect(() => {

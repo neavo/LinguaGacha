@@ -12,12 +12,8 @@ export const MASCOT_TIMING = Object.freeze({
   DIZZY_DURATION_MS: 3_000, // 高空坠落眩晕持续时长
   ERROR_DURATION_MS: 3_000, // 出错瞬时委屈持续时长
   TIP_DURATION_MS: 10_000, // 发消息后小 Tip 展示时长
-  WORK_SPEECH_FIRST_MIN_MS: 18_000, // 长任务首次冒泡的最短等待时长（短任务不打扰）
-  WORK_SPEECH_FIRST_MAX_MS: 28_000, // 长任务首次冒泡的最长等待时长
-  WORK_SPEECH_INTERVAL_MIN_MS: 30_000, // 两次工作冒泡之间的最短静默间隔
-  WORK_SPEECH_INTERVAL_MAX_MS: 50_000, // 两次工作冒泡之间的最长静默间隔
-  WORK_SPEECH_DURATION_MS: 3_500, // 单次工作冒泡停留时长
-  WORK_SPEECH_RETRY_DELAY_MS: 5_000, // 遇高优先级气泡占位时的顺延时长
+  AUTO_SPEECH_DURATION_MS: 4_000, // 单次常态自言自语停留时长
+  AUTO_SPEECH_RETRY_DELAY_MS: 5_000, // 遇高优先级气泡占位时的顺延时长
   LAND_BOUNCE_MS: 240, // 落地屈膝缓冲时长
   DRAG_THRESHOLD_PX: 4, // 区分点击摸头与拖拽拎起的位移阈值
   POKE_COMBO_WINDOW_MS: 3_000, // 连续摸头计入连击的时间窗
@@ -114,6 +110,7 @@ type MascotSignals = Readonly<{
 }>;
 
 type MascotActivity = "attention" | "error" | "working" | "idle"; // 外部实时信号归并出的最高优先级活动态
+type MascotRoutinePose = "idle" | "working"; // 共享日常动作、步态与偶发自言自语的常态姿势
 
 /** 下半身自主节律：以 `stand` 为中转枢纽；`stand.next` 非空时处于短过渡或等收手，保持空手。 */
 export type MascotRoutine = Readonly<
@@ -133,9 +130,8 @@ export type MascotInteraction = Readonly<{
   last_active_at: number; // 最近一次活跃交互时刻，用于计算困倦与趴睡
   routine: MascotRoutine | null; // 当前下半身自主节律
   action: MascotActionState; // 当前上半身日常动作（空手与四组道具整周期轮换）
-  work_speech_at: number; // 下一次工作偶尔反馈的计划时刻（0 表示未排期）
-  work_speech_until: number; // 当前工作反馈气泡的截止时刻（0 表示未展示）
-  speech: MascotSpeech | null; // 当前交互或工作台词
+  auto_speech: AutoSpeech | null; // 切换姿态时连同气泡一起取消排期
+  speech: MascotSpeech | null; // 摸头、碰撞或眩晕触发的交互台词
 }>;
 
 /** 单次摸头连击结算结果。 */
@@ -165,21 +161,11 @@ type RoutineStepResult = Readonly<{
   x_ratio: number;
 }>;
 
-/** 单拍推进工作期偶尔反馈气泡所需的输入快照。 */
-type WorkSpeechStepInput = Readonly<{
-  pose: MascotPose;
-  batch_running: boolean;
-  work_speech_at: number;
-  work_speech_until: number;
-  blocked: boolean; // 当前是否被高优先级气泡（如模型小 Tip）占位
-  now: number;
-}>;
-
-/** 单拍推进工作期偶尔反馈后的时间窗与触发结果。 */
-type WorkSpeechStepResult = Readonly<{
-  work_speech_at: number;
-  work_speech_until: number;
-  trigger_kind: "working" | "batch_working" | null;
+/** 气泡到期后仍保留下一句的排期。 */
+type AutoSpeech = Readonly<{
+  pose: MascotRoutinePose;
+  next_at: number;
+  bubble: Readonly<{ key: LocaleKey; until: number }> | null;
 }>;
 
 /** 按均匀分布在给定范围内取值，时长由调用方取整。 */
@@ -197,8 +183,8 @@ function pick_random_item<T>(items: readonly T[], random: () => number): T {
   return items[Math.floor(random() * items.length)]!;
 }
 
-/** 待机与工作态共享同一套自主日常动作与下半身慢节奏。 */
-export function is_routine_pose(pose: MascotPose): pose is "idle" | "working" {
+/** 待机与工作态共享同一套自主日常动作、下半身慢节奏与偶发自言自语排期。 */
+export function is_routine_pose(pose: MascotPose): pose is MascotRoutinePose {
   return pose === "idle" || pose === "working";
 }
 
@@ -493,7 +479,7 @@ export function step_mascot_routine(
   return { action, routine: leave_stand(routine, action, input, random), x_ratio };
 }
 
-/** 补算离屏期间的完整节拍；趴睡或持续庆祝后停止推进，工作气泡与物理动画留给前台。 */
+/** 补算离屏期间的完整节拍；趴睡或持续庆祝后停止推进，自言自语和物理动画只在前台推进。 */
 export function catch_up_mascot_routine(
   snapshot: MascotRuntimeSnapshot,
   now: number,
@@ -536,62 +522,40 @@ export function catch_up_mascot_routine(
   };
 }
 
-/** 推进长任务期的偶尔工作反馈排期：离开工作态立即清零，按是否批量任务区分台词池。 */
-export function step_work_speech(
-  input: WorkSpeechStepInput,
+/** 首次等待和两句之间的静默时间，单位为毫秒。 */
+const AUTO_SPEECH_CADENCE = {
+  idle: { first: [16_000, 30_000], interval: [26_000, 42_000] },
+  working: { first: [12_000, 20_000], interval: [22_000, 36_000] },
+} as const;
+
+/** 只在开口时抽取会话台词。自言自语不算用户交互，不推迟入睡。 */
+export function step_auto_speech(
+  current: AutoSpeech | null,
+  pose: MascotPose,
+  now: number,
+  blocked: boolean,
   random: () => number = Math.random,
-): WorkSpeechStepResult {
-  const { pose, batch_running, work_speech_at, work_speech_until, blocked, now } = input;
-  if (pose !== "working") {
-    return { work_speech_at: 0, work_speech_until: 0, trigger_kind: null };
-  }
-
-  if (work_speech_at === 0) {
+): AutoSpeech | null {
+  if (!is_routine_pose(pose)) return null;
+  const { first, interval } = AUTO_SPEECH_CADENCE[pose];
+  if (current?.pose !== pose) {
     return {
-      work_speech_at:
-        now +
-        Math.round(
-          random_in_range(
-            MASCOT_TIMING.WORK_SPEECH_FIRST_MIN_MS,
-            MASCOT_TIMING.WORK_SPEECH_FIRST_MAX_MS,
-            random,
-          ),
-        ),
-      work_speech_until: 0,
-      trigger_kind: null,
+      pose,
+      next_at: now + Math.round(random_in_range(first[0], first[1], random)),
+      bubble: null,
     };
   }
-
-  if (now < work_speech_until) {
-    return { work_speech_at, work_speech_until, trigger_kind: null };
+  if (now < current.next_at) return current;
+  if (blocked) {
+    return { pose, next_at: now + MASCOT_TIMING.AUTO_SPEECH_RETRY_DELAY_MS, bubble: null };
   }
 
-  if (now >= work_speech_at) {
-    if (blocked) {
-      return {
-        work_speech_at: now + MASCOT_TIMING.WORK_SPEECH_RETRY_DELAY_MS,
-        work_speech_until: 0,
-        trigger_kind: null,
-      };
-    }
-    const next_until = now + MASCOT_TIMING.WORK_SPEECH_DURATION_MS;
-    const next_at =
-      next_until +
-      Math.round(
-        random_in_range(
-          MASCOT_TIMING.WORK_SPEECH_INTERVAL_MIN_MS,
-          MASCOT_TIMING.WORK_SPEECH_INTERVAL_MAX_MS,
-          random,
-        ),
-      );
-    return {
-      work_speech_at: next_at,
-      work_speech_until: next_until,
-      trigger_kind: batch_running ? "batch_working" : "working",
-    };
-  }
-
-  return { work_speech_at, work_speech_until: 0, trigger_kind: null };
+  const until = now + MASCOT_TIMING.AUTO_SPEECH_DURATION_MS;
+  return {
+    pose,
+    next_at: until + Math.round(random_in_range(interval[0], interval[1], random)),
+    bubble: { key: pick_session_speech(pose, random).key, until },
+  };
 }
 
 /** 将横轨归一化比例钳制到 [0, 1] 合法区间。 */
@@ -607,14 +571,7 @@ export function parse_x_ratio(raw: string | null): number {
 }
 
 /** 可伴随气泡台词的离散场景类别。 */
-type MascotSpeechKind =
-  | "celebrate"
-  | "happy"
-  | "pout"
-  | "bump"
-  | "dizzy"
-  | "working"
-  | "batch_working";
+type MascotSpeechKind = keyof typeof MASCOT_SPEECH_KEYS;
 
 /** 当前姿态携带的一条台词词典引用。 */
 type MascotSpeech = Readonly<{
@@ -672,40 +629,62 @@ function pick_mascot_tip(
 }
 
 /** 各触发场景对应的台词词典键池。 */
-const MASCOT_SPEECH_KEYS: Readonly<Record<MascotSpeechKind, readonly LocaleKey[]>> = Object.freeze({
-  celebrate: Object.freeze([
+const MASCOT_SPEECH_KEYS = {
+  celebrate: [
     "agent_page.mascot.celebrate.a",
     "agent_page.mascot.celebrate.b",
     "agent_page.mascot.celebrate.c",
     "agent_page.mascot.celebrate.d",
-  ] as const),
-  happy: Object.freeze([
+  ],
+  happy: [
     "agent_page.mascot.happy.a",
     "agent_page.mascot.happy.b",
     "agent_page.mascot.happy.c",
-  ] as const),
-  pout: Object.freeze([
+    "agent_page.mascot.happy.d",
+  ],
+  pout: [
     "agent_page.mascot.pout.a",
     "agent_page.mascot.pout.b",
     "agent_page.mascot.pout.c",
-  ] as const),
-  bump: Object.freeze([
+    "agent_page.mascot.pout.d",
+  ],
+  bump: [
     "agent_page.mascot.bump.a",
     "agent_page.mascot.bump.b",
     "agent_page.mascot.bump.c",
-  ] as const),
-  dizzy: Object.freeze(["agent_page.mascot.dizzy.a", "agent_page.mascot.dizzy.b"] as const),
-  working: Object.freeze([
+    "agent_page.mascot.bump.d",
+  ],
+  dizzy: [
+    "agent_page.mascot.dizzy.a",
+    "agent_page.mascot.dizzy.b",
+    "agent_page.mascot.dizzy.c",
+    "agent_page.mascot.dizzy.d",
+  ],
+  idle: [
+    "agent_page.mascot.idle.a",
+    "agent_page.mascot.idle.b",
+    "agent_page.mascot.idle.c",
+    "agent_page.mascot.idle.d",
+    "agent_page.mascot.idle.e",
+    "agent_page.mascot.idle.f",
+  ],
+  working: [
     "agent_page.mascot.working.a",
     "agent_page.mascot.working.b",
     "agent_page.mascot.working.c",
-  ] as const),
-  batch_working: Object.freeze([
-    "agent_page.mascot.batch_working.a",
-    "agent_page.mascot.batch_working.b",
-    "agent_page.mascot.batch_working.c",
-  ] as const),
-});
+    "agent_page.mascot.working.d",
+    "agent_page.mascot.working.e",
+    "agent_page.mascot.working.f",
+    "agent_page.mascot.working.g",
+    "agent_page.mascot.working.h",
+    "agent_page.mascot.working.i",
+    "agent_page.mascot.working.j",
+    "agent_page.mascot.working.k",
+    "agent_page.mascot.working.l",
+    "agent_page.mascot.working.m",
+    "agent_page.mascot.working.n",
+  ],
+} as const satisfies Record<string, readonly LocaleKey[]>;
 
 /** 从对应台词池随机抽取一句，候选多于一条时排除上一句避免连续复读。 */
 function pick_mascot_speech_key(
@@ -719,11 +698,11 @@ function pick_mascot_speech_key(
   return pick_random_item(candidates, random);
 }
 
-/** 拖拽和抛掷时隐藏气泡。其余时间依次展示庆祝（含点星）、交互台词、提示和工作反馈。 */
+/** 拖拽和抛掷时隐藏气泡。其余时间依次展示庆祝（含点星）、交互台词、提示和常态自言自语。 */
 export function resolve_mascot_bubble(
   options: Readonly<{
     pose: MascotPose;
-    interaction: Pick<MascotInteraction, "celebration" | "work_speech_until" | "speech">;
+    interaction: Pick<MascotInteraction, "celebration" | "auto_speech" | "speech">;
     show_star: boolean;
     active_tip: MascotTip | null;
     now: number;
@@ -731,27 +710,19 @@ export function resolve_mascot_bubble(
 ): MascotBubble | null {
   const { pose, interaction, show_star, active_tip, now } = options;
   if (pose === "dragging") return null;
-  const { speech, celebration, work_speech_until } = interaction;
+  const { speech, celebration, auto_speech } = interaction;
   if (pose === "celebrate" && celebration !== null) {
     return { kind: show_star ? "star" : "speech", speech_key: celebration };
   }
-  // 轻撞和连戳共用炸毛表情，工作台词须等提示气泡让位。
-  if (
-    speech &&
-    pose !== "working" &&
-    (speech.kind === pose || (pose === "pout" && speech.kind === "bump"))
-  ) {
+  // 轻撞和连戳共用炸毛表情。
+  if (speech && (speech.kind === pose || (pose === "pout" && speech.kind === "bump"))) {
     return { kind: "speech", speech_key: speech.key };
   }
   if (active_tip !== null) {
     return { kind: "tip", tip: active_tip };
   }
-  if (
-    pose === "working" &&
-    now < work_speech_until &&
-    (speech?.kind === "working" || speech?.kind === "batch_working")
-  ) {
-    return { kind: "speech", speech_key: speech.key };
+  if (auto_speech?.pose === pose && auto_speech.bubble && now < auto_speech.bubble.until) {
+    return { kind: "speech", speech_key: auto_speech.bubble.key };
   }
   return null;
 }
@@ -833,8 +804,7 @@ export function read_mascot_session_runtime(
           next: null,
         },
         action: create_idle_action(null, MASCOT_ROUTINE.IDLE_ACTION_MAX_CYCLES),
-        work_speech_at: 0,
-        work_speech_until: 0,
+        auto_speech: null,
         speech: null,
       },
       active_tip: null,
