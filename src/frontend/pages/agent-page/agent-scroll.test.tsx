@@ -122,6 +122,14 @@ describe("useAgentFollowLatest", () => {
     flush_frames();
     expect(get_api().following).toBe(true);
     expect(s.top()).toBe(s.end());
+
+    // 空目标激活清除旧视口方向基线，切换到更短的新视口时首次滚动不误判上滚退出跟随
+    await act(async () => get_api().activate(null));
+    const next_view = make_scroll();
+    next_view.set_height(600);
+    next_view.set_top(100);
+    await act(async () => get_api().handle_scroll(next_view.target));
+    expect(get_api().following).toBe(true);
   });
 
   it("卸载时取消尚未执行的跟随帧", async () => {

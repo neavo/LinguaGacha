@@ -8,24 +8,28 @@ import layout
 import numpy as np
 
 MIN_BUBBLE_PIXELS = 64  # 扫描阶段保留的最小气泡面积。
+MIN_COMPONENT_RATIO = 0.12  # 单泡相减或内缩后剔除断尾碎片的面积占比下限。
 TEXT_MARGIN = 2  # 笔画邻域归属扩张像素。
 OWNER_MIN_COVERAGE = 0.5  # 气泡至少覆盖一半文字框才取得归属。
 
 # 轮廓候选按切口相对宽度择优。限制搜索数量，避免复杂轮廓产生过多距离场。
 PARTITION_RULES = {
-    "max_candidates": 6,
-    "max_blocks": 4,
-    "min_area_ratio": 0.12,
-    "contour_epsilon": 0.004,
-    "minimum_depth": 1.5,
-    "depth_ratio": 0.035,
-    "max_valleys": 8,
-    "minimum_cut": 2,
-    "core_minimum": 3,
-    "maximum_cut_ratio": 0.96,
-    "text_coverage": 0.9,
-    "width_quantiles": (0.05, 0.95),
-    "core_ratios": (0.2, 0.35, 0.5, 0.65, 0.8),
+    "max_candidates": 12,  # 单次轮廓切分最多保留的去重二分候选数。
+    "max_blocks": 6,  # 单组连体气泡允许拆分的最大子格数（兼容 5–6 连泡）。
+    "min_area_ratio": 0.04,  # 拆分子格最小面积占比，召回大泡附带的小副泡。
+    "contour_epsilon": 0.004,  # 轮廓多边形近似精度系数（相对轮廓周长）。
+    "minimum_depth": 1.5,  # 轮廓凸缺陷最小绝对深度（像素）。
+    "depth_ratio": 0.035,  # 轮廓凸缺陷最小相对深度（相对短边）。
+    "max_valleys": 8,  # 参与局部线段配对的最深凹点数量上限。
+    "minimum_cut": 2,  # 两凹点连线的最小切缝长度（像素）。
+    "segment_extend": 2.0,  # 凹点线段向两端略微外扩的像素数，确保可靠切断轮廓边缘。
+    "segment_thickness": 2,  # 局部切缝线宽（像素）。
+    "segment_top2_ratio": 0.92,  # 局部切断后前两大连通块占总面积的最低比例。
+    "core_minimum": 3,  # 距离场核心连通块的最小像素面积。
+    "maximum_cut_ratio": 0.96,  # 子格切口宽度相对较窄主体宽度的上限。
+    "text_coverage": 0.78,  # 文字核落在归属子格内的最低面积占比，放行轻微压颈字。
+    "width_quantiles": (0.05, 0.95),  # 计算切口与主体投影宽度时去除尾刺的分位区间。
+    "core_ratios": (0.2, 0.35, 0.5, 0.65, 0.8),  # 距离场多阈值分层提取核心的比例序列。
 }
 
 
@@ -46,13 +50,13 @@ def core_mask(shape, lines, origin=(0, 0)):
     )
 
 
-def _major_components(mask, min_pixels=0):
-    """扫描清理和轮廓分格共用面积门槛，扫描时还需剔除绝对面积过小的碎片。"""
+def _major_components(mask, min_pixels=0, min_ratio=MIN_COMPONENT_RATIO):
+    """按相对与绝对面积下限过滤掩码连通分量。"""
     total = np.count_nonzero(mask)
     if not total or total < min_pixels:
         return []
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    threshold = max(min_pixels, total * PARTITION_RULES["min_area_ratio"])
+    threshold = max(min_pixels, total * min_ratio)
     return [
         labels == i for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] >= threshold
     ]
@@ -232,31 +236,38 @@ def voronoi_owners(origin, line_groups, support_mask):
 
 
 def partition_candidates(mask):
-    """从轮廓凹点与距离场核心生成二分候选。"""
+    """从轮廓凹点局部线段切口与距离场核心生成二分候选。"""
     mask = mask.astype(bool)
     area = int(np.count_nonzero(mask))
+    if not area:
+        return []
+    first_pixel = int(np.flatnonzero(mask)[0])  # 用首个前景像素固定左右侧，消除 `(a, b)` 对称重复。
     h, w = mask.shape
-    yy, xx = np.indices(mask.shape)
     distance = cv2.distanceTransform(
         np.pad(mask.astype(np.uint8), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
     )[1:-1, 1:-1]
-    proposals = []
+    proposals = []  # `(切口得分, 左侧面积, 左侧布尔掩码)` 候选列表。
 
     def add(part):
         """排除碎片，用低成本的相对切口宽度给候选排序。"""
         a = part & mask
         b = ~part & mask
-        left_area = np.count_nonzero(a)
+        left_area = int(np.count_nonzero(a))
         smaller_area = min(left_area, area - left_area)
-        if smaller_area < area * PARTITION_RULES["min_area_ratio"]:
+        if smaller_area < max(
+            MIN_BUBBLE_PIXELS, area * PARTITION_RULES["min_area_ratio"]
+        ):
             return
         if any(cv2.connectedComponents(x.astype(np.uint8))[0] != 2 for x in (a, b)):
             return
+        if not a.flat[first_pixel]:
+            a, b = b, a
+            left_area = area - left_area
         edge = (
             cv2.dilate(a.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & b
         )
         score = np.count_nonzero(edge) / math.sqrt(smaller_area)
-        proposals.append((score, a))
+        proposals.append((score, left_area, a))
 
     contours, _ = cv2.findContours(
         mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
@@ -286,27 +297,62 @@ def partition_candidates(mask):
     valleys = sorted(valleys, key=lambda x: (-x[0], int(x[1][0]), int(x[1][1])))[
         : PARTITION_RULES["max_valleys"]
     ]
+    # 局部线段切割：仅沿两凹点连线略微外扩画切缝，避免无限直线误砍 S/L 形多联气泡的第三泡或尾巴。
+    mask_u8 = mask.astype(np.uint8) * 255
+    ext = PARTITION_RULES["segment_extend"]
     for i, (_, p) in enumerate(valleys):
         for _, q in valleys[i + 1 :]:
-            v = q - p
-            if np.linalg.norm(v) < PARTITION_RULES["minimum_cut"]:
+            v = q.astype(np.float64) - p.astype(np.float64)
+            length = float(np.linalg.norm(v))
+            if length < PARTITION_RULES["minimum_cut"]:
                 continue
-            add((xx - p[0]) * v[1] - (yy - p[1]) * v[0] >= 0)
+            unit = v / length
+            p_ext = tuple(np.round(p - unit * ext).astype(int).tolist())
+            q_ext = tuple(np.round(q + unit * ext).astype(int).tolist())
+            sliced = mask_u8.copy()
+            cv2.line(
+                sliced,
+                p_ext,
+                q_ext,
+                0,
+                thickness=PARTITION_RULES["segment_thickness"],
+            )
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(sliced)
+            if n < 3:
+                continue
+            comp_ids = sorted(range(1, n), key=lambda k: -stats[k, cv2.CC_STAT_AREA])
+            top2_area = (
+                stats[comp_ids[0], cv2.CC_STAT_AREA]
+                + stats[comp_ids[1], cv2.CC_STAT_AREA]
+            )
+            if top2_area < area * PARTITION_RULES["segment_top2_ratio"]:
+                continue
+            d0 = cv2.distanceTransform(
+                (labels != comp_ids[0]).astype(np.uint8),
+                cv2.DIST_L2,
+                cv2.DIST_MASK_PRECISE,
+            )
+            d1 = cv2.distanceTransform(
+                (labels != comp_ids[1]).astype(np.uint8),
+                cv2.DIST_L2,
+                cv2.DIST_MASK_PRECISE,
+            )
+            add((d0 <= d1) & mask)
 
     deepest = distance.max()
     for ratio in PARTITION_RULES["core_ratios"]:
         n, labels, stats, _ = cv2.connectedComponentsWithStats(
             (distance > deepest * ratio).astype(np.uint8)
         )
-        ids = sorted(range(1, n), key=lambda i: -stats[i, 4])
+        ids = sorted(range(1, n), key=lambda i: -stats[i, cv2.CC_STAT_AREA])
         ids = (
             [
                 i
                 for i in ids
-                if stats[i, 4]
+                if stats[i, cv2.CC_STAT_AREA]
                 >= max(
                     PARTITION_RULES["core_minimum"],
-                    stats[ids[0], 4] * PARTITION_RULES["min_area_ratio"],
+                    stats[ids[0], cv2.CC_STAT_AREA] * PARTITION_RULES["min_area_ratio"],
                 )
             ]
             if ids
@@ -323,8 +369,19 @@ def partition_candidates(mask):
         nearest = np.argmin(np.stack(fields), axis=0)
         for index in range(len(ids)):
             add(nearest == index)
+
     proposals.sort(key=lambda proposal: proposal[0])
-    return [part for _, part in proposals[: PARTITION_RULES["max_candidates"]]]
+    unique = []  # 去重后按切口得分排序的候选子掩码列表。
+    seen_by_area = {}  # 按左侧像素面积分桶，快速过滤完全重合的重复切分。
+    for _, left_area, part in proposals:
+        bucket = seen_by_area.setdefault(left_area, [])
+        if any(np.array_equal(part, prev) for prev in bucket):
+            continue
+        bucket.append(part)
+        unique.append(part)
+        if len(unique) >= PARTITION_RULES["max_candidates"]:
+            break
+    return unique
 
 
 def _cut_width(left, right):
@@ -363,13 +420,13 @@ def _partition_groups(parts, supports, members):
 
 def _contour_partition(components, supports, members):
     """通过连通分量、轮廓凹点与距离场核心执行物理轮廓分格。"""
-    choices = [components]
-    seen = set()
-    best, best_key = None, None
+    choices = [components]  # 待继续展开的合法分格方案队列。
+    seen = set()  # 已探索的文字归属划分指纹，避免重复搜索同一逻辑分组。
+    best, best_key = None, None  # 最优 `(分格掩码列表, 文字分组列表)` 与排序键 `(-格数, 最大切口比)`。
     if len(components) >= 2:
         groups = _partition_groups(components, supports, members)
         if groups is None:
-            return None  # 独立主体存在空格或跨格歧义时放弃自动拆分。
+            return []  # 独立主体存在空格或跨格歧义时放弃自动拆分。
         best, best_key = (components, groups), (-len(components), 0.0)
     for parts in choices:
         if len(parts) >= PARTITION_RULES["max_blocks"]:
@@ -403,18 +460,22 @@ def _contour_partition(components, supports, members):
                 ):
                     seen.add(identity)
                     choices.append(proposed)
-    if best is not None:
-        return list(zip(*best))
-    return [(components[0], list(members))]
+    if best is None:
+        return []
+    return list(zip(*best))
 
 
 def split_bubble(selection, origin, members, direction):
-    """先按气泡物理轮廓分格，再在每个独立子格内按文字空间关系细分组，最后统一排序。"""
+    """按气泡物理轮廓执行分格，并沿整泡阅读轴排序。"""
     if len(members) < 2:
         return []
     ox, oy = origin
     x, y, w, h = cv2.boundingRect(selection)
-    components = _major_components(selection[y : y + h, x : x + w] != 0)
+    components = _major_components(
+        selection[y : y + h, x : x + w] != 0,
+        MIN_BUBBLE_PIXELS,
+        PARTITION_RULES["min_area_ratio"],
+    )
     if not components or len(components) > PARTITION_RULES["max_blocks"]:
         return []
     base_origin = (ox + x, oy + y)
@@ -425,28 +486,10 @@ def split_bubble(selection, origin, members, direction):
         cv2.fillConvexPoly(support, points, 1)
         supports.append(support != 0)
 
-    contour_cells = _contour_partition(components, supports, members)
-    if contour_cells is None:
+    cells = _contour_partition(components, supports, members)
+    if len(cells) < 2:
         return []
-
-    final_cells = []
-    for part_mask, part_lines in contour_cells:
-        sub_groups = layout.group_bubble_lines(part_lines)
-        if len(sub_groups) > 1:
-            owners = voronoi_owners(base_origin, sub_groups, part_mask)
-            if owners is not None:
-                for idx, sub_lines in enumerate(sub_groups, 1):
-                    final_cells.append((part_mask & (owners == idx), sub_lines))
-                continue
-        final_cells.append((part_mask, part_lines))
-
-    if len(final_cells) < 2:
-        return []
-
-    # 单个轮廓内已按空间排序。多个轮廓共用整泡的阅读轴，掩码跟随各自的文字。
-    if len(contour_cells) > 1:
-        order = layout.line_group_order([lines for _, lines in final_cells], direction)
-        final_cells = [final_cells[i] for i in order]
+    order = layout.line_group_order([lines for _, lines in cells], direction)
     return [
-        (base_origin, mask.astype(np.uint8) * 255, lines) for mask, lines in final_cells
+        (base_origin, cells[i][0].astype(np.uint8) * 255, cells[i][1]) for i in order
     ]

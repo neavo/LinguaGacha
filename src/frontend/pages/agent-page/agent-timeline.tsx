@@ -1,4 +1,7 @@
-import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import {
   useAgentEntry,
@@ -17,14 +20,11 @@ import {
 } from "react";
 import { Check, CircleAlert, Copy, GitFork, Pencil } from "lucide-react";
 
-import type {
-  AgentEntry,
-  AgentEntryStatus,
-  AgentAssistantMessagePart,
-  AgentSkillSnapshot,
-} from "@shared/agent";
+import type { AgentEntry, AgentEntryStatus, AgentSkillSnapshot } from "@shared/agent";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
+import { StatusMark } from "@frontend/widgets/status-mark";
 import {
   find_agent_reference_ranges,
   resolve_agent_reference_labels,
@@ -33,8 +33,7 @@ import {
 } from "@shared/agent-reference";
 import { AgentMentionToken } from "./agent-mention-token";
 import { AgentMarkdown } from "./lazy-agent-markdown";
-import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
-import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
+import { useAgentElapsed } from "@frontend/features/agent/agent-elapsed";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { AgentToolDetailDialog } from "./agent-tool-detail-dialog";
 import { AgentResponseAnnotationSelection } from "./agent-response-annotation-selection";
@@ -64,6 +63,7 @@ type AgentTimelineProps = {
   revision_disabled: boolean;
   continue_disabled: boolean;
   annotation_disabled: boolean;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 };
 
 /** 时间线订阅轮次顺序，仅在本地保存工具详情选择。 */
@@ -103,6 +103,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
             revision_disabled={props.revision_disabled}
             continue_disabled={props.continue_disabled}
             on_open_tool={set_selected_tool_id}
+            on_open_subagent={props.on_open_subagent}
           />
         ))}
       </AgentResponseAnnotationSelection>
@@ -131,6 +132,7 @@ type AgentRoundProps = {
   revision_disabled: boolean;
   continue_disabled: boolean;
   on_open_tool: (id: string) => void;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 };
 
 /** 单个轮次统一渲染用户消息、公开条目、恢复入口与最终状态。 */
@@ -209,21 +211,19 @@ const AgentRoundItem = memo(function AgentRoundItem(
       t={props.t}
       follow_reset_revision={props.follow_reset_revision}
       on_open_tool={props.on_open_tool}
+      on_open_subagent={props.on_open_subagent}
       compact_available={props.compact_available}
       on_compact={props.on_compact}
       latest_compaction={entry.id === props.latest_compaction_id}
     />
   );
   if (entry.kind !== "assistant_message") return view;
-  const editable =
-    props.revisionAvailable &&
+  // 只有最新且包含可见正文的回复才有修订或分叉入口。
+  const latest_text =
     entry.id === props.latestAssistantId &&
     entry.parts.some((part) => part.kind === "text" && part.text.trim() !== "");
-  const forkable =
-    entry.id === props.latestAssistantId &&
-    entry.status !== "running" &&
-    props.on_fork !== undefined &&
-    entry.parts.some((part) => part.kind === "text" && part.text.trim() !== "");
+  const editable = props.revisionAvailable && latest_text;
+  const forkable = latest_text && entry.status !== "running" && props.on_fork !== undefined;
   const entry_editor = editable ? (props.render_entry_editor?.(entry) ?? null) : null;
   return (
     <AgentMessageFrame
@@ -248,7 +248,7 @@ const AgentRoundItem = memo(function AgentRoundItem(
 });
 
 /** 消息容器统一拥有角色对齐与操作归属，工具和轮次状态不进入该结构。 */
-function AgentMessageFrame(props: {
+export function AgentMessageFrame(props: {
   role: "user" | "assistant";
   round_id?: string | undefined;
   actions: ReactNode;
@@ -266,14 +266,14 @@ function AgentMessageFrame(props: {
 }
 
 /** 复制与修改共用当前消息操作区。复制不改变会话状态。 */
-function AgentMessageActions(props: {
+export function AgentMessageActions(props: {
   on_fork?: (() => void) | undefined;
   fork_disabled?: boolean | undefined;
   entry: UserEntry | AssistantEntry;
   t: Translate;
-  disabled: boolean;
+  disabled?: boolean | undefined; // 仅控制修订按钮可用性，纯复制入口可省略
   on_edit?: ((entry: UserEntry | AssistantEntry) => void) | undefined;
-}): JSX.Element {
+}): JSX.Element | null {
   const copy_text = get_agent_copy_text(props.entry);
   const can_copy = copy_text.trim() !== "";
 
@@ -296,6 +296,8 @@ function AgentMessageActions(props: {
       (error: unknown) => push_error_toast(props.t("app.feedback.copy_failed"), error),
     );
   };
+  // 只读子会话仅提供复制，纯思考消息不占用操作栏。
+  if (!can_copy && !props.on_edit && !props.on_fork) return null;
   const copy_label_key =
     copy_state === "copied" ? "agent_page.action.copied" : "agent_page.action.copy";
   const CopyIcon = copy_state === "copied" ? Check : Copy;
@@ -347,9 +349,7 @@ function AgentMessageActions(props: {
 function get_agent_copy_text(entry: UserEntry | AssistantEntry): string {
   if (entry.kind === "user_message") return entry.text;
   return entry.parts
-    .filter(
-      (part): part is Extract<AgentAssistantMessagePart, { kind: "text" }> => part.kind === "text",
-    )
+    .filter((part) => part.kind === "text")
     .map((part) => part.text)
     .join("\n\n");
 }
@@ -379,6 +379,7 @@ type AgentEntryViewProps = {
   entry: Exclude<AgentEntry, { kind: "user_message" }>;
   t: Translate;
   on_open_tool: (id: string) => void;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
   compact_available: boolean;
   on_compact: () => void;
   latest_compaction: boolean;
@@ -399,13 +400,25 @@ const AgentEntryView = memo(function AgentEntryView(props: AgentEntryViewProps):
     );
   }
   if (entry.kind === "tool_call") {
-    return <AgentToolEntryButton entry={entry} on_open={() => props.on_open_tool(entry.id)} />;
+    return (
+      <AgentToolEntryButton
+        entry={entry}
+        on_open={() => props.on_open_tool(entry.id)}
+        on_open_subagent={props.on_open_subagent}
+      />
+    );
   }
-  return render_assistant_entry(entry, props.t, props.follow_reset_revision);
+  return (
+    <AgentAssistantMessage
+      entry={entry}
+      t={props.t}
+      follow_reset_revision={props.follow_reset_revision}
+    />
+  );
 });
 
 /** 起始消息和插队消息共用正文投影，包括旧版纯附件消息的空正文。 */
-function AgentUserMessage({
+export function AgentUserMessage({
   text,
   skills,
 }: {
@@ -454,17 +467,20 @@ function render_agent_mention_text(
 }
 
 /** 按供应商顺序展示正文和思考，助手条目统一声明批注范围。 */
-function render_assistant_entry(
-  entry: AssistantEntry,
-  t: Translate,
-  follow_reset_revision: number,
-): JSX.Element {
+export function AgentAssistantMessage({
+  entry,
+  t,
+  follow_reset_revision,
+}: {
+  entry: AssistantEntry;
+  t: Translate;
+  follow_reset_revision: number;
+}): JSX.Element {
   return (
     <article
       className="agent-message agent-message--assistant"
       data-agent-annotation-message="true"
       tabIndex={-1}
-      key={entry.id}
     >
       {entry.parts.map((part, part_index) => {
         const key = `${entry.id}-${part_index.toString()}`;
@@ -615,7 +631,7 @@ function AgentThinkingDetail(props: {
             </>
           ) : null}
         </span>
-        <AgentStatusMark status={props.status} label={props.status_label} />
+        <StatusMark tone={AGENT_STATUS_TONES[props.status]} label={props.status_label} />
       </button>
       <div
         ref={content_ref}

@@ -52,7 +52,7 @@
   transition: var(--workspace-tools-inset-transition);
 }
 
-/* 窄态在顶栏右侧横排双组下拉标签；宽态绝对定位为右侧 240px 纵排常驻双块。 */
+/* 窄态在顶栏右侧横排三组下拉标签；宽态绝对定位为右侧 240px 纵排常驻三块。 */
 .project-workspace__tools-anchor {
   position: relative;
   display: flex;
@@ -83,7 +83,7 @@
   flex: 0 0 auto;
 }
 
-/* 头部始终保持与左侧普通标签一致的 30px 灰底标签与 128px 最小宽度；宽态占满 240px 与下方卡片左右齐边。 */
+/* 头部保持 30px 灰底标签，窄态紧凑以容纳三组入口；宽态占满 240px 与下方卡片左右齐边。 */
 .project-workspace__tools-header {
   position: relative;
   display: grid;
@@ -91,7 +91,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
   height: 30px;
-  min-width: 128px;
+  min-width: 108px;
   max-width: var(--workspace-tools-card-width);
   border-radius: var(--ui-radius-button);
   background: color-mix(in srgb, var(--muted) 70%, var(--background));
@@ -164,6 +164,14 @@
   flex-shrink: 0;
 }
 
+.project-workspace__tools-avatar,
+.project-workspace__tools-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+}
+
 .project-workspace__tools-trigger .project-workspace__tool-label {
   text-align: center;
 }
@@ -197,8 +205,8 @@
   pointer-events: none;
 }
 
-/* 抽屉两侧的阴影留白对称，按可见卡片宽度计算居中偏移。 */
-.project-workspace__tools-panel[data-group="workbench"][data-docked="false"]
+/* 抽屉两侧的阴影留白对称，按可见卡片宽度计算居中偏移；最右侧分组保持右对齐窗口边缘。 */
+.project-workspace__tools-panel:not(:last-child)[data-docked="false"]
   .project-workspace__tools-drawer {
   right: calc(50% - var(--workspace-tools-card-width) / 2);
 }
@@ -208,7 +216,7 @@
   opacity: 1;
 }
 
-/* 宽态抽屉回归文档流，使工作台与翻译质量两块以 16px 垂直间距依次排布。 */
+/* 宽态抽屉回归文档流，使右侧三组卡片以 16px 垂直间距依次排布。 */
 .project-workspace__tools-panel[data-docked="true"] .project-workspace__tools-drawer {
   position: static;
   width: 100%;
@@ -361,6 +369,48 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.project-workspace__subagent-item {
+  padding-right: 9px;
+}
+
+/* 未激活子代理保留不可交互的原生禁用语义，但不整行置灰，状态交由行尾虚圈表达。 */
+.project-workspace__subagent-item:disabled {
+  opacity: 1;
+}
+
+.project-workspace__subagent-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+}
+
+.project-workspace__subagent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 10px 居中槽位让虚圈与 8px 实心状态灯垂直共圆心。 */
+.project-workspace__subagent-status {
+  display: inline-flex;
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.project-workspace__subagent-elapsed {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  font-weight: 400; /* 不随列表项选中态加粗 */
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
 }
 
 .project-prefilter-dialog__emphasis {

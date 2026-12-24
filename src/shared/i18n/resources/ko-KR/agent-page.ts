@@ -2,7 +2,6 @@ import type { zh_cn_agent_page } from "../zh-CN/agent-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ko_kr_agent_page = {
   document: {
-    conversation: "대화",
     open: "열기",
     save_as: "다른 이름으로 저장",
   },
@@ -149,6 +148,16 @@ export const ko_kr_agent_page = {
   tool: {
     input: "입력",
     output: "출력",
+  },
+  main_agent: "메인 에이전트",
+  subagent: {
+    title: "서브 에이전트",
+    personas: {
+      yuzu: "유즈",
+      serena: "세레나",
+      rin: "린",
+      ruri: "루리",
+    },
   },
   round: {
     no_message_text: "메시지 본문 없음",

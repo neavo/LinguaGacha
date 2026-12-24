@@ -413,6 +413,46 @@ describe("AgentWorkspaceService", () => {
       cleared: true,
     });
   });
+
+  it("子代理共享准备，取消单个等待者不影响并行脚本，全部退出后才能提交", async () => {
+    const f = await create_fixture();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    f.run.mockImplementation(async () => {
+      if (f.run.mock.calls.length === 2) entered.resolve();
+      await release.promise;
+      return workspace_execution();
+    });
+
+    const cancel = new AbortController();
+    const first = f.service.run(VALID_RUN, cancel.signal);
+    const workDirs = ["work/subagents/one", "work/subagents/two"];
+    const scripts = Promise.all(
+      workDirs.map((workDir) =>
+        f.service.run({ ...VALID_RUN, subagent: { workDir } }, new AbortController().signal),
+      ),
+    );
+    cancel.abort();
+    await expect(first).rejects.toBe(cancel.signal.reason);
+
+    try {
+      await Promise.race([entered.promise, scripts]);
+      expect(f.read_asset_content).toHaveBeenCalledOnce();
+      await expect(f.service.apply_workspace()).rejects.toMatchObject({ code: "runtime.busy" });
+      for (const workDir of workDirs) {
+        const [request] = f.run.mock.calls.find(
+          ([req]) => req.workDirectory === path.join(f.workspace_root, workDir),
+        )!;
+        expect(path.posix.dirname(request.scriptPath)).toBe(`${workDir}/runs`);
+        expect(request.generateFiles).toBeUndefined();
+        expect(request.doing).toBeUndefined();
+      }
+    } finally {
+      release.resolve();
+      await scripts;
+    }
+    await expect(f.service.apply_workspace()).resolves.toMatchObject({ status: "unchanged" });
+  });
 });
 const quality_fp = (ws: string, kind: QualityRuleKind, id: string) =>
   read_json_string(

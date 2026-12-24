@@ -197,6 +197,7 @@ export const de_de_app = {
     projects: "Projekte",
     projects_empty: "Keine Projekte",
     skills: "Skills",
+    subagents: "Subagenten",
     workbench: "Arbeitsbereich",
     quality: "Qualität",
     more: "Mehr",

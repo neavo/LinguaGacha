@@ -17,5 +17,6 @@ export function prepare_agent_runtime(app_root: string): string {
     "Test system prompt.\n{{agent_personality}}",
   );
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
+  fs.writeFileSync(path.join(builtin_root, "subagent.md"), "Test subagent prompt.");
   return builtin_root;
 }

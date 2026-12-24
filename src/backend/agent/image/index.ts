@@ -1,7 +1,10 @@
 import path from "node:path";
 import type { WorkspaceRenderImageTextResult } from "../tools/render-image-text";
 import { workspace_requests } from "../workspace/runtime/request-channel";
-export { resolve_raster_image_extension } from "../../../shared/image-formats";
+export {
+  resolve_raster_image_extension,
+  resolve_raster_image_mime,
+} from "../../../shared/image-formats";
 export { IMAGE_TEXT_RULES } from "../../../shared/image-text";
 export {
   image_layout_area_path,

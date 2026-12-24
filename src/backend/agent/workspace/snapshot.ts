@@ -327,6 +327,7 @@ export class AgentWorkspaceSnapshotStore {
 
   /** 同修订或跨重启优先复用磁盘清单，修订变化时仅增删改受影响资产。 */
   public async ensure_sources(snapshot: ActiveAgentWorkspace, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted(); // 快照刷新期间可能已无人等待，撤下原稿清单前先检查取消。
     const root_path = this.options.get_root_path();
     const native_fs = this.options.nativeFs;
     const filesRevision = snapshot.revisions.files ?? 0;

@@ -185,6 +185,7 @@ export const ko_kr_app = {
     projects: "프로젝트",
     projects_empty: "프로젝트 없음",
     skills: "스킬",
+    subagents: "서브 에이전트",
     workbench: "워크벤치",
     quality: "번역 품질",
     more: "더 보기",

@@ -190,6 +190,7 @@ export const vi_vn_app = {
     projects: "Dự án",
     projects_empty: "Chưa có dự án",
     skills: "Kỹ năng",
+    subagents: "Tác tử phụ",
     workbench: "Bàn làm việc",
     quality: "Chất lượng",
     more: "Thêm",

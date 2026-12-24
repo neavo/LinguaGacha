@@ -3,12 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import type { AgentRunOutput } from "../../shared/agent";
 import { default_native_fs } from "../../native/native-fs";
-import {
-  read_agent_process_output,
-  watch_agent_process_output,
-  type AgentProcessOutputTail,
-} from "./process-output";
+import { read_agent_process_output, watch_agent_process_output } from "./process-output";
 import { AGENT_WORKSPACE_RUNTIME_POLICY } from "./workspace/runtime/policy";
 
 let directory: string;
@@ -69,7 +66,7 @@ it("监视日志末尾：截断丢弃残片、折叠回车进度、摘要取增�
     path.join(directory, "out"),
     `${"进度 10%\r".repeat(2000)}第一行\r\n进度 10%\r进度 100%\n`,
   );
-  const outputs: AgentProcessOutputTail[] = [];
+  const outputs: AgentRunOutput[] = [];
   const controller = new AbortController();
   const watching = watch_agent_process_output(
     directory,

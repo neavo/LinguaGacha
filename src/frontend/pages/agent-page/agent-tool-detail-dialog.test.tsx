@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentRunOutputSnapshot, AgentToolEntry } from "@shared/agent";
+import type { AgentRunOutput, AgentToolEntry } from "@shared/agent";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import * as tool_payload from "./agent-tool-payload";
 
@@ -12,7 +12,7 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   }),
 }));
 
-const run_output = vi.hoisted(() => ({ current: null as AgentRunOutputSnapshot }));
+const run_output = vi.hoisted(() => ({ current: null as AgentRunOutput | null }));
 const chat_id_state = vi.hoisted(() => ({ current: "chat:1" as string | null }));
 const api_blob_mock = vi.hoisted(() => vi.fn());
 vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
@@ -93,7 +93,6 @@ describe("AgentToolDetailDialog", () => {
 
   it("运行中默认显示输入（含脚本高亮与双路实时日志），同 id 完成后保留当前面板，完成工具默认挂载输出", async () => {
     run_output.current = {
-      entryId: "tool-1",
       stdout: "第一行\n第二行\n",
       stderr: "警告\n",
       line: "第二行",

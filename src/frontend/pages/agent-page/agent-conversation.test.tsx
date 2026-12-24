@@ -25,11 +25,14 @@ import {
 } from "@shared/agent";
 import type {
   AgentChatActions,
+  AgentChatStore,
   AgentControlsSlice,
   AgentInputState,
   AgentQueueSlice,
   AgentSkillsSlice,
 } from "@frontend/app/session/agent/agent-chat-store";
+import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
+import type { AgentSubagentSnapshot } from "@shared/agent-subagent";
 
 type AgentPageState = { entries: AgentEntry[] } & AgentControlsSlice &
   AgentQueueSlice &
@@ -345,6 +348,7 @@ describe("AgentConversation", () => {
   async function render_page(
     overrides: Partial<AgentPageState> = {},
     active = true,
+    extra: { active_subagent_id?: string | null; chat_store?: AgentChatStore | null } = {},
   ): Promise<HTMLDivElement> {
     const prev_input = root ? page_state.current.input : undefined;
     page_state.current = build_state(overrides);
@@ -357,9 +361,14 @@ describe("AgentConversation", () => {
       root?.render(
         <StrictMode>
           <TooltipProvider>
-            <ProjectLifecycleContext value={lifecycle}>
-              <AgentConversation active={active} />
-            </ProjectLifecycleContext>
+            <AgentChatStoreContext value={extra.chat_store ?? null}>
+              <ProjectLifecycleContext value={lifecycle}>
+                <AgentConversation
+                  active={active}
+                  active_subagent_id={extra.active_subagent_id ?? null}
+                />
+              </ProjectLifecycleContext>
+            </AgentChatStoreContext>
           </TooltipProvider>
         </StrictMode>,
       ),
@@ -993,5 +1002,97 @@ describe("AgentConversation", () => {
     await act(async () => portal_btn("primary-action").click());
     expect(forkRound).toHaveBeenCalledWith("user-1");
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
+  });
+
+  it("查看子代理时保留草稿并显示其模型用量，切回主对话恢复待决策问题", async () => {
+    const read_subagent = vi.fn<(id: string) => Promise<AgentSubagentSnapshot>>(async () => ({
+      chatId: "chat-1",
+      model: { id: "ag-1", thinkingLevel: "HIGH" },
+      context: { tokens: 50_000, compactable: false },
+      usage: { input: 40_000, output: 10_000, cacheRead: 20_000, cacheWrite: 0 },
+      tokenSpeed: { roundId: "sub:42:prompt", tokensPerSecond: 91.25 },
+      entries: [
+        {
+          kind: "user_message",
+          id: "sub:42:prompt",
+          delivery: "round",
+          text: "子代理任务指令",
+          createdAt: 1000,
+          status: "running",
+          endedAt: null,
+          averageTokensPerSecond: null,
+        },
+      ],
+    }));
+    const chat_store = {
+      read_subagent,
+      subscribe_subagent_events: () => () => {},
+    } as unknown as AgentChatStore;
+    const pendingQuestion = {
+      id: "q-1",
+      question: {
+        prompt: "请选择方案",
+        options: [{ id: "opt-1", label: "继续" }] as [{ id: string; label: string }],
+      },
+    };
+    const input = build_state().input;
+    input.draft.write("主对话未发草稿");
+
+    const state = build_state({
+      input,
+      doing: "主对话任务阶段",
+      inputQueue: {
+        paused: false,
+        canSendNow: true,
+        items: [{ id: "q1", text: "排队", status: "queued", createdAt: 1 }],
+      },
+    });
+    const view = await render_page(state, true, { chat_store });
+    await act(async () => get_btn(view, "agent_page.action.edit").click());
+    const queue_editor = () => get_editor(view.querySelector<HTMLElement>(".agent-input-queue")!);
+    await act(async () => queue_editor().dispatch({ changes: { from: 0, insert: "编辑中" } }));
+
+    // 编辑队列时收到提问，两个未提交的输入都属于主会话。
+    const question = { ...state, pendingQuestion };
+    await render_page(question, true, { chat_store });
+    const answer = () => view.querySelector<HTMLInputElement>(".agent-question-custom input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        answer(),
+        "按章节处理",
+      );
+      answer().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await render_page(question, true, { active_subagent_id: "42", chat_store });
+
+    await vi.waitFor(() => {
+      expect(view.textContent).toContain("子代理任务指令");
+    });
+
+    // 子会话复用底栏，主对话和草稿仍保持挂载。
+    expect(view.querySelector(".agent-doing")).toBeNull();
+    const bottom = view.querySelector<HTMLElement>(".agent-page__bottom-region")!;
+    expect(bottom.dataset.question).toBe("false");
+    const composer = view.querySelector<HTMLFormElement>(
+      ".agent-page__composer-slot .agent-composer",
+    )!;
+    expect(composer.querySelector(".agent-composer__editor")?.hasAttribute("inert")).toBe(true);
+    expect(composer.querySelector(".agent-composer__footer button:enabled")).toBeNull();
+    expect(get_editor(composer).state.readOnly).toBe(true);
+    expect(get_editor(composer).state.doc.toString()).toBe("主对话未发草稿");
+    const model_trigger = composer.querySelector<HTMLButtonElement>(
+      ".agent-composer__model-trigger",
+    )!;
+    expect(model_trigger.textContent).toContain("Antigravity Model");
+    expect(model_trigger.textContent).toContain("25.0%");
+
+    // 切回来仍要处理原问题。
+    await render_page(question, true, { chat_store });
+    expect(answer().value).toBe("按章节处理");
+    expect(queue_editor().state.doc.toString()).toBe("编辑中排队");
+    expect(view.textContent).not.toContain("子代理任务指令");
+    expect(view.querySelector(".agent-doing")?.textContent).toContain("主对话任务阶段");
+    expect(bottom.dataset.question).toBe("true");
+    expect(get_editor(composer).state.doc.toString()).toBe("主对话未发草稿");
   });
 });

@@ -148,7 +148,7 @@ describe("AgentRoundNavigator", () => {
     return host;
   }
 
-  it("少于两轮隐藏且插话不建点，悬停展示规范化双块预览并支持实时更新、点击跳转随滚推进", async () => {
+  it("少于两轮隐藏且插话不建点，悬停预览实时更新，点击跳转后跟随滚动", async () => {
     const steer: AgentEntry = {
       kind: "user_message",
       delivery: "steer",
@@ -158,35 +158,20 @@ describe("AgentRoundNavigator", () => {
       createdAt: 1_500,
       endedAt: 1_500,
     };
-    const view = await render_entries([
-      make_round("r1", "\n第一行\n\n  第二行需求\n"),
+    const first = [
+      make_round("r1", "第一轮"),
       steer,
-      make_assistant("a1-text", [
-        {
-          kind: "text",
-          text: "### 标题\n\n- **重点** [文档](https://example.com)\n|步骤|结果|\n|---|---|\n|导入|`ok`|",
-        },
-      ]),
+      make_assistant("a1-text", [{ kind: "text", text: "初始回复" }]),
       make_assistant("a1-think", [{ kind: "thinking", text: "内部思考" }]),
-    ]);
+    ];
+    const view = await render_entries(first);
     expect(view.querySelector(".agent-round-nav")).toBeNull();
 
-    await render_entries([
-      make_round("r1", "\n第一行\n\n  第二行需求\n"),
-      steer,
-      make_assistant("a1-text", [
-        {
-          kind: "text",
-          text: "### 标题\n\n- **重点** [文档](https://example.com)\n|步骤|结果|\n|---|---|\n|导入|`ok`|",
-        },
-      ]),
-      make_assistant("a1-think", [{ kind: "thinking", text: "内部思考" }]),
-      make_round("r2", "", "running"),
-    ]);
+    await render_entries([...first, make_round("r2", "", "running")]);
     const items = [...view.querySelectorAll<HTMLButtonElement>(".agent-round-nav__item")];
     expect(items.map((i) => i.dataset.roundId)).toEqual(["r1", "r2"]);
 
-    // 悬停预览清洗 Markdown/合并换行并回退空正文与运行中状态
+    // 悬停时同步展示输入与最新可见回复，空轮次回退到运行状态。
     const hover = (el: HTMLElement) =>
       act(async () => {
         el.dispatchEvent(
@@ -196,12 +181,8 @@ describe("AgentRoundNavigator", () => {
         vi.runAllTimers();
       });
     await hover(items[0]!);
-    expect(document.querySelector(".agent-round-nav__user")?.textContent).toBe(
-      "第一行 ↵ 第二行需求",
-    );
-    expect(document.querySelector(".agent-round-nav__assistant")?.textContent).toBe(
-      "标题 ↵ 重点 文档 ↵ 步骤 结果 ↵ 导入 ok",
-    );
+    expect(document.querySelector(".agent-round-nav__user")?.textContent).toBe("第一轮");
+    expect(document.querySelector(".agent-round-nav__assistant")?.textContent).toBe("初始回复");
     await act(async () => {
       store.timeline.update([make_assistant("a1-think", [{ kind: "text", text: "新回复" }])]);
       store.timeline.notify();

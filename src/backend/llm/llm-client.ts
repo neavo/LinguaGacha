@@ -7,23 +7,31 @@ import {
   build_model_request_snapshot,
   read_request_connection,
   read_request_timeout_ms,
+  requires_jpeg_request_images,
   type ModelRequestSnapshot,
 } from "./llm-request";
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_connection_capability, type ModelProviderCatalogReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
-import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
+import type { LLMMessage, LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { AppError } from "../../shared/error";
 import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 
+/** 宿主转码只提供发送用 JPEG 字节，原消息由调用方保留。 */
+export type ImageToJpegConverter = (
+  image: Readonly<{ type: "image"; data: string; mimeType: string }>,
+  signal: AbortSignal,
+) => Promise<string>;
+
 /** 构造 OneShot LLMClient 所需的依赖注入项。 */
 interface LLMClientOptions {
   providers: ModelProviderCatalogReader;
   acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
+  convertImageToJpeg?: ImageToJpegConverter; // 可选 WebP 发送副本转码回调，命中 Vercel 网关时透明启用
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
   catalog: PiModelCatalogReader;
 }
@@ -113,9 +121,15 @@ export class LLMClient implements LLMClientPort {
         });
         return await this.options.acp.complete_one_shot(snapshot, body.messages, request_signal);
       }
-      const request = resolve_one_shot_pi_request(
+      const messages = await prepare_request_messages(
         snapshot,
         body.messages,
+        request_signal,
+        this.options.convertImageToJpeg,
+      );
+      const request = resolve_one_shot_pi_request(
+        snapshot,
+        messages,
         request_signal,
         capability,
         on_effective_model,
@@ -193,6 +207,40 @@ export class LLMClient implements LLMClientPort {
       clearTimeout(timer);
     }
   }
+}
+
+/** 仅在向 Vercel 网关发送 WebP 时透明转为 JPEG，避免网关转成 PNG 放大请求体且不修改原消息。 */
+async function prepare_request_messages(
+  snapshot: ModelRequestSnapshot,
+  messages: LLMMessage[],
+  signal: AbortSignal,
+  convert?: ImageToJpegConverter,
+): Promise<LLMMessage[]> {
+  if (
+    !convert ||
+    !requires_jpeg_request_images({
+      provider: snapshot.provider_id_pi || snapshot.provider,
+      baseUrl: snapshot.endpoint.base_url,
+    })
+  ) {
+    return messages;
+  }
+  // 只复制消息和内容数组，媒体数据仍复用原值。逐张等待转码，避免并行解码占满内存。
+  const result = messages.slice();
+  for (const [i, message] of messages.entries()) {
+    if (typeof message.content === "string") continue;
+    const content = message.content.slice();
+    for (const [j, part] of content.entries()) {
+      if (part.type !== "image" || part.mime_type !== "image/webp") continue;
+      const data = await convert(
+        { type: "image", data: part.data, mimeType: part.mime_type },
+        signal,
+      );
+      content[j] = { type: "image", mime_type: "image/jpeg", data };
+    }
+    result[i] = { role: "user", content };
+  }
+  return result;
 }
 
 /** 从单次 HTTP 响应中提取的状态与重试等待信息。 */

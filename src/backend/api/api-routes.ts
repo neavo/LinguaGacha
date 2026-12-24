@@ -170,10 +170,21 @@ export function register_api_routes(context: ApiRouteContext): void {
     const agent = preview_agent(query.get("projectId"), query.get("chatId"));
     return create_image_response(await agent.read_workspace_image(query.get("path")));
   });
-  context.request("GET", "/api/agent/tool-image", (request) => {
+  context.request("GET", "/api/agent/subagent", async (request) => {
     const query = new URL(request.url).searchParams;
     const agent = preview_agent(query.get("projectId"), query.get("chatId"));
-    return create_image_response(agent.read_tool_image(query.get("entryId"), query.get("index")));
+    return Response.json(ok(await agent.read_subagent_snapshot(query.get("id"))));
+  });
+  context.request("GET", "/api/agent/tool-image", async (request) => {
+    const query = new URL(request.url).searchParams;
+    const agent = preview_agent(query.get("projectId"), query.get("chatId"));
+    return create_image_response(
+      await agent.read_tool_image(
+        query.get("entryId"),
+        query.get("index"),
+        query.get("subagentId"),
+      ),
+    );
   });
   context.postJson("/api/agent/workspace/activate-path", (body) =>
     preview_agent(body.projectId, body.chatId).activate_workspace_path(request_data(body)),

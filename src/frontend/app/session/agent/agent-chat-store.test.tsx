@@ -222,7 +222,7 @@ describe("AgentChatStore", () => {
     expect(controls_changed).toHaveBeenCalledOnce();
 
     // 速度与运行输出独立发布且相同值去重。
-    const output = { entryId: "tool:1", stdout: "进度\n", stderr: "", line: "进度" };
+    const output = { "tool:1": { stdout: "进度\n", stderr: "", line: "进度" } };
     stream.change({ type: "token_speed", tokenSpeed: { roundId: "r1", tokensPerSecond: 42.25 } });
     stream.change({ type: "token_speed", tokenSpeed: { roundId: "r1", tokensPerSecond: 42.25 } });
     stream.change({ type: "run_output", runOutput: output });
@@ -595,6 +595,73 @@ describe("AgentChatStore", () => {
     await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
     expect(api.api_fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("子会话按身份接收增量，主对话恢复时只补拉同一对话的详情", async () => {
+    const store = await create_ready_store();
+    const sub_events: unknown[] = [];
+    const unsubscribe = store.subscribe_subagent_events("42", (event) => sub_events.push(event));
+
+    const summary = {
+      id: "42",
+      persona: "yuzu" as const,
+      status: "running" as const,
+      createdAt: 100,
+      endedAt: null,
+      activity: "workspace_run",
+    };
+    const sub_entry = assistant("sub:42:assistant:1", "正在检索", "running", 101);
+    // 同一批次的摘要和其他子会话增量不能混入详情订阅。
+    const entry_change = { type: "subagent_entry_upsert", subagentId: "42", entry: sub_entry };
+    stream.emit(AGENT_CHAT_EVENT_TOPIC, {
+      type: "chat_update",
+      changes: [
+        entry_change,
+        { ...entry_change, subagentId: "99" },
+        { type: "subagents", subagents: [summary] },
+      ],
+    });
+    expect(store.get_subagents()).toEqual([summary]);
+    expect(sub_events).toEqual([entry_change]);
+
+    // 缺口触发整份快照重同步时，通知打开中的子代理视图 resync。
+    sub_events.length = 0;
+    api.api_get.mockResolvedValueOnce(snapshot({ revision: 99, subagents: [summary] }));
+    stream.change({ type: "subagents", revision: 99, subagents: [summary] });
+    await vi.waitFor(() => expect(sub_events).toEqual([{ type: "resync" }]));
+
+    // 打开历史详情时请求同时绑定主对话和子会话。
+    const sub_snapshot = {
+      chatId: "test-chat",
+      model: null,
+      context: { tokens: 4096, compactable: false },
+      usage: { input: 3000, output: 1096, cacheRead: 1200, cacheWrite: 0 },
+      tokenSpeed: null,
+      entries: [sub_entry],
+    };
+    api.api_get.mockResolvedValueOnce(sub_snapshot);
+    await expect(store.read_subagent("42")).resolves.toEqual(sub_snapshot);
+    expect(api.api_get).toHaveBeenLastCalledWith("/api/agent/subagent?chatId=test-chat&id=42");
+
+    stream.emit(AGENT_CHAT_EVENT_TOPIC, {
+      type: "snapshot_seed",
+      snapshot: snapshot({ chatId: "new-chat", revision: 100 }),
+    });
+    expect(sub_events).toEqual([{ type: "resync" }]); // 重置后不能为旧详情补拉新对话
+    unsubscribe();
+  });
+
+  it("一路工具结束时移除其输出，保留其他工具订阅的快照引用", async () => {
+    const store = await create_ready_store();
+    const a = { stdout: "a\n", stderr: "", line: "a" };
+    const b = { stdout: "b\n", stderr: "", line: "b" };
+    stream.change({ type: "run_output", runOutput: { a, b } });
+    const unchanged = store.get_run_output().a;
+    expect(unchanged).toEqual(a);
+    expect(store.get_run_output().b).toEqual(b);
+    stream.change({ type: "run_output", runOutput: { a: { ...a } } });
+    expect(store.get_run_output().a).toBe(unchanged);
+    expect(store.get_run_output().b).toBeUndefined();
+  });
 });
 
 function assistant(
@@ -620,7 +687,8 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     context: { tokens: null, compactable: false },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     tokenSpeed: null,
-    runOutput: null,
+    runOutput: {},
+    subagents: [],
     completedRound: null,
     ...overrides,
   };

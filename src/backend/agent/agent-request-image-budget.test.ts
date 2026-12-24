@@ -4,7 +4,6 @@ import {
   DEFAULT_REQUEST_IMAGE_LIMIT,
   narrow_request_image_limit,
   prepare_request_images,
-  requires_jpeg_request_images,
   resolve_request_image_limit,
 } from "./agent-request-image-budget";
 
@@ -178,16 +177,6 @@ it("跨协议识别多图张数超限，排除体积、像素、0 上限与非�
       "mistral-conversations",
     ),
   ).toBeNull();
-});
-
-it("自定义供应商仅在直连 Vercel 官方主机时转码", () => {
-  const provider = "openai-compatible";
-  expect(
-    requires_jpeg_request_images({ provider, baseUrl: "https://ai-gateway.vercel.sh/v1" }),
-  ).toBe(true);
-  expect(
-    requires_jpeg_request_images({ provider, baseUrl: "https://ai-gateway.vercel.sh.example/v1" }),
-  ).toBe(false);
 });
 
 it("目录收紧时撤下旧图，已探明的网关张数上限仍生效", async () => {

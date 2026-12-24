@@ -14,6 +14,19 @@ import {
 } from "@lg/image";
 import { pixels } from "./inference.mjs";
 
+/** 回填与 QA 都按资产路径和包内行号关联工程快照，行号只在所属资产内唯一。 */
+export function index_project_items(items, assets) {
+  if (!Array.isArray(items))
+    throw new Error("Expected project items array from ws.readDataset('items')");
+  const index = new Map();
+  for (const item of items) {
+    if (assets.has(item?.file_path) && Number.isInteger(item.row_number)) {
+      index.set(`${item.file_path}\0${item.row_number}`, item);
+    }
+  }
+  return index;
+}
+
 /** 局部排版变更整册发布，中途失败保留旧清单。 */
 function save_book(root, book) {
   const file = path.join(root, IMAGE_STATE_MEMBER);
@@ -56,7 +69,8 @@ export async function scan(sources, directory, device = "auto") {
     return {
       directory: target,
       pages: scanned.pages,
-      sheets: scanned.sheets,
+      annotatedPages: scanned.annotatedPages,
+      sheetCount: scanned.sheetCount,
       ...(scanned.runtime ? { runtime: scanned.runtime } : {}),
     };
   } finally {
@@ -81,9 +95,14 @@ export async function inspect_page(directory, target, output) {
   const preview = path.resolve(output);
   if (path.extname(preview).toLowerCase() !== ".png" || existsSync(preview))
     throw new Error("Page preview requires a new PNG path");
+  const resolved = path.resolve(directory);
+  // 兼容直接传入只读展开目录（如 `sources/<asset>`）或准备目录（其下含 `package/`）。
+  const root = existsSync(path.join(resolved, IMAGE_STATE_MEMBER))
+    ? resolved
+    : path.join(resolved, "package");
   return pixels("inspect_page", {
     ...target,
-    root: path.resolve(directory, "package"),
+    root,
     maxEdge: AGENT_IMAGE_MAX_EDGE,
     output: preview,
   });
@@ -275,25 +294,41 @@ export function set_image_bubble_layout(directory, { pageId, regionId }, layout)
   return { status: "prepared" };
 }
 
-/** 先核对整批字号，再一次保存清单。空值清除固定字号。 */
+const FONT_SIZE_BOX_ALLOWANCE = 1.1; // 放宽 10% 余量，仅拦截物理上连单字都无法容纳的明显过大字号。
+
+/** 先核对整批字号与区域框尺寸合理性，再一次保存清单。空值清除固定字号。 */
 export function set_image_font_sizes(directory, fontSizes) {
-  const root = path.resolve(directory, "package");
+  const resolved = path.resolve(directory);
+  const root = path.join(resolved, "package");
   const { book } = read_image_package_manifest(root);
   const sizes = read_image_font_sizes(book, fontSizes);
   for (const page of book.pages) {
     for (const region of page.regions) {
       const size = sizes.get(page.pageId + "/" + region.regionId);
-      if (size === null) delete region.fontSize;
-      else if (size !== undefined) region.fontSize = size;
+      if (size === undefined) continue;
+      if (size === null) {
+        delete region.fontSize;
+        continue;
+      }
+      const [, , width, height] = region.box;
+      const limit = Math.min(width, height) * FONT_SIZE_BOX_ALLOWANCE;
+      if (size > limit) {
+        throw new Error(
+          `Font size ${size} exceeds region ${region.regionId} box (${width}x${height}) on page ${page.pageId}`,
+        );
+      }
+      region.fontSize = size;
     }
   }
   save_book(root, book);
+  return { directory: resolved, updated: sizes.size };
 }
 
 /** 先核对整批区域目标与包契约，再一次原子保存清单。 */
 function update_image_regions(directory, updates, label, apply) {
   if (!Array.isArray(updates)) throw new Error(`Invalid image ${label}`);
-  const root = path.resolve(directory, "package");
+  const resolved = path.resolve(directory);
+  const root = path.join(resolved, "package");
   const { book, records } = read_image_package_manifest(root);
   const targets = new Map(
     book.pages.flatMap((page) =>
@@ -309,18 +344,19 @@ function update_image_regions(directory, updates, label, apply) {
   }
   read_image_book(book, records); // 复用包契约校验修改后的字段类型与取值范围。
   save_book(root, book);
+  return { directory: resolved, updated: updates.length };
 }
 
 /** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单。 */
 export function set_image_text_colors(directory, textColors) {
-  update_image_regions(directory, textColors, "text colors", (region, { textColor }) => {
+  return update_image_regions(directory, textColors, "text colors", (region, { textColor }) => {
     region.textColor = textColor;
   });
 }
 
 /** 先核对整批旋转角目标与范围契约，再一次保存清单。传 0 或 null 清除旋转归正。 */
 export function set_image_angles(directory, angles) {
-  update_image_regions(directory, angles, "angles", (region, { angle }) => {
+  return update_image_regions(directory, angles, "angles", (region, { angle }) => {
     if (angle === null || angle === 0) delete region.angle;
     else if (angle === undefined) throw new Error("Invalid image angles"); // 避免缺省字段经 Optional 放行后静默归正。
     else region.angle = angle;

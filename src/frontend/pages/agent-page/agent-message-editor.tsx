@@ -104,6 +104,7 @@ type AgentMessageEditorProps = {
   presentation?: "composer" | "inline" | undefined;
   role?: "user" | "assistant" | undefined;
   read_only: boolean;
+  disabled?: boolean | undefined; // 页面级整块禁用态（如只读子代理视图），沉降表面并阻断编辑区交互
   placeholder?: string | undefined; // 主输入由页面提供工程提示，原位编辑沿用角色文案。
   skills: readonly AgentSkillSnapshot[];
   instructions?: readonly AgentMentionInstruction[] | undefined;
@@ -193,9 +194,18 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   useWindowDeactivation(() => clear_hover_ref.current());
   const reference_action = useAgentReferenceAction();
 
+  const disabled = props.disabled === true; // 整块视觉与交互禁用态，区别于瞬时只读锁
+  const editor_read_only = props.read_only || disabled; // 统一阻断编辑、补全与删除等写操作
+  // 切入整块禁用态时立即收起引用菜单、批注浮层与悬停提示，防止浮层残留到只读视图上。
+  if (disabled) {
+    if (reference_menu !== null) set_reference_menu(null);
+    if (annotation !== null) set_annotation(null);
+    if (hovered_reference !== null) set_hovered_reference(null);
+  }
+
   const mention_query_text = mention_query?.text;
   const file_query = useAgentMentionFiles(
-    !assistant_editing && mention_query_text !== undefined && !props.read_only && !menu_suppressed,
+    !assistant_editing && mention_query_text !== undefined && !editor_read_only && !menu_suppressed,
     uploads_pending,
   );
   const candidate_groups =
@@ -213,7 +223,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   const instruction_start = matching_candidates.findIndex(
     (candidate) => candidate.kind === "instruction",
   );
-  const editor_read_only = props.read_only;
   useAgentComposerHighlight(form_ref, !inline && !editor_read_only);
   const menu_open =
     !assistant_editing && mention_query !== null && !editor_read_only && !menu_suppressed;
@@ -751,6 +760,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     <form
       ref={form_ref}
       className={`agent-operation-surface agent-composer${inline ? " agent-composer--inline" : ""}`}
+      data-disabled={disabled ? "true" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
@@ -805,7 +815,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             )}
         </div>
       )}
-      <div className="agent-composer__editor">
+      <div className="agent-composer__editor" inert={disabled || undefined}>
         <div ref={host_ref} className="agent-composer__input" />
       </div>
       <AgentReferenceFloatingTooltip

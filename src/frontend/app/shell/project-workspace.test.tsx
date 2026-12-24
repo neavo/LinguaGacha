@@ -9,6 +9,7 @@ import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider"
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
 import type { RouteId } from "@frontend/app/navigation/types";
+import type { AgentSubagentIdentity, AgentSubagentSummary } from "@shared/agent-subagent";
 import { ProjectTranslationStatsContext } from "@frontend/app/session/project-translation-stats-context";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
 import { createRuntimeActivityStore } from "@frontend/app/state/runtime-activity-store";
@@ -24,7 +25,20 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
     useSyncExternalStore(runtime_activity.subscribe, runtime_activity.getSnapshot),
 }));
 vi.mock("@frontend/pages/agent-page/page", () => ({
-  AgentPage: () => null,
+  AgentPage: (props: {
+    active_subagent_id?: string | null;
+    on_select_subagent?: (target: AgentSubagentIdentity | null) => void;
+  }) => (
+    <div data-testid="agent-page" data-active-subagent={props.active_subagent_id ?? ""}>
+      <button
+        type="button"
+        data-testid="open-history-subagent"
+        onClick={() => props.on_select_subagent?.({ id: "old-1", persona: "rin" })}
+      >
+        open-old
+      </button>
+    </div>
+  ),
 }));
 vi.mock("@frontend/app/navigation/screen-registry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@frontend/app/navigation/screen-registry")>();
@@ -165,13 +179,17 @@ describe("ProjectWorkspace", () => {
     return host;
   }
 
-  const panel = (c: HTMLElement, id: "workbench" | "quality") =>
+  const panel = (c: HTMLElement, id: "workbench" | "quality" | "subagents") =>
     c.querySelector<HTMLElement>(`.project-workspace__tools-panel[data-group="${id}"]`)!;
-  const trigger = (c: HTMLElement, id: "workbench" | "quality") =>
+  const trigger = (c: HTMLElement, id: "workbench" | "quality" | "subagents") =>
     panel(c, id).querySelector<HTMLButtonElement>(".project-workspace__tools-trigger")!;
   const item = (c: HTMLElement, label: string) =>
     [...c.querySelectorAll<HTMLButtonElement>(".project-workspace__tool-item")].find(
-      (node) => node.querySelector(".project-workspace__tool-label")?.textContent === label,
+      (node) =>
+        (
+          node.querySelector(".project-workspace__tool-label") ??
+          node.querySelector(".project-workspace__subagent-name")
+        )?.textContent === label,
     )!;
 
   it("窄态双 Tab 互斥展开与收起，激活态/关闭按组归属，预过滤确认随工程卸载", async () => {
@@ -298,5 +316,84 @@ describe("ProjectWorkspace", () => {
       runtime_activity.applySnapshot({ revision: 2, projects: { other: busy } }),
     );
     expect(disabled_labels()).toEqual([]);
+  });
+
+  it("子代理入口按角色启用，宽窄布局均可切换，同角色新任务不打断历史阅读", async () => {
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    let current_subagents: readonly AgentSubagentSummary[] = [];
+    const listeners = new Set<() => void>();
+    const set_subagents = (next: readonly AgentSubagentSummary[]) => {
+      current_subagents = next;
+      for (const listener of listeners) listener();
+    };
+    const project = create_project();
+    vi.spyOn(project.agentChat, "get_subagents").mockImplementation(() => current_subagents);
+    vi.spyOn(project.agentChat, "subscribe_subagents").mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+
+    const container = await mount(project, partial_stats);
+    const workspace = container.querySelector<HTMLDivElement>(".project-workspace")!;
+    const sub_panel = panel(container, "subagents");
+    const active_subagent = () =>
+      container.querySelector<HTMLElement>('[data-testid="agent-page"]')!.dataset.activeSubagent;
+    const subagent_buttons = () => [
+      ...sub_panel.querySelectorAll<HTMLButtonElement>(".project-workspace__subagent-item"),
+    ];
+    // 未出场的角色保留禁用入口。
+    await act(async () => TestResizeObserver.emit(workspace, 1600));
+    expect(subagent_buttons().every((btn) => btn.disabled)).toBe(true);
+
+    // 角色入口只有分派任务后才可用。
+    const yuzu: AgentSubagentSummary = {
+      id: "sub-1",
+      persona: "yuzu",
+      status: "running",
+      createdAt: 1000,
+      endedAt: null,
+      activity: "workspace_run",
+    };
+    const ruri: AgentSubagentSummary = {
+      id: "sub-2",
+      persona: "ruri",
+      status: "success",
+      createdAt: 1000,
+      endedAt: 5000,
+      activity: null,
+    };
+    await act(async () => set_subagents([yuzu, ruri]));
+    expect(subagent_buttons().filter((button) => !button.disabled)).toHaveLength(2);
+
+    // 宽态点击启用角色打开、再点同一项切回主对话。
+    await act(async () => item(container, "柚子").click());
+    expect(active_subagent()).toBe("sub-1");
+    await act(async () => item(container, "柚子").click());
+    expect(active_subagent()).toBe("");
+
+    // 窄态菜单可切入已结束的子会话，并通过组头关闭。
+    await act(async () => TestResizeObserver.emit(workspace, 1000));
+    await act(async () => trigger(container, "subagents").click());
+    await act(async () => item(container, "琉璃").click());
+    expect(active_subagent()).toBe("sub-2");
+    const close_btn = sub_panel.querySelector<HTMLButtonElement>(
+      ".project-workspace__tools-close",
+    )!;
+    await act(async () => close_btn.click());
+    expect(active_subagent()).toBe("");
+
+    // 同角色的新任务不能接管已打开的历史详情。
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="open-history-subagent"]')!.click(),
+    );
+    expect(active_subagent()).toBe("old-1");
+    const rin: AgentSubagentSummary = { ...yuzu, id: "new-1", persona: "rin" };
+    await act(async () => set_subagents([yuzu, rin, ruri]));
+    expect(active_subagent()).toBe("old-1");
+    expect(subagent_buttons().some((btn) => btn.hasAttribute("data-active"))).toBe(false);
+    await act(async () =>
+      sub_panel.querySelector<HTMLButtonElement>(".project-workspace__tools-close")!.click(),
+    );
+    expect(active_subagent()).toBe("");
   });
 });

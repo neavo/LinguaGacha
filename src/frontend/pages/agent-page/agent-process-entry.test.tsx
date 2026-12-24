@@ -90,7 +90,7 @@ it("压缩耗时沿用起始时间并随终态释放时钟，仅最新失败项�
 it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时并释放时钟", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(105_000);
-  const output = { entryId: "tool-a", stdout: "", stderr: "", line: "处理 3/10" };
+  const output = { "tool-a": { stdout: "", stderr: "", line: "处理 3/10" } };
   const store = {
     get_run_output: () => output,
     subscribe_run_output: () => () => {},
@@ -138,4 +138,47 @@ it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时�
     "agent_page.image.title",
   );
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("`subagent` 工具行展示运行动态，点击直达对应子会话", async () => {
+  const store = {
+    get_subagents: () => [
+      {
+        id: "7",
+        persona: "yuzu" as const,
+        status: "running" as const,
+        createdAt: 100_000,
+        endedAt: null,
+        activity: "workspace_run · 检索中",
+      },
+    ],
+    subscribe_subagents: () => () => {},
+  } as unknown as AgentChatStore;
+  const on_open = vi.fn();
+  const on_open_subagent = vi.fn();
+  const entry: AgentToolEntry = {
+    kind: "tool_call",
+    id: "tool:1:sub-1",
+    toolName: "subagent",
+    input: '{"prompt":"核对"}',
+    imageCount: 0,
+    status: "running",
+    output: null,
+    createdAt: 100_000,
+    endedAt: null,
+    subagent: { id: "7", persona: "yuzu" },
+  };
+
+  const view = await render_entry(
+    <AgentChatStoreContext.Provider value={store}>
+      <AgentToolEntryButton entry={entry} on_open={on_open} on_open_subagent={on_open_subagent} />
+    </AgentChatStoreContext.Provider>,
+  );
+  const expected_label = "agent_page.subagent.personas.yuzu · agent_page.subagent.title";
+  expect(view.querySelector(".agent-process-entry__label")?.textContent).toBe(expected_label);
+  expect(view.querySelector("button")?.getAttribute("aria-label")).toBe(expected_label);
+  expect(view.querySelector(".agent-process-entry__detail")?.textContent).toContain("检索中");
+  await act(async () => view.querySelector<HTMLButtonElement>("button")!.click());
+  expect(on_open_subagent).toHaveBeenCalledExactlyOnceWith({ id: "7", persona: "yuzu" });
+  expect(on_open).not.toHaveBeenCalled();
 });

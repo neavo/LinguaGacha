@@ -27,6 +27,9 @@ import { resolve_model_endpoint, type ResolvedModelEndpoint } from "../../domain
 
 export const LLM_REQUEST_MAX_BYTES = 64_000_000; // 批量输入与最终媒体载荷共用的字节上限。
 
+const VERCEL_GATEWAY_PROVIDER = "vercel-ai-gateway"; // Vercel 官方网关供应商标识
+const VERCEL_GATEWAY_HOST = "ai-gateway.vercel.sh"; // Vercel 官方网关主机名
+
 // ChatGPT OAuth 通道独占的保留请求头，不允许用户自定义覆盖。
 const CHATGPT_RESERVED_HEADERS = new Set([
   "authorization",
@@ -229,6 +232,16 @@ function read_enabled_record(
   enabled_key: string,
 ): JsonRecord {
   return record[enabled_key] === true ? read_json_record(record[value_key]) : {};
+}
+
+/** 自定义供应商也能直连官方网关，代理地址则依赖供应商标识。 */
+export function requires_jpeg_request_images(
+  model: Readonly<{ provider: string; baseUrl: string }>,
+): boolean {
+  return (
+    model.provider === VERCEL_GATEWAY_PROVIDER ||
+    URL.parse(model.baseUrl)?.hostname === VERCEL_GATEWAY_HOST
+  );
 }
 
 /** ChatGPT OAuth 供应商独占认证头，不允许用户通过自定义请求头覆盖。 */

@@ -37,6 +37,10 @@
   transition: var(--workspace-tools-inset-transition, none);
 }
 
+.agent-page__conversation[hidden] {
+  display: none;
+}
+
 .agent-page__conversation[data-following="true"] {
   overflow-anchor: none;
 }
@@ -378,6 +382,19 @@
   color: var(--muted-foreground);
 }
 
+.agent-process-entry__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  width: 16px;
+  height: 16px;
+}
+
+.agent-process-entry:has(.agent-process-entry__avatar) {
+  grid-template-columns: 16px minmax(0, 1fr) 8px;
+}
+
 .agent-process-entry__content {
   display: flex;
   min-width: 0;
@@ -416,6 +433,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+}
+
+.agent-subagent-view__state {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  padding-right: var(--workspace-tools-inset, 0px);
 }
 
 .agent-thinking-entry__label {
@@ -474,22 +500,6 @@
   color: var(--foreground);
   outline: 1px solid var(--ring);
   outline-offset: -1px;
-}
-
-.agent-status-mark--running {
-  --status-mark-color: var(--primary);
-}
-
-.agent-status-mark--success {
-  --status-mark-color: var(--ui-success);
-}
-
-.agent-status-mark--warning {
-  --status-mark-color: var(--ui-warning);
-}
-
-.agent-status-mark--error {
-  --status-mark-color: var(--ui-failure);
 }
 
 .agent-thinking-entry__content {
@@ -865,11 +875,22 @@
   padding: 6px var(--agent-composer-padding-inline-end, 6px) 5px 12px;
 }
 
-.agent-composer:focus-within {
+.agent-composer[data-disabled="true"] {
+  background: var(--ui-control-disabled-surface);
+  color: var(--ui-control-disabled-foreground);
+}
+
+.agent-composer[data-disabled="true"] .agent-composer__input .cm-editor,
+.agent-composer[data-disabled="true"] .agent-composer__input .cm-content,
+.agent-composer[data-disabled="true"] .agent-composer__input .cm-placeholder {
+  color: var(--ui-control-disabled-foreground);
+}
+
+.agent-composer:not([data-disabled="true"]):focus-within {
   border-color: var(--primary);
 }
 
-.agent-composer:not(.agent-composer--inline):hover::after {
+.agent-composer:not(.agent-composer--inline):not([data-disabled="true"]):hover::after {
   --agent-composer-highlight-colors: #00778f, #008fbd 26%, #6546e8 52%, #c029a5 76%, transparent;
 
   content: "";
@@ -890,7 +911,7 @@
   mask-composite: exclude;
 }
 
-.dark .agent-composer:not(.agent-composer--inline):hover::after {
+.dark .agent-composer:not(.agent-composer--inline):not([data-disabled="true"]):hover::after {
   --agent-composer-highlight-colors: #f0fcff, #48e5ff 26%, #8171ff 52%, #f15ce2 76%, transparent;
 }
 

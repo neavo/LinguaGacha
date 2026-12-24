@@ -63,6 +63,7 @@ describe("AgentWorkspaceRuntimeApi 数据与技能原语", () => {
 
   it("writeChanges 自动创建父目录并支持覆写、追加与空集合", async () => {
     const ws = create_api();
+    expect.assert(ws.writeChanges);
     const target = path.join(directory, ws.contract.changes.items!.updates!.path);
     const first = { item_id: 1, fp: "a", dst: "译" };
     const second = { item_id: 2, fp: "b", dst: "文" };

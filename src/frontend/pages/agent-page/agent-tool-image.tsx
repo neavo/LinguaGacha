@@ -12,6 +12,7 @@ export function AgentToolImage(props: {
   entry_id: string;
   index: number;
   label: string;
+  subagent_id?: string | undefined;
 }): JSX.Element {
   const { blob: api_blob } = useAgentApi();
   const { t } = useI18n();
@@ -28,6 +29,7 @@ export function AgentToolImage(props: {
       chatId: props.chat_id,
       entryId: props.entry_id,
       index: String(props.index),
+      ...(props.subagent_id === undefined ? {} : { subagentId: props.subagent_id }),
     });
     void api_blob(`/api/agent/tool-image?${query}`, controller.signal)
       .then((blob) => {
@@ -44,7 +46,7 @@ export function AgentToolImage(props: {
       controller.abort();
       if (object_url !== null) URL.revokeObjectURL(object_url);
     };
-  }, [api_blob, props.chat_id, props.entry_id, props.index]);
+  }, [api_blob, props.chat_id, props.entry_id, props.index, props.subagent_id]);
 
   /** HTTP 成功仍可能解码失败，内容区与读取失败使用同一恢复路径。 */
   const handle_image_error = (): void => {

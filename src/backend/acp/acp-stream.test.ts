@@ -407,3 +407,42 @@ it("停止轮次会释放尚在等待的 MCP 连接", async () => {
   expect(await reply).toMatchObject({ isError: true });
   expect(f.release).toHaveBeenCalledOnce();
 });
+
+it("工程副本沿用相同的 Pi 会话身份，分叉时只释放副本的进程", async () => {
+  const f = fixture();
+  const context = normalizeContext({ messages: [user("继续")], tools: [echo] });
+  for (const chat of ["original", "copy"]) {
+    const stream = f.streams.stream("DEFAULT", chat, () => Symbol());
+    await stream(model, context, { sessionId: "shared" }).result();
+  }
+  expect(f.release).not.toHaveBeenCalled();
+  await f.streams.close_provider_session("copy", "shared");
+  expect(f.release).toHaveBeenCalledOnce();
+  await f.streams.close_session("original");
+  expect(f.release).toHaveBeenCalledTimes(2);
+});
+
+it("同一对话的子会话独立释放，主会话仍能完成在途请求", async () => {
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<AcpPromptResult>();
+  f.client.start_prompt.mockImplementationOnce((_session, _blocks, _signal, on_chunk) => {
+    queueMicrotask(() => {
+      on_chunk(text("主会话"));
+      started.resolve();
+    });
+    return handle(done.promise);
+  });
+  const stream = f.streams.stream("DEFAULT", "chat", () => Symbol());
+  const run = (sessionId: string) =>
+    stream(model, normalizeContext({ messages: [user(sessionId)], tools: [echo] }), {
+      sessionId,
+    }).result();
+  const parent = run("parent");
+  await started.promise;
+  expect((await run("child")).stopReason).toBe("stop");
+  await f.streams.close_provider_session("chat", "child");
+  expect(f.release).toHaveBeenCalledOnce();
+  done.resolve(finished);
+  expect(await parent).toMatchObject({ stopReason: "stop", content: [text("主会话")] });
+});

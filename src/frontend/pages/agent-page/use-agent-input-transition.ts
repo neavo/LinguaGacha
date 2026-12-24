@@ -16,7 +16,7 @@ type AgentInputTransition = Readonly<{
   composer_slot_ref: RefObject<HTMLDivElement | null>;
   question_ref: RefObject<HTMLDivElement | null>;
   title_ref: RefObject<HTMLHeadingElement | null>;
-  visible_question: AgentPendingQuestion | null;
+  mounted_question: AgentPendingQuestion | null;
   locked: boolean;
 }>;
 
@@ -25,6 +25,7 @@ export function useAgentInputTransition(
   question: AgentPendingQuestion | null,
   composer: RefObject<AgentComposerHandle | null>,
   active_page = true,
+  suppress_question = false,
 ): AgentInputTransition {
   const region_ref = useRef<HTMLDivElement>(null);
   const area_ref = useRef<HTMLDivElement>(null);
@@ -32,9 +33,9 @@ export function useAgentInputTransition(
   const composer_slot_ref = useRef<HTMLDivElement>(null);
   const question_ref = useRef<HTMLDivElement>(null);
   const title_ref = useRef<HTMLHeadingElement>(null);
-  // 离场完成前保留卡片和输入锁，结束后随布局一起恢复输入。
+  // 切入子会话只隐藏提问卡，保留同一问题的自定义回答。正常离场要等动画完成再卸载。
   const [retained_question, set_retained_question] = useState(question);
-  if (active_page && question !== null && question !== retained_question) {
+  if (question !== retained_question && (question !== null || suppress_question || !active_page)) {
     set_retained_question(question);
   }
   const animations_ref = useRef<Animation[]>([]); // 当前过渡统一登记和回收的动画
@@ -49,7 +50,9 @@ export function useAgentInputTransition(
     const panel = question_ref.current;
     if (!region || !area || !status || !composer_slot || !panel) return;
 
-    if (!active_page) {
+    // 主对话离开前台后取消过渡。子会话仍展示共享底栏，需立即恢复输入区布局。
+    if (!active_page || suppress_question) {
+      if (suppress_question) region.dataset.question = "false";
       cancel_animations(animations_ref.current);
       region.style.removeProperty("height");
       delete region.dataset.transitioning;
@@ -107,7 +110,7 @@ export function useAgentInputTransition(
     if (opening && focus_in_input) {
       title_ref.current?.focus({ preventScroll: true });
     }
-    // 首次恢复和未参与布局的页面直接呈现稳定状态。
+    // 首次挂载和回到前台时直接使用最终布局。
     if (!initialized_ref.current || start.region === 0) {
       initialized_ref.current = true;
       finish();
@@ -192,12 +195,12 @@ export function useAgentInputTransition(
       { height: `${end.region}px` },
     ]).onfinish = finish;
     return stop_observing;
-  }, [question, composer, active_page]);
+  }, [question, active_page, suppress_question]);
 
   useEffect(() => {
     if (
       !active_page ||
-      question !== null ||
+      suppress_question ||
       retained_question !== null ||
       !restore_focus_ref.current
     )
@@ -210,7 +213,7 @@ export function useAgentInputTransition(
       composer.current?.focus();
     }
     restore_focus_ref.current = false;
-  }, [question, retained_question, composer, active_page]);
+  }, [retained_question, composer, active_page, suppress_question]);
 
   useLayoutEffect(
     () => () => {
@@ -227,8 +230,8 @@ export function useAgentInputTransition(
     composer_slot_ref,
     question_ref,
     title_ref,
-    visible_question: question ?? retained_question,
-    locked: question !== null || retained_question !== null,
+    mounted_question: retained_question,
+    locked: !suppress_question && retained_question !== null,
   };
 }
 

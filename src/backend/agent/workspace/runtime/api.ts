@@ -18,7 +18,6 @@ type WorkspaceBindings = Readonly<{
   // 手动归还仅用于已完成收尾的资源，其余由宿主随进程树回收。
   acquireResource: (resource: PublicWorkspaceResource) => Promise<() => Promise<void>>;
   emitImage: ReturnType<typeof bind_emit_image>;
-  setDoing: ReturnType<typeof bind_doing>;
 }>;
 
 /** 按契约解析数据集入口路径，避免工作区脚本手工拼接和重复校验。 */
@@ -85,17 +84,17 @@ async function write_changes(
   return lines.length;
 }
 
-/** 装配已初始化的公开能力，冻结 `ws` 外壳以保护绑定关系。 */
+/** 主代理可写入变更并汇报进度，子代理只额外获得专属目录。 */
 export function create_agent_workspace_runtime_api({
   skillDirectories,
-  ...rest
-}: WorkspaceBindings) {
+  ...bindings
+}: WorkspaceBindings & ({ setDoing: ReturnType<typeof bind_doing> } | { workDirectory: string })) {
   return Object.freeze({
-    ...rest,
+    ...bindings,
+    ...("setDoing" in bindings && { writeChanges: write_changes }),
     contract: AGENT_WORKSPACE_CONTRACT,
     readDataset: read_dataset,
     iterDataset: iter_dataset,
-    writeChanges: write_changes,
     skillPath: (name: string, subpath?: string) =>
       resolve_skill_subpath(skillDirectories, name, subpath),
   });

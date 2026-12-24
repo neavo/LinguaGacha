@@ -1,6 +1,5 @@
 export const vi_vn_agent_page = {
   document: {
-    conversation: "Cuộc trò chuyện",
     open: "Mở",
     save_as: "Lưu thành",
   },
@@ -148,6 +147,16 @@ export const vi_vn_agent_page = {
   tool: {
     input: "Đầu vào",
     output: "Đầu ra",
+  },
+  main_agent: "Tác tử chính",
+  subagent: {
+    title: "Tác tử phụ",
+    personas: {
+      yuzu: "Yuzu",
+      serena: "Serena",
+      rin: "Rin",
+      ruri: "Ruri",
+    },
   },
   round: {
     no_message_text: "Không có nội dung tin nhắn",

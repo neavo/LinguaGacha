@@ -1,6 +1,5 @@
 export const en_us_agent_page = {
   document: {
-    conversation: "Conversation",
     open: "Open",
     save_as: "Save as",
   },
@@ -148,6 +147,16 @@ export const en_us_agent_page = {
   tool: {
     input: "Input",
     output: "Output",
+  },
+  main_agent: "Main agent",
+  subagent: {
+    title: "Subagent",
+    personas: {
+      yuzu: "Yuzu",
+      serena: "Serena",
+      rin: "Rin",
+      ruri: "Ruri",
+    },
   },
   round: {
     no_message_text: "No message text",
