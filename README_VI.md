@@ -97,12 +97,14 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261222 v0.153.0
-  - Thiết kế lại quy trình dịch `manga` [#1264](../../issues/1264)
-    - Dịch qua lại giữa mọi ngôn ngữ
-    - Hoàn toàn dựa trên đa phương thức thay vì OCR
-    - Dịch dựa trên việc hiểu nội dung hình ảnh
-  - Sửa lỗi và cải tiến [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
+- 20261224 v0.154.0
+  - Tính năng mới `Tác tử phụ` [#1277](../../issues/1277)
+    - Cải thiện đáng kể tốc độ và chất lượng cho `manga`
+    - Nhiều quy trình nội dung khác sẽ lần lượt được tích hợp
+  - Chế độ `CLI` giờ đây có thể chạy tác vụ `AGENT` [#1272](../../issues/1272)
+    - Cách sử dụng được thiết kế lại hoàn toàn `BREAK CHANGE`
+    - Xem chi tiết tại [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)
+  - Sửa lỗi và cải tiến [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

@@ -100,12 +100,14 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261222 v0.153.0
-  - Redesigned the `manga` translation workflow [#1264](../../issues/1264)
-    - Translate between any languages
-    - Fully multimodal instead of OCR
-    - Translates based on understanding the visual content
-  - Fixes and improvements [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
+- 20261224 v0.154.0
+  - New feature `Subagents` [#1277](../../issues/1277)
+    - Significantly improved speed and quality for `manga`
+    - More content workflows are being integrated progressively
+  - `CLI` mode can now run `AGENT` tasks [#1272](../../issues/1272)
+    - Usage has been completely redesigned `BREAK CHANGE`
+    - See [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN) for details
+  - Fixes and improvements [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\

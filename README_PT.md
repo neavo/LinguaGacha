@@ -100,12 +100,14 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261222 v0.153.0
-  - Fluxo de tradução de `mangá` redesenhado [#1264](../../issues/1264)
-    - Tradução entre quaisquer idiomas
-    - Totalmente multimodal em vez de OCR
-    - Tradução baseada na compreensão do conteúdo visual
-  - Correções e melhorias [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
+- 20261224 v0.154.0
+  - Novo recurso `Subagentes` [#1277](../../issues/1277)
+    - Velocidade e qualidade de `mangá` significativamente melhoradas
+    - Mais fluxos de conteúdo serão integrados em breve
+  - O modo `CLI` agora pode executar tarefas de `AGENT` [#1272](../../issues/1272)
+    - Forma de uso completamente redesenhada `BREAK CHANGE`
+    - Consulte [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN) para mais detalhes
+  - Correções e melhorias [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\
