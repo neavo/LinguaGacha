@@ -12,7 +12,7 @@ import {
   read_image_book,
   select_image_regions,
 } from "@lg/image";
-import { pixels } from "./inference.mjs";
+import { pixels, run_with_webgpu_fallback } from "./inference.mjs";
 
 /** 回填与 QA 都按资产路径和包内行号关联工程快照，行号只在所属资产内唯一。 */
 export function index_project_items(items, assets) {
@@ -39,14 +39,28 @@ function save_book(root, book) {
   }
 }
 
+/** 扫描和编辑会原地写入掩码。每次尝试都从空目录开始，校验成功后再整目录发布。 */
+function publish_directory(output, build) {
+  const target = path.resolve(output);
+  return run_with_webgpu_fallback(async () => {
+    if (existsSync(target)) throw new Error(`Image work directory already exists: ${target}`);
+    const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`);
+    try {
+      const result = await build(stage);
+      renameSync(stage, target);
+      return { directory: target, ...result };
+    } catch (error) {
+      await rm(stage, { recursive: true, force: true });
+      throw error;
+    }
+  });
+}
+
 /** 整册共享识别会话。选字前只生成原稿与候选区域。 */
 export async function scan(sources, directory, device = "auto") {
   if (sources.length === 0) throw new Error("At least one source image is required");
-  const target = path.resolve(directory);
-  if (existsSync(target)) throw new Error("Image work directory already exists");
-  const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`);
-  await mkdir(path.join(stage, "originals"), { recursive: true });
-  try {
+  return publish_directory(directory, async (stage) => {
+    await mkdir(path.join(stage, "originals"), { recursive: true });
     const pageSpecs = [];
     for (const source of sources) {
       const relativePath = source.relativePath.replaceAll("\\", "/");
@@ -65,17 +79,13 @@ export async function scan(sources, directory, device = "auto") {
     }
     const scanned = await pixels("scan", { pages: pageSpecs, output: stage }, device);
     if (scanned.pages.length !== pageSpecs.length) throw new Error("Invalid image scan result");
-    renameSync(stage, target);
     return {
-      directory: target,
       pages: scanned.pages,
       annotatedPages: scanned.annotatedPages,
       sheetCount: scanned.sheetCount,
       ...(scanned.runtime ? { runtime: scanned.runtime } : {}),
     };
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
+  });
 }
 
 /** 查看目标气泡组的 OCR 编号，预览保持整页。 */
@@ -117,29 +127,21 @@ export async function edit_regions(directory, edits, output, options = {}) {
   const previousPackage = path.join(previousRoot, "package");
   read_image_package_manifest(previousPackage); // 提前拦截非法源目录。
 
-  const target = path.resolve(output);
-  if (existsSync(target)) throw new Error("Image package work directory already exists");
-  const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`);
-  const packageDirectory = path.join(stage, "package");
-  try {
-    await mkdir(stage, { recursive: true });
+  return publish_directory(output, async (stage) => {
+    const packageDirectory = path.join(stage, "package");
     await cp(previousPackage, packageDirectory, { recursive: true });
     const partitionFile = path.join(previousRoot, "partitions.json");
     if (existsSync(partitionFile)) copyFileSync(partitionFile, path.join(stage, "partitions.json"));
     const edited = await pixels("edit_regions", { root: packageDirectory, edits }, device);
     const { book } = read_image_package_manifest(packageDirectory); // 合并编辑后校验整包契约与页序。
-    renameSync(stage, target);
     return {
-      directory: target,
       pages: book.pages.length,
       items: select_image_regions(book).size,
       created: edited.created,
       updated: edited.updated,
       ...(edited.runtime ? { runtime: edited.runtime } : {}),
     };
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
+  });
 }
 
 /** 纠正一个气泡组，生成可原子替换的完整资产。 */
@@ -158,14 +160,11 @@ export async function prepare_book(directory, selected, output, options = {}, re
   const correction = repair?.correction;
   const update = repair?.previous;
   const root = path.resolve(directory);
-  const target = path.resolve(output);
-  if (existsSync(target)) throw new Error("Image package work directory already exists");
 
-  const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`);
-  const packageDirectory = path.join(stage, "package");
-  const previousDirectory = update ? path.resolve(update, "package") : undefined;
-  await mkdir(packageDirectory, { recursive: true });
-  try {
+  return publish_directory(output, async (stage) => {
+    const packageDirectory = path.join(stage, "package");
+    const previousDirectory = update ? path.resolve(update, "package") : undefined;
+    await mkdir(packageDirectory, { recursive: true });
     const previous = previousDirectory && read_image_package_manifest(previousDirectory);
     const partitionFile = update && path.resolve(update, "partitions.json");
     const partitions =
@@ -265,16 +264,12 @@ export async function prepare_book(directory, selected, output, options = {}, re
     // 后续局部消字仍可用同一次扫描定位新格。纠错记录留在工作目录。
     if (partitions.length)
       await writeFile(path.join(stage, "partitions.json"), JSON.stringify(partitions));
-    renameSync(stage, target);
     return {
-      directory: target,
       pages: book.pages.length,
       items: select_image_regions(book).size,
       ...(prepared.runtime ? { runtime: prepared.runtime } : {}),
     };
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
+  });
 }
 
 /** 由整泡或子格定位同一组，只改准备目录中的版式。 */

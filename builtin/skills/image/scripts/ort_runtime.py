@@ -209,27 +209,26 @@ def _detect(session, data):
 class VisionRuntime:
     """CPU 线程各自缓存会话，WebGPU 会话串行使用。降级直接复用当前线程池。"""
 
-    def __init__(self, *, models, device, host_dir, ep_cache_dir, workers, send):
+    def __init__(
+        self, *, models, device, host_dir, ep_cache_dir, workers, send, fallback=None
+    ):
         """首次主模型请求才探测设备，纯 CPU 任务无需租约。"""
         self.models = models
         self.device = device
+        self.fallback = fallback  # 原生崩溃后由 Node 传回，沿用进程内降级的回执格式。
         self.host_dir = host_dir
         self.cache_dir = ep_cache_dir
         self.workers = workers
         self.send = send
         self.primary = ThreadPoolExecutor(max_workers=workers)
-        self.light = ThreadPoolExecutor(
-            max_workers=1
-        )  # 轻量笔画分割在独立 CPU 线程执行，避免阻塞主通道。
-        self.cpu = threading.local()  # 主通道工作线程各自的 CPU 会话缓存，随阶段切换释放。
-        self.light_session = None  # 轻量独立单线程专用的 `text_mask` 会话，不受主通道阶段切换影响。
+        self.light = ThreadPoolExecutor(max_workers=1)  # 笔画分割独占一个 CPU 线程。
+        self.cpu = threading.local()  # 主通道按线程缓存 CPU 会话。
+        self.light_session = None  # 主通道切换阶段时保留 `text_mask` 会话。
         self.lock = threading.Lock()
-        self.used_primary = self.used_light = (
-            False  # 常驻进程按命令记录实际用过的通道。
-        )
+        self.used_primary = self.used_light = False  # 按命令记录实际使用的通道。
         self.gpu = None
         self.sessions = {}  # WebGPU 会话只在主通道锁内创建和使用。
-        self.primary_stage = None  # 主通道当前阶段（`"scan"` 或 `"inpaint"`），跨阶段切换时释放旧会话。
+        self.primary_stage = None  # 扫描与修复切换时释放主通道的旧会话。
         self.selection = None  # 进程内只选卡一次，降级后不再探测。
 
     def _fallback(self, stage, error):
@@ -241,14 +240,17 @@ class VisionRuntime:
         self.send(event="log", text=f"WebGPU 不可用，已切换至 CPU（{reason}）")
 
     def _select(self):
-        """租约失败属于宿主错误，不能当作设备故障绕过排队或取消。"""
-        reason = "手动指定"
+        """只在探测期间标记 WebGPU。取得租约后由 Node 跟踪，租约失败直接中止。"""
+        reason = "WebGPU 降级" if self.fallback else "手动指定"
         if self.device == "auto":
+            self.send(event="probe_gpu", active=True)
             try:
                 self.gpu = _probe(self.host_dir, self.cache_dir)
-            except Exception as error:  # noqa: BLE001 可选 EP 的原生异常没有公共基类。
+            except Exception as error:  # noqa: BLE001 可选 EP 的异常没有公共基类。
                 self._fallback("probe", error)
                 return
+            finally:
+                self.send(event="probe_gpu", active=False)
             reason = (
                 "未检测到可用 GPU" if sys.platform == "darwin" else "未检测到独立显卡"
             )
@@ -266,6 +268,8 @@ class VisionRuntime:
             self.send(event="log", text=f"推理设备：WebGPU（{name}{suffix}）")
         else:
             self.selection = {"device": "cpu"}
+            if self.fallback:
+                self.selection["fallback"] = self.fallback
             text = f"推理设备：CPU（{reason}，{self.workers}×{VISION_THREADS} 并发）"
             _debug(text)
             self.send(event="log", text=text)
