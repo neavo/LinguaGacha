@@ -1,3 +1,4 @@
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
 
@@ -203,26 +204,18 @@ export function create_agent_workspace_run_tool(
       }
       if (!outcome.ok) throw outcome.error;
       const { execution, images } = outcome.value;
-      // 原始图像字节走多模态 `output` 返回，结构化 `details` 仅保留轻量路径与尺寸元信息。
-      const result = agent_tool_result({
-        ...execution,
-        ...(images.length === 0
-          ? {}
-          : {
-              images: summarize_images(images),
-            }),
-      });
-      return {
-        ...result,
-        output: [
-          ...result.output,
-          ...images.map(({ image }) => ({
-            type: "image" as const,
-            mimeType: image.mimeType,
-            data: image.data,
-          })),
-        ],
-      };
+      // 结构化回执只保存路径和尺寸，图片字节仅随模型输入交付。
+      if (images.length === 0) return agent_tool_result(execution);
+      const result = agent_tool_result({ ...execution, images: summarize_images(images) });
+      const output: (TextContent | ImageContent)[] = [...result.output];
+      for (const [index, { path, image }] of images.entries()) {
+        // 多图按脚本输出顺序逐张标明路径，避免模型把相邻页面的说明配错。
+        if (images.length > 1) {
+          output.push({ type: "text", text: `[Image ${index + 1}/${images.length}: ${path}]` });
+        }
+        output.push({ type: "image", mimeType: image.mimeType, data: image.data });
+      }
+      return { ...result, output };
     },
   });
 }

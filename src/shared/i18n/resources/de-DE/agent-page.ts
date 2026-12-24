@@ -153,6 +153,7 @@ export const de_de_agent_page = {
     output: "Ausgabe",
   },
   subagent: {
+    title: "Subagent",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

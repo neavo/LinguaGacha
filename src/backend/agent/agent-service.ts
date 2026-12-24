@@ -22,7 +22,7 @@ import type { ModelConfig } from "../../domain/model";
 import type { BatchTranslationSelection } from "../../domain/batch-translation";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
-import type { ConversationId, Storage, ToolExecutionApi } from "@earendil-works/pi-durable";
+import type { Storage, ToolExecutionApi } from "@earendil-works/pi-durable";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { isDeepStrictEqual } from "node:util";
@@ -90,6 +90,7 @@ import {
   pick_subagent_personas,
   subagent_round_entry_id,
   type AgentSubagentToolResult,
+  type AgentSubagentView,
 } from "./agent-subagent";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
 import {
@@ -226,13 +227,17 @@ export class AgentService {
   private readonly log_manager: AgentServiceOptions["logManager"];
   private readonly unsubscribe_skills: () => void;
   private readonly questions: AgentQuestionCoordinator;
+  // 主会话跨轮次复用测速记录，每轮开始和关闭时重置。
   private readonly main_speed: SpeedTrackerSlot = {
     tracker: new AgentTokenSpeed(),
     updated_at: null,
     snapshot: null,
-  }; // 主会话实时测速槽，跨轮次复用并在每轮启动与关闭时重置
+  };
   private readonly subagent_speeds = new Map<string, SpeedTrackerSlot>(); // 仅活跃子代理持有的独立测速槽，结算即释放
-  private readonly published_subagent_metrics = new Map<ConversationId, AgentSubagentMetrics>(); // 仅缓存活跃子代理已广播指标用于变更消重
+  private readonly published_subagent_metrics = new WeakMap<
+    AgentSubagentView,
+    AgentSubagentMetrics
+  >(); // 上次广播的指标随实时视图一起释放
   private run_outputs: AgentRunOutputSnapshot = EMPTY_AGENT_RUN_OUTPUTS; // 冻结映射，仅属运行态；按条目 ID 隔离主控与并发子代理尾行。
   private completed_round: AgentCompletedRoundSnapshot | null = null; // 收尾前暂存结果，随空闲状态一起发布。
   private readonly store: AgentChatStorage;
@@ -485,25 +490,9 @@ export class AgentService {
       usage: chat?.usage ?? EMPTY_AGENT_USAGE,
       tokenSpeed: this.main_speed.snapshot,
       runOutput: this.run_outputs,
-      subagents: this.read_subagents(),
+      subagents: chat?.view.read_subagents(this.run_outputs) ?? EMPTY_AGENT_SUBAGENTS,
       completedRound: this.run === null ? this.completed_round : null,
     };
-  }
-
-  /** 仅在脚本有实时输出时补充摘要，工具名称由时间线提供。 */
-  private read_subagents(): readonly AgentSubagentSummary[] {
-    const chat = this.chat;
-    if (chat === null) return EMPTY_AGENT_SUBAGENTS;
-    if (this.run_outputs === EMPTY_AGENT_RUN_OUTPUTS) return chat.subagents;
-    return chat.subagents.map((item) => {
-      if (item.status !== "running") return item;
-      const tool = chat.view.liveSubagents
-        .get(Number(item.id) as ConversationId)
-        ?.current_running_tool();
-      if (!tool) return item;
-      const line = this.run_outputs[tool.entryId]?.line;
-      return line ? { ...item, activity: `${tool.toolName} · ${line}` } : item;
-    });
   }
 
   /** 按工具条目替换日志尾行，脚本退出时只清除自己的输出。 */
@@ -1734,17 +1723,14 @@ export class AgentService {
   private append_subagent_metrics(changes: AgentChatChange[]): void {
     const view = this.chat?.view;
     if (!view) return;
-    for (const id of this.published_subagent_metrics.keys()) {
-      if (!view.liveSubagents.has(id)) this.published_subagent_metrics.delete(id);
-    }
     for (const [id, child] of view.liveSubagents) {
       const metrics: AgentSubagentMetrics = {
         context: child.context,
         usage: view.read_conversation_usage(id),
         tokenSpeed: this.subagent_speeds.get(child.id)?.snapshot ?? null,
       };
-      if (isDeepStrictEqual(metrics, this.published_subagent_metrics.get(id))) continue;
-      this.published_subagent_metrics.set(id, metrics);
+      if (isDeepStrictEqual(metrics, this.published_subagent_metrics.get(child))) continue;
+      this.published_subagent_metrics.set(child, metrics);
       changes.push({ type: "subagent_metrics", subagentId: child.id, metrics });
     }
   }
@@ -1757,7 +1743,6 @@ export class AgentService {
     const timeline = this.chat?.view.take_change();
     const subagent_deltas = this.chat?.view.take_subagent_changes() ?? [];
     if (force || previous === null || previous.chatId !== fields.chatId || timeline?.replace) {
-      this.published_subagent_metrics.clear();
       this.revision++;
       const event: AgentChatEvent = {
         type: "snapshot_seed",
@@ -1930,7 +1915,6 @@ export class AgentService {
     this.main_speed.updated_at = null;
     this.main_speed.snapshot = null;
     this.subagent_speeds.clear();
-    this.published_subagent_metrics.clear();
     this.run_outputs = EMPTY_AGENT_RUN_OUTPUTS;
     this.completed_round = null;
     try {

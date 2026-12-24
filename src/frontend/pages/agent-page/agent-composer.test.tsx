@@ -185,21 +185,4 @@ describe("AgentComposer", () => {
       await started;
     });
   });
-
-  it("整块禁用态锁定编辑区与全部操作栏（含帮助按钮），同时保留既有草稿文本", async () => {
-    const view = await render({ disabled: false, state: "running" });
-    const editor = get_editor(view);
-    await set_doc(editor, "保留中的主对话草稿");
-
-    await render({ disabled: true, state: "running" });
-    const form = view.querySelector<HTMLFormElement>(".agent-composer")!;
-    expect(form.dataset.disabled).toBe("true");
-    expect(form.querySelector(".agent-composer__editor")?.hasAttribute("inert")).toBe(true);
-    expect(editor.state.readOnly).toBe(true);
-    expect(editor.state.doc.toString()).toBe("保留中的主对话草稿");
-
-    const buttons = [...view.querySelectorAll<HTMLButtonElement>(".agent-composer__footer button")];
-    expect(buttons.length).toBeGreaterThan(0);
-    expect(buttons.every((button) => button.disabled)).toBe(true);
-  });
 });

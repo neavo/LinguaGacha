@@ -174,6 +174,9 @@ it("`subagent` 工具行展示运行动态，点击直达对应子会话", async
       <AgentToolEntryButton entry={entry} on_open={on_open} on_open_subagent={on_open_subagent} />
     </AgentChatStoreContext.Provider>,
   );
+  const expected_label = "agent_page.subagent.title · agent_page.subagent.personas.yuzu";
+  expect(view.querySelector(".agent-process-entry__label")?.textContent).toBe(expected_label);
+  expect(view.querySelector("button")?.getAttribute("aria-label")).toBe(expected_label);
   expect(view.querySelector(".agent-process-entry__detail")?.textContent).toContain("检索中");
   await act(async () => view.querySelector<HTMLButtonElement>("button")!.click());
   expect(on_open_subagent).toHaveBeenCalledExactlyOnceWith({ id: "7", persona: "yuzu" });

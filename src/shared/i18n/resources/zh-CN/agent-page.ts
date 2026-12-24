@@ -143,6 +143,7 @@ export const zh_cn_agent_page = {
     output: "输出",
   },
   subagent: {
+    title: "子代理",
     personas: {
       yuzu: "柚子",
       serena: "瑟蕾娜",

@@ -20,12 +20,7 @@ import {
 } from "react";
 import { Check, CircleAlert, Copy, GitFork, Pencil } from "lucide-react";
 
-import type {
-  AgentEntry,
-  AgentEntryStatus,
-  AgentAssistantMessagePart,
-  AgentSkillSnapshot,
-} from "@shared/agent";
+import type { AgentEntry, AgentEntryStatus, AgentSkillSnapshot } from "@shared/agent";
 import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -223,15 +218,12 @@ const AgentRoundItem = memo(function AgentRoundItem(
     />
   );
   if (entry.kind !== "assistant_message") return view;
-  const editable =
-    props.revisionAvailable &&
+  // 只有最新且包含可见正文的回复才有修订或分叉入口。
+  const latest_text =
     entry.id === props.latestAssistantId &&
     entry.parts.some((part) => part.kind === "text" && part.text.trim() !== "");
-  const forkable =
-    entry.id === props.latestAssistantId &&
-    entry.status !== "running" &&
-    props.on_fork !== undefined &&
-    entry.parts.some((part) => part.kind === "text" && part.text.trim() !== "");
+  const editable = props.revisionAvailable && latest_text;
+  const forkable = latest_text && entry.status !== "running" && props.on_fork !== undefined;
   const entry_editor = editable ? (props.render_entry_editor?.(entry) ?? null) : null;
   return (
     <AgentMessageFrame
@@ -281,7 +273,7 @@ export function AgentMessageActions(props: {
   t: Translate;
   disabled?: boolean | undefined; // 仅控制修订按钮可用性，纯复制入口可省略
   on_edit?: ((entry: UserEntry | AssistantEntry) => void) | undefined;
-}): JSX.Element {
+}): JSX.Element | null {
   const copy_text = get_agent_copy_text(props.entry);
   const can_copy = copy_text.trim() !== "";
 
@@ -304,6 +296,8 @@ export function AgentMessageActions(props: {
       (error: unknown) => push_error_toast(props.t("app.feedback.copy_failed"), error),
     );
   };
+  // 只读子会话仅提供复制，纯思考消息不占用操作栏。
+  if (!can_copy && !props.on_edit && !props.on_fork) return null;
   const copy_label_key =
     copy_state === "copied" ? "agent_page.action.copied" : "agent_page.action.copy";
   const CopyIcon = copy_state === "copied" ? Check : Copy;
@@ -355,9 +349,7 @@ export function AgentMessageActions(props: {
 function get_agent_copy_text(entry: UserEntry | AssistantEntry): string {
   if (entry.kind === "user_message") return entry.text;
   return entry.parts
-    .filter(
-      (part): part is Extract<AgentAssistantMessagePart, { kind: "text" }> => part.kind === "text",
-    )
+    .filter((part) => part.kind === "text")
     .map((part) => part.text)
     .join("\n\n");
 }

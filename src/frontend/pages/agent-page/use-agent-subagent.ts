@@ -7,30 +7,23 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type {
-  AgentChatModelBinding,
-  AgentContextSnapshot,
-  AgentTokenSpeedSnapshot,
-  AgentUsageSnapshot,
-} from "@shared/agent";
+import type { AgentTokenSpeedSnapshot } from "@shared/agent";
 import type { AgentSubagentMetrics, AgentSubagentSnapshot } from "@shared/agent-subagent";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
   AgentChatStoreContext,
+  same_model_metrics,
+  same_token_speed,
+  type AgentModelMetrics,
   type AgentSubagentStreamEvent,
 } from "@frontend/app/session/agent/agent-chat-context";
 import { AgentTimelineStore } from "@frontend/app/session/agent/agent-timeline-store";
 
 type SubagentLoadState = "loading" | "ready" | "error";
 
-/** 低频指标与加载态切片，仅在模型、上下文、累计用量或加载状态变化时触发底栏重渲染。 */
-type SubagentSessionState = Readonly<{
-  load_state: SubagentLoadState;
-  model: AgentChatModelBinding | null;
-  context: AgentContextSnapshot;
-  usage: AgentUsageSnapshot;
-}>;
+/** 首次加载和重试期间保留底栏指标，实时速度由回合单独订阅。 */
+type SubagentSessionState = AgentModelMetrics & Readonly<{ load_state: SubagentLoadState }>;
 
 /** 同一份子会话供时间线和底栏读取，切换身份后一起释放。 */
 export type AgentSubagentSession = SubagentSessionState &
@@ -102,25 +95,17 @@ export class AgentSubagentSessionStore {
     this.apply_metrics(metrics, snapshot.model);
   }
 
-  /** 高频指标只在上下文、用量或模型实际变化时通知共享底栏。 */
+  /** 按订阅范围分别发布底栏指标和实时速度。 */
   public apply_metrics(metrics: AgentSubagentMetrics, model = this.state.model): void {
     const { context, usage, tokenSpeed } = metrics;
-    const previous = this.state;
-    if (
-      previous.load_state !== "ready" ||
-      previous.model?.id !== model?.id ||
-      previous.model?.thinkingLevel !== model?.thinkingLevel ||
-      previous.context.tokens !== context.tokens ||
-      previous.context.compactable !== context.compactable ||
-      previous.usage.input !== usage.input ||
-      previous.usage.output !== usage.output ||
-      previous.usage.cacheRead !== usage.cacheRead ||
-      previous.usage.cacheWrite !== usage.cacheWrite
-    ) {
-      this.state = { load_state: "ready", model, context, usage };
+    const next = { load_state: "ready", model, context, usage } as const;
+    if (this.state.load_state !== "ready" || !same_model_metrics(this.state, next)) {
+      this.state = next;
       this.emit_state();
     }
-    this.set_token_speed(tokenSpeed);
+    if (same_token_speed(tokenSpeed, this.token_speed)) return;
+    this.token_speed = tokenSpeed;
+    for (const listener of this.speed_listeners) listener();
   }
 
   /** 流式更新只通知对应切片。 */
@@ -137,17 +122,6 @@ export class AgentSubagentSessionStore {
   private apply_entries(event: Exclude<SubagentChange, { type: "subagent_metrics" }>): void {
     if (event.type === "subagent_entries_replace") this.timeline.replace(event.entries);
     else this.timeline.update([event.entry]);
-  }
-
-  /** 按回合与数值去重更新实时速度切片，避免重复广播相同速度。 */
-  private set_token_speed(next: AgentTokenSpeedSnapshot): void {
-    if (
-      next?.roundId === this.token_speed?.roundId &&
-      next?.tokensPerSecond === this.token_speed?.tokensPerSecond
-    )
-      return;
-    this.token_speed = next;
-    for (const listener of this.speed_listeners) listener();
   }
 
   /** 通知所有低频状态切片订阅者重新读取快照。 */

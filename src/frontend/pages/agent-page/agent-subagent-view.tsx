@@ -101,13 +101,10 @@ const SubagentEntryRow = memo(function SubagentEntryRow(props: {
     return <AgentToolEntryButton entry={entry} on_open={() => props.on_open_tool(entry.id)} />;
   }
   if (entry.kind === "assistant_message") {
-    const can_copy =
-      entry.status !== "running" &&
-      entry.parts.some((part) => part.kind === "text" && part.text.trim() !== "");
     return (
       <AgentMessageFrame
         role="assistant"
-        actions={can_copy ? <AgentMessageActions entry={entry} t={t} /> : null}
+        actions={entry.status !== "running" ? <AgentMessageActions entry={entry} t={t} /> : null}
       >
         <AgentAssistantMessage
           entry={entry}

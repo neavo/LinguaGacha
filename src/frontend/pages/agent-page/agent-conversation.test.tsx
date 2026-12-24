@@ -357,20 +357,18 @@ describe("AgentConversation", () => {
       container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
     }
-    const content = (
-      <ProjectLifecycleContext value={lifecycle}>
-        <AgentConversation active={active} active_subagent_id={extra.active_subagent_id ?? null} />
-      </ProjectLifecycleContext>
-    );
     await act(async () =>
       root?.render(
         <StrictMode>
           <TooltipProvider>
-            {extra.chat_store ? (
-              <AgentChatStoreContext value={extra.chat_store}>{content}</AgentChatStoreContext>
-            ) : (
-              content
-            )}
+            <AgentChatStoreContext value={extra.chat_store ?? null}>
+              <ProjectLifecycleContext value={lifecycle}>
+                <AgentConversation
+                  active={active}
+                  active_subagent_id={extra.active_subagent_id ?? null}
+                />
+              </ProjectLifecycleContext>
+            </AgentChatStoreContext>
           </TooltipProvider>
         </StrictMode>,
       ),
@@ -1072,17 +1070,14 @@ describe("AgentConversation", () => {
     });
 
     // 子会话复用底栏，主对话和草稿仍保持挂载。
-    const sections = [...view.querySelectorAll<HTMLElement>("section.agent-page__conversation")];
-    expect(sections).toHaveLength(2);
-    expect(sections[0]!.hidden).toBe(true);
-    expect(sections[1]!.hidden).toBe(false);
-
     expect(view.querySelector(".agent-doing")).toBeNull();
     const bottom = view.querySelector<HTMLElement>(".agent-page__bottom-region")!;
     expect(bottom.dataset.question).toBe("false");
     const composer = view.querySelector<HTMLFormElement>(
       ".agent-page__composer-slot .agent-composer",
     )!;
+    expect(composer.querySelector(".agent-composer__editor")?.hasAttribute("inert")).toBe(true);
+    expect(composer.querySelector(".agent-composer__footer button:enabled")).toBeNull();
     expect(get_editor(composer).state.readOnly).toBe(true);
     expect(get_editor(composer).state.doc.toString()).toBe("主对话未发草稿");
     const model_trigger = composer.querySelector<HTMLButtonElement>(
@@ -1095,9 +1090,9 @@ describe("AgentConversation", () => {
     await render_page(question, true, { chat_store });
     expect(answer().value).toBe("按章节处理");
     expect(queue_editor().state.doc.toString()).toBe("编辑中排队");
-    expect(view.querySelectorAll("section.agent-page__conversation")).toHaveLength(1);
+    expect(view.textContent).not.toContain("子代理任务指令");
     expect(view.querySelector(".agent-doing")?.textContent).toContain("主对话任务阶段");
     expect(bottom.dataset.question).toBe("true");
-    expect(composer.dataset.disabled).toBeUndefined();
+    expect(get_editor(composer).state.doc.toString()).toBe("主对话未发草稿");
   });
 });

@@ -452,7 +452,7 @@ it("子代理按批内顺序发布，父任务停止和分支切换后按角色�
     ],
   });
   view.refresh(cid(), state);
-  const before = view.subagents;
+  const before = view.read_subagents({});
   expect(before).toMatchObject([
     { id: "11", persona: "serena", status: "success", endedAt: 80 },
     { id: "10", persona: "ruri", status: "stopped", endedAt: null },
@@ -497,7 +497,7 @@ it("子代理按批内顺序发布，父任务停止和分支切换后按角色�
     }),
   );
   view.refresh(cid(), state);
-  expect(view.subagents).toMatchObject([
+  expect(view.read_subagents({})).toMatchObject([
     { id: "12", persona: "serena", status: "running" },
     before[1]!,
   ]);
@@ -507,6 +507,6 @@ it("子代理按批内顺序发布，父任务停止和分支切换后按角色�
   ] as const) {
     view.conversations.set(branch, { id: branch, parent: { conversationId: cid(), at: eid(at) } });
     view.refresh(branch, state);
-    expect(view.subagents).toEqual(expected);
+    expect(view.read_subagents({})).toEqual(expected);
   }
 });

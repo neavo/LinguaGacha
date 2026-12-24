@@ -150,6 +150,7 @@ export const en_us_agent_page = {
     output: "Output",
   },
   subagent: {
+    title: "Subagent",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

@@ -1,10 +1,4 @@
-import {
-  ToolTask,
-  type CommitPublication,
-  type ConversationId,
-  type EntryId,
-  type EntryRecord,
-} from "@earendil-works/pi-durable";
+import { type ConversationId, type EntryId, type EntryRecord } from "@earendil-works/pi-durable";
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import { is_model_thinking_level } from "../../domain/model";
 import type {
@@ -17,7 +11,7 @@ import {
   type AgentSubagentPersonaId,
 } from "../../shared/agent-subagent";
 import { read_agent_chat_context } from "./agent-chat-context";
-import { AgentTimeline, type StartedToolTask } from "./agent-timeline";
+import { AgentTimeline } from "./agent-timeline";
 
 export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start"; // 子会话首条持久化条目类型，用于重启与分叉重建关联
 export const AGENT_SUBAGENT_END_ENTRY_KIND = "linguagacha.subagent.end"; // 子会话结束时落盘的终态与均速条目，不修改主会话 AgentChatDoc
@@ -195,25 +189,10 @@ export class AgentSubagentView extends AgentTimeline {
     });
   }
 
-  /** 同一提交中的记录可能乱序，先按身份补齐消息，再公开已启动的工具。 */
-  public observe(publication: CommitPublication): StartedToolTask[] {
-    const started: StartedToolTask[] = [];
-    const pending: EntryRecord[] = [];
-    for (const change of publication.changes) {
-      if (change.type !== "entry" && change.type !== "task") continue;
-      if (change.value.conversationId !== this.conversationId) continue;
-      if (change.type === "entry") {
-        pending.push(change.value);
-      } else if (change.value.kind === ToolTask.definition.name) {
-        const task = this.observe_tool(change.value);
-        if (task !== undefined) started.push(task);
-      }
-    }
-    for (const record of pending.sort((a, b) => a.id - b.id)) {
-      this.read_record(record);
-    }
+  /** 同批记录可能乱序。工具声明和回执按条目顺序配对后，再补上仍在运行的工具。 */
+  public apply_entries(entries: EntryRecord[]): void {
+    for (const record of entries.sort((a, b) => a.id - b.id)) this.read_record(record);
     this.read_active_tools();
-    return started;
   }
 
   /** 只在上下文贡献变化时重新计量，委派和结算记录单独处理。 */

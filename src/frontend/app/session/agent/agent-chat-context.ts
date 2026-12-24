@@ -14,15 +14,17 @@ import type {
   AgentTimelineSlice,
 } from "./agent-chat-store";
 
+export { same_model_metrics, same_token_speed } from "./agent-chat-store";
 export type {
+  AgentInputState,
+  AgentModelMetrics,
   AgentCommand,
   AgentSubagentStreamEvent,
   AgentTransportState,
 } from "./agent-chat-store";
-export type { AgentInputState } from "./agent-chat-store";
 
-export const AgentChatStoreContext = createContext<AgentChatStore | null>(null);
-const unscoped_agent_api = createAgentApi();
+export const AgentChatStoreContext = createContext<AgentChatStore | null>(null); // 当前工程的 Agent 会话共享存储上下文
+const unscoped_agent_api = createAgentApi(); // 无工程上下文时使用的兜底无作用域 API 客户端
 
 /** 工作区的预览和上传沿用对话 Store 绑定的工程。 */
 export function useAgentApi(): ReturnType<typeof createAgentApi> {

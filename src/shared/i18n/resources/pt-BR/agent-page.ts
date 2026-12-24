@@ -152,6 +152,7 @@ export const pt_br_agent_page = {
     output: "Saída",
   },
   subagent: {
+    title: "Subagente",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

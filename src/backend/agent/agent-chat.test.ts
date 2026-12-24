@@ -506,7 +506,7 @@ it("子会话隔离指令和工具，长回执保存全文，SQLite 重开后可
   // 入口首次可见时立即打开，启动中的子会话不能被当作缺少终态的历史任务。
   let initial: ReturnType<AgentChat["read_subagent_snapshot"]> | undefined;
   first.onChange.mockImplementation(() => {
-    const child = first.chat.subagents[0];
+    const child = first.chat.view.read_subagents({})[0];
     if (child) initial ??= first.chat.read_subagent_snapshot("subagent", child.id);
   });
   let restored: Awaited<ReturnType<typeof open>> | undefined;
@@ -545,7 +545,7 @@ it("子会话隔离指令和工具，长回执保存全文，SQLite 重开后可
     expect(Buffer.byteLength(report.result)).toBeLessThanOrEqual(AGENT_SUBAGENT_RESULT_MAX_BYTES);
     expect(fs.readFileSync(path.join(path.dirname(file), report.result_file!), "utf8")).toBe(text);
 
-    const summaries = first.chat.subagents;
+    const summaries = first.chat.view.read_subagents({});
     const { id } = summaries[0]!;
     const snapshot = await first.chat.read_subagent_snapshot("subagent", id);
     const tool = snapshot.entries.find((entry) => entry.kind === "tool_call")!;
@@ -561,7 +561,7 @@ it("子会话隔离指令和工具，长回执保存全文，SQLite 重开后可
     store = database.open_agent_store(file);
     restored = await open(store);
     expect(restored.chat.usage).toEqual(usage);
-    expect(restored.chat.subagents).toEqual(summaries);
+    expect(restored.chat.view.read_subagents({})).toEqual(summaries);
     expect(await restored.chat.read_subagent_snapshot("subagent", id)).toEqual(snapshot);
     expect(await restored.chat.read_subagent_tool_image(id, tool.id, 0)).toEqual(image);
 
@@ -570,7 +570,7 @@ it("子会话隔离指令和工具，长回执保存全文，SQLite 重开后可
     await restored.chat.configure(restored.provider.getModel(), "off");
     restored.provider.setResponses([fauxAssistantMessage("完成")]);
     await talk(restored.chat, "追问");
-    expect(restored.chat.subagents).toEqual(summaries);
+    expect(restored.chat.view.read_subagents({})).toEqual(summaries);
   } finally {
     await first.close();
     await restored?.close();

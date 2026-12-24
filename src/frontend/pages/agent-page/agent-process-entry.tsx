@@ -48,7 +48,7 @@ export function AgentToolEntryButton(props: {
   return <AgentRegularToolEntry entry={props.entry} on_open={props.on_open} />;
 }
 
-/** 子代理工具行展示角色头像、本地化名字与当前步骤，点击直达只读子代理视图。 */
+/** 子代理工具行展示角色头像、类型前缀、本地化名字与当前步骤，点击直达只读子代理视图。 */
 function AgentSubagentToolEntry(props: {
   entry: AgentToolEntry;
   subagent: AgentSubagentIdentity;
@@ -59,7 +59,7 @@ function AgentSubagentToolEntry(props: {
   const subagent_activity = useAgentSubagentActivity(
     props.entry.status === "running" ? props.subagent.id : undefined,
   );
-  const label = t(`agent_page.subagent.personas.${props.subagent.persona}`);
+  const label = `${t("agent_page.subagent.title")} · ${t(`agent_page.subagent.personas.${props.subagent.persona}`)}`;
   return (
     <AgentProcessEntry
       leading={

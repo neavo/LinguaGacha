@@ -150,6 +150,7 @@ export const vi_vn_agent_page = {
     output: "Đầu ra",
   },
   subagent: {
+    title: "Tác tử phụ",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

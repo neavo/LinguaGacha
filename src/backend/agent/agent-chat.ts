@@ -65,11 +65,7 @@ import type {
   AgentUsageSnapshot,
   AgentEntryStatus,
 } from "../../shared/agent";
-import type {
-  AgentSubagentPersonaId,
-  AgentSubagentSnapshot,
-  AgentSubagentSummary,
-} from "../../shared/agent-subagent";
+import type { AgentSubagentPersonaId, AgentSubagentSnapshot } from "../../shared/agent-subagent";
 import type { RuntimeLease } from "../runtime-operation-gate";
 import { NO_MODEL_REQUIRED } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
@@ -336,10 +332,6 @@ export class AgentChat {
   /** 按需取得公开历史，日常增量由投影直接发布。 */
   public get entries(): AgentEntry[] {
     return this.view.entries;
-  }
-  /** 供主会话快照读取当前分支的角色摘要。 */
-  public get subagents(): AgentSubagentSummary[] {
-    return this.view.subagents;
   }
   public context: AgentContextSnapshot = { tokens: null, compactable: false };
   /** 读取全部分支与子会话累计消耗，修订历史仍保留已发生用量。 */
@@ -764,20 +756,26 @@ export class AgentChat {
     return this.model;
   }
 
+  /** 主分支恢复和子会话详情都按提交顺序读取，确保工具声明先于回执。 */
+  private scan_entries(
+    conversationId: ConversationId,
+    accept: (entry: EntryRecord) => void,
+  ): Promise<void> {
+    return scan_records(
+      (cursor) =>
+        this.options.storage.scanEntries(
+          { conversationId, order: "ascending" },
+          RESTORE_SCAN_PAGE_SIZE,
+          cursor,
+          BACKGROUND_CONTEXT,
+        ),
+      accept,
+    );
+  }
+
   /** 历史读取和实时提交使用同一缓存及投影。订阅本身不会回放旧记录。 */
   private async restore_records(): Promise<Conversation | undefined> {
     const storage = this.options.storage;
-    const restore = async <T>(
-      read: (cursor: Cursor | undefined) => Promise<Page<T, Cursor>>,
-      accept: (record: T) => void,
-    ): Promise<void> => {
-      let cursor: Cursor | undefined;
-      do {
-        const page = await read(cursor);
-        for (const record of page.items) accept(record);
-        cursor = page.next;
-      } while (cursor !== undefined);
-    };
     this.state =
       (await this.harness.snapshot(AgentChatDoc, this.options.documentKey, BACKGROUND_CONTEXT)) ??
       AgentChatDoc.definition.initial(null);
@@ -786,7 +784,7 @@ export class AgentChat {
     const conversation = await this.harness.conversation(active, BACKGROUND_CONTEXT);
     if (conversation === undefined) throw new AppError("file.invalid_structure");
     const candidates = new Map<ConversationId, ConversationRecord>();
-    await restore(
+    await scan_records(
       (cursor) => storage.scanConversations({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
       (record) => candidates.set(record.id, record),
     );
@@ -811,14 +809,14 @@ export class AgentChat {
         subagentIds.push(record.id);
       }
     }
-    await restore(
+    await scan_records(
       (cursor) => storage.scanSubmissions({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
       (record) => {
         if (this.view.conversations.has(record.conversationId))
           this.view.submissions.set(record.id, record);
       },
     );
-    await restore(
+    await scan_records(
       (cursor) =>
         storage.scanTasks(
           { kind: CompactionTask.definition.name },
@@ -831,16 +829,7 @@ export class AgentChat {
           this.view.compactions.set(record.id, record);
       },
     );
-    await restore(
-      (cursor) =>
-        storage.scanEntries(
-          { conversationId: active },
-          RESTORE_SCAN_PAGE_SIZE,
-          cursor,
-          BACKGROUND_CONTEXT,
-        ),
-      (record) => this.view.records.set(record.id, record),
-    );
+    await this.scan_entries(active, (record) => this.view.records.set(record.id, record));
     // 历史子代理只扫描首条起始元数据与末条终态条目，完整正文留到用户点击时按需读取。
     for (const subId of subagentIds) {
       const first = await storage.scanEntries(
@@ -1567,17 +1556,7 @@ export class AgentChat {
     const start = this.view.subagentStarts.get(conversationId);
     if (!start) return undefined;
     const records: EntryRecord[] = [];
-    let cursor: Cursor | undefined;
-    do {
-      const page = await this.options.storage.scanEntries(
-        { conversationId, order: "ascending" },
-        RESTORE_SCAN_PAGE_SIZE,
-        cursor,
-        BACKGROUND_CONTEXT,
-      );
-      records.push(...page.items);
-      cursor = page.next;
-    } while (cursor !== undefined);
+    await this.scan_entries(conversationId, (record) => records.push(record));
     const view = new AgentSubagentView(conversationId, start);
     view.load_records(records);
     return view;
@@ -1872,6 +1851,19 @@ export class AgentChat {
           }),
     });
   }
+}
+
+/** 按存储游标逐页消费历史，避免主会话和子会话各自维护翻页逻辑。 */
+async function scan_records<T>(
+  read: (cursor: Cursor | undefined) => Promise<Page<T, Cursor>>,
+  accept: (record: T) => void,
+): Promise<void> {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await read(cursor);
+    for (const record of page.items) accept(record);
+    cursor = page.next;
+  } while (cursor !== undefined);
 }
 
 /** 校验并解析子代理路由传入的正整数会话身份。 */

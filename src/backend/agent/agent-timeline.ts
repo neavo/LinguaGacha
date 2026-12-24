@@ -86,8 +86,8 @@ export class AgentTimeline {
     this.sort_order();
   }
 
-  /** 同一任务只交付首次启动，终态由工具回执决定。 */
-  protected observe_tool({
+  /** 调用方按会话分发 `ToolTask`。只记录首次启动，终态由工具回执决定。 */
+  public observe_tool({
     id,
     startedAt,
     state,

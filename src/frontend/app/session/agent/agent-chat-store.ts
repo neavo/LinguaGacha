@@ -70,6 +70,27 @@ export type AgentControlsSlice = Readonly<{
   command: AgentCommand;
 }>;
 
+export type AgentModelMetrics = Pick<AgentControlsSlice, "model" | "context" | "usage">; // 主对话与子会话底栏共用的低频模型/用量切片
+
+/** 主对话和子会话共用底栏。重复快照沿用原引用，测速变化只通知回合内的数字。 */
+export function same_model_metrics(a: AgentModelMetrics, b: AgentModelMetrics): boolean {
+  return (
+    a.model?.id === b.model?.id &&
+    a.model?.thinkingLevel === b.model?.thinkingLevel &&
+    a.context.tokens === b.context.tokens &&
+    a.context.compactable === b.context.compactable &&
+    a.usage.input === b.usage.input &&
+    a.usage.output === b.usage.output &&
+    a.usage.cacheRead === b.usage.cacheRead &&
+    a.usage.cacheWrite === b.usage.cacheWrite
+  );
+}
+
+/** 相同速度也可能来自新回合，比较时必须包含回合身份。 */
+export function same_token_speed(a: AgentTokenSpeedSnapshot, b: AgentTokenSpeedSnapshot): boolean {
+  return a?.roundId === b?.roundId && a?.tokensPerSecond === b?.tokensPerSecond;
+}
+
 export type AgentQueueSlice = Readonly<{ inputQueue: AgentInputQueueSnapshot }>;
 export type AgentSkillsSlice = Readonly<{ skills: readonly AgentSkillSnapshot[] }>;
 
@@ -142,10 +163,10 @@ const EMPTY_SKILLS: AgentSkillsSlice = { skills: [] };
 
 /** renderer 侧唯一 Agent 会话镜像。后端事实经 `revision` 校验进入切片，提问倒计时独立发布。 */
 export class AgentChatStore {
-  private chat_id: string | null = null;
-  private token_speed: AgentTokenSpeedSnapshot = null;
-  private run_output: AgentRunOutputSnapshot = {};
-  private subagents: readonly AgentSubagentSummary[] = [];
+  private chat_id: string | null = null; // 当前工程活动对话身份，切换时重置草稿与待确认输入
+  private token_speed: AgentTokenSpeedSnapshot = null; // 主对话独立测速切片，高频刷新不触发控制区重绘
+  private run_output: AgentRunOutputSnapshot = {}; // 按工具条目隔离并行脚本的输出
+  private subagents: readonly AgentSubagentSummary[] = []; // 只保留入口摘要，详情由当前视口按需读取
   public readonly timeline = new AgentTimelineStore();
   private batching = false; // 快照与增量批次共用的跨切片通知屏障
   private readonly pendingSlices = new Set<StoreSlice>(); // 每个切片在批次结束时只通知一次
@@ -417,18 +438,11 @@ export class AgentChatStore {
     const next = { ...this.controls, ...patch };
     if (
       next.state === this.controls.state &&
-      next.model?.id === this.controls.model?.id &&
-      next.model?.thinkingLevel === this.controls.model?.thinkingLevel &&
+      same_model_metrics(next, this.controls) &&
       next.doing === this.controls.doing &&
       next.pendingQuestion === this.controls.pendingQuestion &&
       next.completedRound?.roundId === this.controls.completedRound?.roundId &&
       next.completedRound?.exported === this.controls.completedRound?.exported &&
-      next.context.tokens === this.controls.context.tokens &&
-      next.context.compactable === this.controls.context.compactable &&
-      next.usage.input === this.controls.usage.input &&
-      next.usage.output === this.controls.usage.output &&
-      next.usage.cacheRead === this.controls.usage.cacheRead &&
-      next.usage.cacheWrite === this.controls.usage.cacheWrite &&
       next.transport === this.controls.transport &&
       next.command === this.controls.command
     ) {
@@ -571,11 +585,7 @@ export class AgentChatStore {
 
   /** 快照恢复与增量事件按回合身份和数值去重，保留切片引用稳定性。 */
   private set_token_speed(speed: AgentTokenSpeedSnapshot): void {
-    if (
-      speed?.roundId === this.token_speed?.roundId &&
-      speed?.tokensPerSecond === this.token_speed?.tokensPerSecond
-    )
-      return;
+    if (same_token_speed(speed, this.token_speed)) return;
     this.token_speed = speed;
     this.emit("speed");
   }
