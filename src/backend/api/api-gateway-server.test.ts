@@ -268,7 +268,7 @@ describe("ApiGatewayServer", () => {
     };
     const gateway = new ApiGatewayServer({
       backendServices: backend_services,
-      personalityService: { read: vi.fn(), save: vi.fn() },
+      systemSkillsService: { read: vi.fn(), save: vi.fn() },
       skillsService,
       eventStream: new ApiStreamHub(),
     });

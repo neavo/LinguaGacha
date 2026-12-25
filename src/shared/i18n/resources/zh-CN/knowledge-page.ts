@@ -3,7 +3,8 @@ export const zh_cn_knowledge_page = {
   user: "用户技能",
   knowledge: "工程知识",
   readonly: "只读",
-  personality_description: "智能助手的角色设定",
+  personality_description: "智能助手的角色设定，跨工程全局生效",
+  instruction_description: "智能助手的自定义指令，跨工程全局生效",
   install: {
     title: "安装指南",
     description: "将技能链接发送给 AGENT，并告诉它「请帮我安装这个技能」",

@@ -548,21 +548,24 @@ describe("GuiBackendBootstrap 集成", () => {
       fs.writeFileSync(path.join(game, "img/a.png_"), encrypted_media(png_fixture()));
 
       const committed = Promise.withResolvers<void>();
+      const stopping = Promise.withResolvers<void>();
       const cleanup = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      const orig_rename = NativeFs.prototype.rename;
+      const orig_rename = NativeFs.prototype.rename_async;
       const orig_remove = NativeFs.prototype.remove_async;
-      vi.spyOn(NativeFs.prototype, "rename").mockImplementation(function (
+      vi.spyOn(NativeFs.prototype, "rename_async").mockImplementation(async function (
         this: NativeFs,
         from,
         to,
+        opts,
       ) {
-        orig_rename.call(this, from, to);
+        await orig_rename.call(this, from, to, opts);
         if (
           from.startsWith(path.join(game, ".tmp", "writing") + path.sep) &&
           to === path.join(game, "img", "a.png")
         ) {
           committed.resolve();
+          await stopping.promise;
         }
       });
       vi.spyOn(NativeFs.prototype, "remove_async").mockImplementation(async function (
@@ -602,6 +605,7 @@ describe("GuiBackendBootstrap 集成", () => {
         const closing = bootstrap.stop().then(() => {
           stopped = true;
         });
+        stopping.resolve();
         await cleanup.promise;
         expect(stopped).toBe(false);
         expect(fs.readFileSync(path.join(game, "data/System.json"), "utf8")).toBe(original);
@@ -613,6 +617,7 @@ describe("GuiBackendBootstrap 集成", () => {
         expect(bootstrap.isStopped()).toBe(true);
         expect(fs.existsSync(path.join(game, ".tmp"))).toBe(false);
       } finally {
+        stopping.resolve();
         release.resolve();
         await bootstrap.stop();
       }
@@ -620,7 +625,7 @@ describe("GuiBackendBootstrap 集成", () => {
     15000,
   );
 
-  it("技能管理与人格配置在有无工程间共用同名覆盖、启停、排序与文件编辑", async () => {
+  it("技能管理与系统设定配置在有无工程间共用同名覆盖、启停、排序与文件编辑", async () => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-skills-gateway-"));
     const options = create_options(temp.path);
     const paths = new AppPathService({
@@ -689,6 +694,16 @@ describe("GuiBackendBootstrap 集成", () => {
       expect(
         (await ok_post("/api/agent/personality/save", { revision: p1.revision, body: null })).body,
       ).toBe("Test personality.");
+      const i0 = await ok_post("/api/agent/instruction/read", {});
+      expect(i0.body).toBe("");
+      const i1 = await ok_post("/api/agent/instruction/save", {
+        revision: i0.revision,
+        body: "Custom instruction",
+      });
+      expect(i1.body).toBe("Custom instruction");
+      expect(
+        (await ok_post("/api/agent/instruction/save", { revision: i1.revision, body: null })).body,
+      ).toBe("");
       await ok_post("/api/skills/delete", { source: "user", name: "renamed" });
       expect(await names()).toEqual(["first", "second"]);
     } finally {

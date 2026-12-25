@@ -1,10 +1,14 @@
 import { DocumentEditorToolbar } from "@frontend/features/document-editor/document-editor-toolbar";
 import { useAutosaveDocument } from "@frontend/features/document-editor/use-autosave-document";
-import { AGENT_SKILL_MAIN_FILE, type AgentSkillFileEntry } from "@shared/agent-skills";
+import {
+  AGENT_SKILL_MAIN_FILE,
+  type AgentSkillFileEntry,
+  type AgentSystemSkillDocument,
+  type AgentSystemSkillId,
+} from "@shared/agent-skills";
 import { SkillEditorWorkspace } from "./skill-editor";
-import { personality_editor_extension } from "./skill-editor-extension";
+import { system_skill_editor_extension } from "./skill-editor-extension";
 import { type JSX, useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { AgentPersonality } from "@shared/agent-personality";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
@@ -15,12 +19,31 @@ import { Card } from "@frontend/widgets/card/card";
 import { format_skill_editor_document, read_skill_editor_document } from "./skill-editor-document";
 import "./skill-editor.css";
 
-const PERSONALITY_FILES: AgentSkillFileEntry[] = [{ path: AGENT_SKILL_MAIN_FILE, kind: "file" }]; // 固定导航映射到配置正文。
+const SYSTEM_SKILL_FILES: AgentSkillFileEntry[] = [{ path: AGENT_SKILL_MAIN_FILE, kind: "file" }]; // 固定导航映射到配置正文。
 
-/** 人格呈现固定技能文档，文件结构与元数据由界面拥有，保存载荷只有正文。 */
-export function PersonalityEditor({ on_back }: { on_back: () => void }): JSX.Element {
+/** 显式映射读写路由，与后端路由表保持字面量对称便于追踪。 */
+const SYSTEM_SKILL_ROUTES = {
+  personality: {
+    read: "/api/agent/personality/read",
+    save: "/api/agent/personality/save",
+  },
+  instruction: {
+    read: "/api/agent/instruction/read",
+    save: "/api/agent/instruction/save",
+  },
+} as const satisfies Record<AgentSystemSkillId, { read: string; save: string }>;
+
+/** 应用级系统设定呈现固定技能文档，文件结构与元数据由界面拥有，保存载荷只有正文。 */
+export function SystemSkillEditor({
+  id,
+  on_back,
+}: {
+  id: AgentSystemSkillId;
+  on_back: () => void;
+}): JSX.Element {
   const { t } = useI18n();
-  const editor = usePersonalityEditor();
+  const description = t(`knowledge_page.${id}_description`);
+  const editor = useSystemSkillEditor(id);
   const { leaving, register_before_leave } = usePageLeave();
   useEffect(() => register_before_leave(editor.flush), [editor.flush, register_before_leave]);
   const locked = editor.locked || editor.busy || leaving;
@@ -39,7 +62,7 @@ export function PersonalityEditor({ on_back }: { on_back: () => void }): JSX.Ele
     >
       <DocumentEditorToolbar
         confirm_description={t("knowledge_page.editor.reset_skill_confirm")}
-        path={["personality", AGENT_SKILL_MAIN_FILE]}
+        path={[id, AGENT_SKILL_MAIN_FILE]}
         busy={editor.busy || leaving}
         locked={locked || !editor.saved}
         action="reset"
@@ -62,7 +85,7 @@ export function PersonalityEditor({ on_back }: { on_back: () => void }): JSX.Ele
 
       {editor.saved && (
         <SkillEditorWorkspace
-          entries={PERSONALITY_FILES}
+          entries={SYSTEM_SKILL_FILES}
           path={AGENT_SKILL_MAIN_FILE}
           readonly
           busy={editor.busy || leaving}
@@ -76,10 +99,10 @@ export function PersonalityEditor({ on_back }: { on_back: () => void }): JSX.Ele
               syntax="markdown"
               read_only={locked}
               indent_with_tab
-              extensions={personality_editor_extension}
+              extensions={system_skill_editor_extension}
               value={format_skill_editor_document({
-                name: "personality",
-                description: t("knowledge_page.personality_description"),
+                name: id,
+                description,
                 body: editor.draft,
               })}
               on_change={(value) => editor.edit(read_skill_editor_document(value).body)}
@@ -93,24 +116,25 @@ export function PersonalityEditor({ on_back }: { on_back: () => void }): JSX.Ele
 }
 
 /** 重置等待在途保存再接管草稿，自动保存与技能、知识共用同一循环。 */
-function usePersonalityEditor() {
+function useSystemSkillEditor(id: AgentSystemSkillId) {
+  const routes = SYSTEM_SKILL_ROUTES[id];
   const locked = Object.values(useRuntimeSnapshot().projects ?? {}).some(
     (project) => project.agent,
-  );
+  ); // 应用级系统设定只与 AGENT 运行互斥。
   const environment = useRef({ locked });
   useLayoutEffect(() => {
     environment.current = { locked };
   }, [locked]);
   const reading = useRef<AbortController | null>(null);
   const resetting = useRef<Promise<boolean> | null>(null); // 重置接管草稿，离页等待同一请求。
-  const autosave = useAutosaveDocument<AgentPersonality>({
+  const autosave = useAutosaveDocument<AgentSystemSkillDocument>({
     initial: { busy: true },
     locked,
     read_text: (file) => file.body,
     equal: (left, right) => left.trim() === right.trim(),
     paused: () => resetting.current !== null,
     save: (file, draft) =>
-      api_fetch<AgentPersonality>("/api/agent/personality/save", {
+      api_fetch<AgentSystemSkillDocument>(routes.save, {
         body: draft,
         revision: file.revision,
       }),
@@ -124,11 +148,7 @@ function usePersonalityEditor() {
     reading.current = controller;
     update({ busy: true, save_failure: null });
     try {
-      const file = await api_fetch<AgentPersonality>(
-        "/api/agent/personality/read",
-        {},
-        controller.signal,
-      );
+      const file = await api_fetch<AgentSystemSkillDocument>(routes.read, {}, controller.signal);
       if (!controller.signal.aborted)
         update({ file, draft: file.body, reset_count: current.current.reset_count + 1 });
     } catch (error) {
@@ -136,7 +156,7 @@ function usePersonalityEditor() {
     } finally {
       if (!controller.signal.aborted) update({ busy: false, loading: false });
     }
-  }, [cancel, current, report, update]);
+  }, [cancel, current, report, routes.read, update]);
   useEffect(() => {
     void reload();
     return () => {
@@ -152,8 +172,8 @@ function usePersonalityEditor() {
     const run = async () => {
       try {
         if (write.current) await write.current;
-        const latest = await api_fetch<AgentPersonality>("/api/agent/personality/read", {});
-        const file = await api_fetch<AgentPersonality>("/api/agent/personality/save", {
+        const latest = await api_fetch<AgentSystemSkillDocument>(routes.read, {});
+        const file = await api_fetch<AgentSystemSkillDocument>(routes.save, {
           body: null,
           revision: latest.revision,
         });

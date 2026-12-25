@@ -40,9 +40,9 @@ vi.mock("./skill-editor", () => ({
     </button>
   ),
 }));
-vi.mock("./personality-editor", () => ({
-  PersonalityEditor: ({ on_back }: { on_back: () => void }) => (
-    <button onClick={on_back}>返回角色设定列表</button>
+vi.mock("./system-skill-editor", () => ({
+  SystemSkillEditor: ({ id, on_back }: { id: string; on_back: () => void }) => (
+    <button onClick={on_back}>返回系统设定/{id}</button>
   ),
 }));
 
@@ -90,7 +90,7 @@ describe("知识页面的技能分组", () => {
     );
   }
 
-  it("加载中仍可打开角色设定，技能引用等待快照并优先打开同名用户技能", async () => {
+  it("加载中仍可打开系统设定，技能引用等待快照并优先打开同名用户技能", async () => {
     const pending = Promise.withResolvers<{ skills: AgentSkillEntry[] }>();
     mocks.api.mockImplementation(() => pending.promise);
     mocks.lookup = { name: "review" };
@@ -105,7 +105,17 @@ describe("知识页面的技能分组", () => {
     );
     await act(async () =>
       [...container.querySelectorAll("button")]
-        .find((b) => b.textContent === "返回角色设定列表")!
+        .find((b) => b.textContent === "返回系统设定/personality")!
+        .click(),
+    );
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('.document-list__open[aria-label="instruction"]')!
+        .click(),
+    );
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === "返回系统设定/instruction")!
         .click(),
     );
     await act(async () =>
@@ -115,7 +125,7 @@ describe("知识页面的技能分组", () => {
     expect(container.textContent).toContain("user/review");
   });
 
-  it("分组展示角色设定与同名技能、内置禁拖拽，旧读取不覆盖保存且失败保留原态", async () => {
+  it("分组展示系统设定与同名技能、内置禁拖拽，旧读取不覆盖保存且失败保留原态", async () => {
     let skills = [skill("custom", "builtin"), skill("custom", "user")];
     const finish_save = Promise.withResolvers<void>();
     const finish_read = Promise.withResolvers<void>();
@@ -143,6 +153,7 @@ describe("知识页面的技能分组", () => {
     const [user, builtin] = container.querySelectorAll<HTMLElement>("section.document-list");
     expect([...user!.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
       "personality",
+      "instruction",
       "custom",
     ]);
     expect([...builtin!.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["custom"]);

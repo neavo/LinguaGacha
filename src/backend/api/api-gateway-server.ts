@@ -1,5 +1,5 @@
 import type { AgentService } from "../agent/agent-service";
-import type { AgentPersonalityService } from "../agent/agent-personality-service";
+import type { AgentSystemSkillService } from "../agent/agent-system-skill-service";
 import type { AgentSkillsApi } from "../agent/agent-skills-service";
 import type { Server } from "node:http";
 
@@ -33,7 +33,7 @@ const CORS_ALLOWED_HEADERS = "Content-Type"; // 上传与 JSON 请求共用标�
 export interface ApiGatewayServerOptions {
   backendServices: BackendServices<AgentService>;
   skillsService: AgentSkillsApi;
-  personalityService: Pick<AgentPersonalityService, "read" | "save">;
+  systemSkillsService: Pick<AgentSystemSkillService, "read" | "save">;
   eventStream: ApiStreamHub;
 }
 
@@ -159,7 +159,7 @@ export class ApiGatewayServer {
       app,
       services,
       skills: this.options.skillsService,
-      personality: this.options.personalityService,
+      systemSkills: this.options.systemSkillsService,
       postJson: (path_name, handler) =>
         register_post_json_route(app, path_name, handler, this.respond_error),
       request: (method, path, handler) =>

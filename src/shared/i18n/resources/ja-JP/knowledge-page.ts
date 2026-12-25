@@ -3,7 +3,8 @@ export const ja_jp_knowledge_page = {
   user: "ユーザースキル",
   knowledge: "プロジェクトナレッジ",
   readonly: "読み取り専用",
-  personality_description: "アシスタントのキャラクター設定",
+  personality_description: "アシスタントのキャラクター設定（全プロジェクト共通で適用）",
+  instruction_description: "アシスタントのカスタム指示（全プロジェクト共通で適用）",
   install: {
     title: "インストールガイド",
     description: "スキルのリンクを AGENT に送り、「このスキルをインストールして」と伝えてください",

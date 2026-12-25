@@ -2,11 +2,13 @@ import { type JSX, useEffect, useRef, useState } from "react";
 import { DragDropProvider } from "@dnd-kit/react";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { BadgeHelp } from "lucide-react";
-import type {
-  AgentSkillEntry,
-  AgentSkillIdentity,
-  AgentSkillSource,
-  AgentSkillsSnapshot,
+import {
+  AGENT_SYSTEM_SKILL_IDS,
+  type AgentSkillEntry,
+  type AgentSkillIdentity,
+  type AgentSkillSource,
+  type AgentSkillsSnapshot,
+  type AgentSystemSkillId,
 } from "@shared/agent-skills";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
@@ -25,7 +27,7 @@ import {
   SORTABLE_PROVIDER_OPTIONS,
 } from "@frontend/widgets/interactions/sortable";
 import { DocumentListGroup, DocumentListRow, type DocumentListRowProps } from "./document-list";
-import { PersonalityEditor } from "./personality-editor";
+import { SystemSkillEditor } from "./system-skill-editor";
 import { SkillEditor } from "./skill-editor";
 import "./skills-page.css";
 
@@ -33,9 +35,11 @@ import "./skills-page.css";
 let last_snapshot: AgentSkillsSnapshot | undefined;
 const EMPTY_SKILLS = { skills: [] } satisfies AgentSkillsSnapshot;
 
-type SkillsPageEntry = { kind: "personality" } | { kind: "skill"; skill: AgentSkillIdentity };
+type SkillsPageEntry =
+  | { kind: "system"; id: AgentSystemSkillId }
+  | { kind: "skill"; skill: AgentSkillIdentity };
 
-/** 全局技能页托管角色设定与内置/用户技能列表及编辑器。 */
+/** 全局技能页托管系统设定与内置/用户技能列表及编辑器。 */
 export function SkillsPage(): JSX.Element {
   const [selected, set_selected] = useState<SkillsPageEntry | null>(null);
   const back = () => set_selected(null);
@@ -44,7 +48,9 @@ export function SkillsPage(): JSX.Element {
       <div className="knowledge-page__list" hidden={selected !== null}>
         <SkillsList active={selected === null} on_open={set_selected} />
       </div>
-      {selected?.kind === "personality" && <PersonalityEditor on_back={back} />}
+      {selected?.kind === "system" && (
+        <SystemSkillEditor key={selected.id} id={selected.id} on_back={back} />
+      )}
       {selected?.kind === "skill" && <SkillEditor skill={selected.skill} on_back={back} />}
     </>
   );
@@ -133,11 +139,14 @@ function SkillsList({
       >
         <DragDropProvider {...SORTABLE_PROVIDER_OPTIONS} {...reorder.events}>
           <Card render={<ul />} className="document-list__rows">
-            <DocumentListRow
-              name="personality"
-              description={t("knowledge_page.personality_description")}
-              on_open={() => on_open({ kind: "personality" })}
-            />
+            {AGENT_SYSTEM_SKILL_IDS.map((id) => (
+              <DocumentListRow
+                key={id}
+                name={id}
+                description={t(`knowledge_page.${id}_description`)}
+                on_open={() => on_open({ kind: "system", id })}
+              />
+            ))}
             {reorder.ordered_ids.map((name, index) => (
               <SortableSkillRow
                 key={name}

@@ -5,12 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
+import type { AgentSystemSkillId } from "@shared/agent-skills";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { AppearanceContext } from "@frontend/app/appearance/appearance-context";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_text_resolver } from "@shared/i18n";
-import { PersonalityEditor } from "./personality-editor";
+import { SystemSkillEditor } from "./system-skill-editor";
 
 const t = create_text_resolver("zh-CN");
 const mocks = vi.hoisted(() => ({ api: vi.fn(), owner: null as "agent" | null }));
@@ -32,7 +33,7 @@ const APPEARANCE = {
   set_font_preference: () => {},
 };
 
-describe("角色设定编辑", () => {
+describe("应用级系统设定编辑", () => {
   let root: Root;
   let container: HTMLDivElement;
   let disk: { body: string; revision: string };
@@ -59,7 +60,6 @@ describe("角色设定编辑", () => {
     );
     container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
-    await render();
     vi.useFakeTimers();
   });
   afterEach(async () => {
@@ -79,14 +79,14 @@ describe("角色设定编辑", () => {
       vi.advanceTimersByTimeAsync(Number.parseInt(confirmation().textContent!) * 1_000),
     );
 
-  async function render() {
+  async function render(id: AgentSystemSkillId = "personality") {
     await act(async () =>
       root.render(
         <LocaleProvider locale="zh-CN">
           <AppearanceContext value={APPEARANCE}>
             <TooltipProvider>
               <PageLeaveProvider>
-                <PersonalityEditor on_back={back} />
+                <SystemSkillEditor id={id} on_back={back} />
               </PageLeaveProvider>
             </TooltipProvider>
           </AppearanceContext>
@@ -117,6 +117,7 @@ describe("角色设定编辑", () => {
   }
 
   it("元数据只读、首尾空白免提交；空正文可自动保存，运行占用暂停写入并在空闲后恢复", async () => {
+    await render();
     const doc = read_skill_editor_document(view().state.doc.toString());
     for (const field of skill_editor_layout(view().state.doc).fields) {
       await act(async () =>
@@ -148,6 +149,7 @@ describe("角色设定编辑", () => {
   });
 
   it("在途保存期间撤销保持已修改直至落盘；保存失败保留草稿，Ctrl+S 重试成功", async () => {
+    await render();
     const first = Promise.withResolvers<void>();
     hold = () => first.promise;
     await edit("Saving role");
@@ -174,6 +176,7 @@ describe("角色设定编辑", () => {
   });
 
   it("重置等待在途保存后恢复默认并清历史，确认期间运行占用禁用提交", async () => {
+    await render();
     const pending = Promise.withResolvers<void>();
     hold = () => pending.promise;
     await edit("Saving role");
@@ -195,5 +198,29 @@ describe("角色设定编辑", () => {
     expect(read_skill_editor_document(view().state.doc.toString()).body).toBe("Default role");
     expect(undo(view())).toBe(false);
     expect(back).not.toHaveBeenCalled();
+  });
+
+  it("自定义指令绑定独立读写与重置路由", async () => {
+    disk = { body: "", revision: "10" };
+    await render("instruction");
+    expect(mocks.api).toHaveBeenCalledWith(
+      "/api/agent/instruction/read",
+      {},
+      expect.any(AbortSignal),
+    );
+    expect(read_skill_editor_document(view().state.doc.toString()).name).toBe("instruction");
+    await edit("- 禁止自动创建 lg-* 技能");
+    await act(async () => vi.advanceTimersByTime(DOCUMENT_AUTOSAVE_DELAY_MS));
+    expect(mocks.api).toHaveBeenCalledWith("/api/agent/instruction/save", {
+      body: "- 禁止自动创建 lg-* 技能",
+      revision: "10",
+    });
+    await open_reset();
+    await finish_delay();
+    await act(async () => confirmation().click());
+    expect(mocks.api).toHaveBeenLastCalledWith("/api/agent/instruction/save", {
+      body: null,
+      revision: "11",
+    });
   });
 });
