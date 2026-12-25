@@ -77,7 +77,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 
 ## 3. 一致性拧齐、消字封包与回填
 
-1. **跨页一致性与落盘**（多页时）：纯文本扫查 `collected.batches[].translations` 中气泡与长段正文的专名、称谓与标点（`……` vs `...`）分裂项并就地统一 `dst`（跳过拟声词、页码与杂项），将最终 `collected` 保存至 `work/image/recognize-merged.json` 供后续步骤复用；要求术语表时同步提交 `glossary`。
+1. **跨页一致性与术语表准备**（多页时）：一次性纯文本扫查 `collected.batches[].translations` 中气泡与长段正文的专名、称谓与标点（`……` vs `...`）分裂项并就地统一 `dst`（跳过拟声词、页码与杂项），同时沉淀术语表候选，将最终 `collected` 保存至 `work/image/recognize-merged.json`；条目回填完成后直接提交该术语表，不再重扫全量条目。
 2. **消字与封包**：读取 `import-plan.json` 与 `recognize-merged.json`，按 `collected.batches[i].selected`（零候选页传 `[]`）调 `image.prepareAndPack(scan.directory, selected, outDir, archivePath, options)`（`options` 可选 `{ readingDirection, spreadPageIds, device }`；`spreads` 按 `scan.pages` 映射为 `spreadPageIds`，未命中报错），保留 `scan.directory` 与返回的 `directory`（`preparedDir`）至交付完成。
 3. **提交资产**：核对 `packed.pages` 与来源页数一致后，按 `project-operation` 单独提交 `files.creates`（更新走 `files.replaces`）。
 4. **回填工程条目**：资产提交生效后重读 `items` 与 `recognize-merged.json`，调 `image.buildImportUpdates(packedBatches, collected, items)`（`packedBatches` 项含 `{ name, asset_path, directory }`），核对 `stats.unmatched === 0 && stats.mismatched === 0` 后提交 `items.updates`（气泡写 `dst` 置 `PROCESSED`，无框写预译 `dst` 显式保持 `EXCLUDED`，已继承非空译文保留原译文与原状态）。
@@ -144,7 +144,7 @@ console.log({ pages: qaPlan.totalPages, shards: qaPlan.shards.map((s) => s.shard
 一次性调 `subagent({ prompts })` 派发全部 `qaPlan.shards`（哪怕仅 1 片），按以下 4 行样板填参（**勿复述技能规则，勿禁用 `packageRepairs`**）：
 
 ```text
-先调 read_skill("image")，按「全册视觉 QA」验收分片 <shardId>（按「内容取舍」启禁条目、核查连体泡分布与视觉硬伤，不对正常译文润色）。
+先调 read_skill("image")，按「全册视觉 QA」验收分片 <shardId>（首轮直接调 image.readQaShard；按「内容取舍」启禁条目、核查连体泡分布与视觉硬伤，不对正常译文润色）。
 输入：<qaPlan 路径，首轮为 work/image/qa-plan.json>；目标语言：<语言>；称谓要点：<要点>。
 产物：逐批追加至 ${ws.workDirectory}/qa-result.jsonl；确定性改包写 packageRepairs，需重划格界或偶现 OCR 漏检记 unresolved。
 仅回报完成状态、产物路径与精简统计。
@@ -152,7 +152,7 @@ console.log({ pages: qaPlan.totalPages, shards: qaPlan.shards.map((s) => s.shard
 
 ### 逐批看图与增量落盘（子代理）
 
-1. **首批合并**（单脚本读分片、工程资料并输出首批图文）：
+1. **首批合并**（单脚本完成）：
 
 ```js
 import { readFile } from 'node:fs/promises';

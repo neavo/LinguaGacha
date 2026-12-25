@@ -515,6 +515,8 @@ def scan_page(spec, root, runtime):
         {
             "pageId": page_id,
             "relativePath": page["relativePath"],
+            "width": width,
+            "height": height,
             "regionsCount": len(candidates),
         },
         preview_entry,
