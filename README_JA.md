@@ -100,18 +100,15 @@
 - 各機能の詳しい説明は [Wiki](https://github.com/neavo/LinguaGacha/wiki) をご覧ください
 
 ## 📅 最近の更新
-- 20261224 v0.154.0
-  - 新機能 `サブエージェント` [#1277](../../issues/1277)
-    - `漫画` 翻訳の速度と品質が大幅に向上
-    - 他のコンテンツワークフローも順次対応予定
-  - `CLI` モードで `AGENT` タスクを実行可能に [#1272](../../issues/1272)
-    - 使用方法を全面的に再設計 `BREAK CHANGE`
-    - 詳細は [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN) をご覧ください
-  - 修正と改善 [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
+- 20261225 v0.155.0
+  - 新機能 `カスタム指示`（全プロジェクト共通で適用） [#1284](../../issues/1284)
+  - `漫画` の連結吹き出しの認識を改善 [#1285](../../issues/1285)
+  - `PDF` の速度と品質が大幅に向上 [#1286](../../issues/1286)
+  - 修正と改善 [#1282](../../issues/1282)
 
 ## ❓ よくある質問
 - `AGENT` を使わずに翻訳できますか\
-  テキストや字幕などの標準対応形式は、`ワークベンチ` やコマンドラインで一括翻訳できます。 [手順を見る](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  テキストや字幕などの標準対応形式は、`ワークベンチ` で直接一括翻訳できます。
 
 - ゲームやファイルの更新後も、既存の訳文を保持できますか\
   元のプロジェクトで `AGENT` の `ファイルを更新` を使うと、翻訳済みの訳文を保持し、追加・変更された内容だけを翻訳できます。 [手順を見る](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)

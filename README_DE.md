@@ -97,18 +97,15 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261224 v0.154.0
-  - Neue Funktion `Subagenten` [#1277](../../issues/1277)
-    - Geschwindigkeit und Qualität bei `Manga` deutlich verbessert
-    - Weitere Inhaltsabläufe werden nach und nach integriert
-  - Im `CLI`-Modus können jetzt `AGENT`-Aufgaben ausgeführt werden [#1272](../../issues/1272)
-    - Verwendung vollständig neu gestaltet `BREAK CHANGE`
-    - Details siehe [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIMode)
-  - Fehlerbehebungen und Verbesserungen [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
+- 20261225 v0.155.0
+  - Neue Funktion `Benutzerdefinierte Anweisungen`, gelten projektübergreifend global [#1284](../../issues/1284)
+  - Erkennung verbundener Sprechblasen bei `Manga` verbessert [#1285](../../issues/1285)
+  - Geschwindigkeit und Qualität bei `PDF` deutlich verbessert [#1286](../../issues/1286)
+  - Fehlerbehebungen und Verbesserungen [#1282](../../issues/1282)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\
-  Integrierte Formate wie Textdateien und Untertitel lassen sich im `Arbeitsbereich` oder über die Befehlszeile im Stapel übersetzen. [Anleitung](https://github.com/neavo/LinguaGacha/wiki/FAQ#-可以不使用-agent-翻译吗)
+  Integrierte Formate wie Textdateien und Untertitel lassen sich direkt im `Arbeitsbereich` im Stapel übersetzen.
 
 - Kann ich vorhandene Übersetzungen nach einem Spiel- oder Dateiupdate behalten\
   Wähle im bestehenden Projekt in `AGENT` die Option `Dateien aktualisieren`, um abgeschlossene Übersetzungen zu behalten. Übersetze anschließend neue oder geänderte Inhalte. [Anleitung](https://github.com/neavo/LinguaGacha/wiki/FAQ#-游戏或文件更新后能保留已有译文吗)

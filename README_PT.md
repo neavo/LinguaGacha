@@ -100,18 +100,15 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261224 v0.154.0
-  - Novo recurso `Subagentes` [#1277](../../issues/1277)
-    - Velocidade e qualidade de `mangá` significativamente melhoradas
-    - Mais fluxos de conteúdo serão integrados em breve
-  - O modo `CLI` agora pode executar tarefas de `AGENT` [#1272](../../issues/1272)
-    - Forma de uso completamente redesenhada `BREAK CHANGE`
-    - Consulte [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN) para mais detalhes
-  - Correções e melhorias [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
+- 20261225 v0.155.0
+  - Novo recurso `Instruções personalizadas`, aplicadas globalmente em todos os projetos [#1284](../../issues/1284)
+  - Melhoria no reconhecimento de balões conectados em `mangá` [#1285](../../issues/1285)
+  - Velocidade e qualidade de `PDF` significativamente melhoradas [#1286](../../issues/1286)
+  - Correções e melhorias [#1282](../../issues/1282)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\
-  Para formatos nativos, como arquivos de texto e legendas, use a tradução em lote na `Bancada` ou pela linha de comando. [Ver instruções](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  Para formatos nativos, como arquivos de texto e legendas, use a tradução em lote diretamente na `Bancada`.
 
 - Posso manter as traduções existentes após uma atualização do jogo ou dos arquivos\
   No projeto original, use `Atualizar arquivos` no `AGENT` para manter as traduções concluídas e depois traduzir o conteúdo novo ou alterado. [Ver instruções](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)

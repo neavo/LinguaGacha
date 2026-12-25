@@ -100,18 +100,15 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261224 v0.154.0
-  - New feature `Subagents` [#1277](../../issues/1277)
-    - Significantly improved speed and quality for `manga`
-    - More content workflows are being integrated progressively
-  - `CLI` mode can now run `AGENT` tasks [#1272](../../issues/1272)
-    - Usage has been completely redesigned `BREAK CHANGE`
-    - See [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN) for details
-  - Fixes and improvements [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
+- 20261225 v0.155.0
+  - New feature `Custom instructions`, applied globally across projects [#1284](../../issues/1284)
+  - Improved connected speech bubble detection for `manga` [#1285](../../issues/1285)
+  - Significantly improved speed and quality for `PDF` [#1286](../../issues/1286)
+  - Fixes and improvements [#1282](../../issues/1282)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\
-  For built-in formats such as text files and subtitles, run batch translation in the `Workbench` or use the command line. [See steps](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  For built-in formats such as text files and subtitles, run batch translation directly in the `Workbench`.
 
 - Can I keep existing translations after a game or file update\
   In the existing project, use `Update files` in `AGENT` to keep completed translations, then translate new or changed content. [See steps](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)

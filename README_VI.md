@@ -97,18 +97,15 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261224 v0.154.0
-  - Tính năng mới `Tác tử phụ` [#1277](../../issues/1277)
-    - Cải thiện đáng kể tốc độ và chất lượng cho `manga`
-    - Nhiều quy trình nội dung khác sẽ lần lượt được tích hợp
-  - Chế độ `CLI` giờ đây có thể chạy tác vụ `AGENT` [#1272](../../issues/1272)
-    - Cách sử dụng được thiết kế lại hoàn toàn `BREAK CHANGE`
-    - Xem chi tiết tại [WIKI/CLIMode](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)
-  - Sửa lỗi và cải tiến [#1270](../../issues/1270) [#1271](../../issues/1271) [#1275](../../issues/1275) [#1276](../../issues/1276) [#1278](../../issues/1278) [#1279](../../issues/1279)
+- 20261225 v0.155.0
+  - Tính năng mới `Hướng dẫn tùy chỉnh`, áp dụng toàn cục cho mọi dự án [#1284](../../issues/1284)
+  - Cải thiện nhận diện bóng thoại dính liền cho `manga` [#1285](../../issues/1285)
+  - Cải thiện đáng kể tốc độ và chất lượng cho `PDF` [#1286](../../issues/1286)
+  - Sửa lỗi và cải tiến [#1282](../../issues/1282)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\
-  Với các định dạng có sẵn như tệp văn bản và phụ đề, bạn có thể dịch hàng loạt trực tiếp trong `Bàn làm việc` hoặc dùng dòng lệnh. [Xem các bước](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  Với các định dạng có sẵn như tệp văn bản và phụ đề, bạn có thể dịch hàng loạt trực tiếp trong `Bàn làm việc`.
 
 - Có thể giữ lại bản dịch đã có sau khi game hoặc tệp cập nhật không\
   Trong dự án cũ, hãy dùng `Cập nhật tệp` trong `AGENT` để giữ lại các bản dịch đã hoàn thành, rồi dịch phần nội dung mới hoặc thay đổi. [Xem các bước](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)
