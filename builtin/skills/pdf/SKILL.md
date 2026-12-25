@@ -23,7 +23,7 @@ description: 翻译、审校、分析、修改 PDF 文件前必须加载
 |正式 PDF 通用包|`.generic` 资产，展开目录含 `source.pdf`、`pdf.json`、`writeback.mjs` 与非空 `items.json`|直接翻校、局部重译、修改或写回|
 |旧版静态迁移包|`.generic` 资产，展开目录含 `legacy-pdf.json` 且 `items.json` 为空数组 `[]`|先读取 [旧版 PDF 迁移指南](references/migration.md) 完成转换与旧译稿回填|
 
-依赖就绪后，调 `pdf.inspect(source)` 读取原稿摘要（`digest`）、页数、尺寸、旋转、页码标签和内嵌文字；疑似扫描页或需预估体裁时，用 `pdf.renderPage(source, { page })` 抽样看代表页。
+依赖就绪后，调 `pdf.inspect(source)` 读取原稿摘要（`digest`）、页数、尺寸、旋转、页码标签和内嵌文字；仅只读调查且原稿无内嵌文字时，可按需用 `pdf.renderPage(source, { page })` 抽看 1–2 页（进入批量识译流程时不提前看图）。
 
 # 导入准备
 
@@ -85,7 +85,7 @@ console.log({ totalPages: session.totalPages, probeFile: session.probeFile, requ
 
 ## 3. 收拢、回填与术语沉淀
 
-用 **1–2 次合并脚本**对 `collected.itemUpdates` 做定向纯文本收拢（**禁止分多轮逐页打印通读全书译文**，版式问题留待视觉复核）：
+用 **1–2 次合并脚本**对 `collected.itemUpdates` 做定向纯文本收拢（**禁止分多轮逐页打印通读译文或回看原图**，版式与画面核验留待视觉复核）：
 
 1. **包配置（如有）**：需要整书统一设置 `background` 或 `omit` 时，先调 `pdf.applyPageConfigs` 重打包并单独提交 `files.replaces`（`inheritance_mode: "inherit"`），重读最新 `items` 再调 `collectTranslate` 获取绑定最新 `fp` 的 `itemUpdates`。
 2. **定向缝合与异常处理**：按 `collected.boundaryNotes`、`collected.crossPageBreaks` 一次性缝合未闭合的跨页断句、跨页表格归属与残留省略号；脚本快检是否存在整页未译的正文异常页，有则按 `target.pages` 局部重译并并入。

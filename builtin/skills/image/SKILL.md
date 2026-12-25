@@ -11,7 +11,7 @@ description: 翻译、审校、分析、修改独立图片、漫画、用户指�
 
 - **导入准备**：新图经 `batch_llm_request` 对全部有字区域一步完成识字与预译，入库回填后有框默认 `PROCESSED` 显示、无框预存译文默认 `EXCLUDED` 留原图，跳过 `batch_item_translation`。
 - **术语与审校**：新图已在导入准备完成跨页译名统一时，`glossary` 直接沉淀该结果，`translation` 审校仅处理客观 `warnings`，跳过纯文本分散采样循环；已有 `.image` 资产按 `translation` 常规翻校。
-- **写回与视觉 QA**：成图、无框启禁与视觉 QA 统一在「写回与验证」执行；仅纯文本翻校时不自动成图，要求生成/交付译图或核查排版效果时进入「写回与验证」。
+- **写回与视觉 QA**：成图、无框启禁、OCR 纠错与视觉 QA 统一在「写回与验证」执行；仅纯文本翻校时不自动成图，要求生成/交付译图或核查排版效果时进入「写回与验证」。
 
 # 来源调查
 
@@ -77,7 +77,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 
 ## 3. 一致性拧齐、消字封包与回填
 
-1. **跨页一致性与术语表准备**（多页时）：一次性纯文本扫查 `collected.batches[].translations` 中气泡与长段正文的专名、称谓与标点（`……` vs `...`）分裂项并就地统一 `dst`（跳过拟声词、页码与杂项），同时沉淀术语表候选，将最终 `collected` 保存至 `work/image/recognize-merged.json`；条目回填完成后直接提交该术语表，不再重扫全量条目。
+1. **跨页一致性与术语表准备**（多页时）：一次性纯文本扫查 `collected.batches[].translations` 中气泡与长段正文的专名、称谓与标点（`……` vs `...`）分裂项，按高频正写与语境就地统一 `dst`（跳过拟声词、页码与杂项，**不回看原图或裁剪放大纠错 OCR**），同时沉淀术语表候选，将最终 `collected` 保存至 `work/image/recognize-merged.json`；条目回填完成后直接提交该术语表，不再重扫全量条目。
 2. **消字与封包**：读取 `import-plan.json` 与 `recognize-merged.json`，按 `collected.batches[i].selected`（零候选页传 `[]`）调 `image.prepareAndPack(scan.directory, selected, outDir, archivePath, options)`（`options` 可选 `{ readingDirection, spreadPageIds, device }`；`spreads` 按 `scan.pages` 映射为 `spreadPageIds`，未命中报错），保留 `scan.directory` 与返回的 `directory`（`preparedDir`）至交付完成。
 3. **提交资产**：核对 `packed.pages` 与来源页数一致后，按 `project-operation` 单独提交 `files.creates`（更新走 `files.replaces`）。
 4. **回填工程条目**：资产提交生效后重读 `items` 与 `recognize-merged.json`，调 `image.buildImportUpdates(packedBatches, collected, items)`（`packedBatches` 项含 `{ name, asset_path, directory }`），核对 `stats.unmatched === 0 && stats.mismatched === 0` 后提交 `items.updates`（气泡写 `dst` 置 `PROCESSED`，无框写预译 `dst` 显式保持 `EXCLUDED`，已继承非空译文保留原译文与原状态）。
@@ -93,7 +93,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 |应译（`PROCESSED`）|对白、独白、心声、旁白、导语、回忆、后记、低语与手写吐槽；章节/话数标题、时间地点说明、人物/设定简介、剧情梗概、卷间作者专栏；推进剧情或笑点的画面内可读文字（传单、信件、纸条、手机短信、屏幕新闻、关键名牌与告示）|
 |保留原图（`EXCLUDED`）|拟声/拟态/特效氛围字；与剧情无关的背景环境字（店招、包装、服饰、车身字等）；分镜外出版杂项（页边广告长栏、页码、整页制作人员/版权声明、水印、刊名）；画稿误检，以及消字明显损画的非核心字|
 
-- **边界与阶段**：连贯成句、多行或成段正文（非出版广告/版权声明）均按应译处理；零星孤立短词难辨用途时留原图。纯文本审校仅改证据确凿项，无框最终启禁统一在「写回与验证」看图确认。
+- **边界与阶段**：连贯成句、多行或成段正文（非出版广告/版权声明）均按应译处理；零星孤立短词难辨用途时留原图。纯文本审校不看原图、仅改文本证据确凿项，疑似 OCR 错读与无框最终启禁统一在「写回与验证」看图确认。
 - **换行与空格**：默认自动折行，仅框内标题或宣传框需固定分行时可用 `\n`（竖排单 `\n` 换列、`\n\n` 空列拆组）；保留有效空格，不用空格代标点或换行；`PROCESSED` 空译文仅消字。
 - **标点规范**：省略号统一 `……`，句末无句逗号不补，竖排连续问叹号正常输入。
 
@@ -203,12 +203,12 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
 |---|---|
 |青细框（`EXCLUDED` 原图保留）|对照左图与预译 `src => dst`：属应译正文直接启用（预译准确只改 `status: "PROCESSED"`，有误再附完整 `dst`）；不译项直接省略|
 |连体气泡文本分布（必查）|① 已拆子格（`rXXXX-1/-2`）失衡、跨格串句或逆序 → **纯改 `itemUpdates`** 重分或对调各格 `dst`；<br>② 单泡误拆断句 → `mergeBubble`（附 `postTranslations`）；<br>③ 未拆连体泡多泡合排（全挤一泡、副泡留空）或格界有误 → 记 `unresolved` 重划格界（`splitBubble` 仅用于撤回已合整泡）|
-|已译区与相邻无框|属不译项或无框消嵌明显损画且非核心正文，设 `EXCLUDED` 还原原图；拆碎的相邻无框由主区填完整译文，被吸收邻区设 `PROCESSED` + `dst: ""`（仅消字）|
+|已译区与相邻无框|对照左图修正明显 OCR 误读（专名、词义、引号偏差，直接经 `itemUpdates` 改 `dst`）；属不译项或消嵌明显损画的非核心无框设 `EXCLUDED` 还原原图；拆碎的相邻无框由主区填完整译文，被吸收邻区设 `PROCESSED` + `dst: ""`（仅消字）|
 |黄粗框 `translation_incomplete` / `EXTREME_SMALL`|缺译文补译或设 `EXCLUDED`；`EXTREME_SMALL` 删硬换行 `\n`、精简译文、查串框或设 `EXCLUDED`，**禁锁高字号试排**|
 |红粗框 `erase_failed` / `layout_no_fit`|`erase_failed` 非核心设 `EXCLUDED`，必译项用 `editRegions` 切 `erase: 'contour' \| 'auto'`；`layout_no_fit` 删硬换行、精简译文或排除误框（**禁锁字号试排**），仍不足再拆泡|
 |融色、歪斜与单字巨字|彩底融色用 `setTextColors` 一次给 `[0,0,0]`/`[255,255,255]` 或同页正常色；明显误倾用 `setAngles` 传 `0` 归正；大泡单字巨字用 `setFontSizes` 按同页常规字号一次性封顶|
 
-- **必须修复（禁入 `acceptedMinor`）**：漏译青细框应译正文、连体气泡分布失衡/串序/多泡合排、串页串框、未擦原字、跨框线、LOGO 擦毁叠字、彩底融色、`EXTREME_SMALL`、黄红框及明显残笔/误擦。
+- **必须修复（禁入 `acceptedMinor`）**：漏译青细框应译正文、明显 OCR 误读、连体气泡分布失衡/串序/多泡合排、串页串框、未擦原字、跨框线、LOGO 擦毁叠字、彩底融色、`EXTREME_SMALL`、黄红框及明显残笔/误擦。
 - **允许放行（可记入 `acceptedMinor`）**：不影响辨读的轻微碰边、轻微角度/色差偏差及细小网点瑕疵。
 - **常规流程禁手绘多边形**：禁用 `inspectPage`、多边形调掩码与新建补录；偶现 OCR 漏检记入 `unresolved`（`regionId: ""`）留待交付说明汇报，消字受限非核心区直接设 `EXCLUDED` 止损，仅用户要求精修时按 [维护、精修与迁移指南](references/migration.md) 处理。
 
