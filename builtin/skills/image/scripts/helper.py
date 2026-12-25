@@ -389,11 +389,7 @@ def _scan_bubble_masks(raw_masks, supports, raw_records, shape):
     if not raw_bubbles:
         return occupied, bubble_masks
     # 沿所有有效气泡联合外边界统一内缩，使相邻/嵌套气泡的共享切口保持零缝隙。
-    outer_dist = cv2.distanceTransform(
-        np.pad((raw_occupied > 0).astype(np.uint8), 1),
-        cv2.DIST_L2,
-        cv2.DIST_MASK_PRECISE,
-    )[1:-1, 1:-1]
+    outer_dist = fill.inner_distance(raw_occupied)
     for owner, item in raw_bubbles.items():
         rx, ry, rw, rh = item.box
         roi = np.s_[ry : ry + rh, rx : rx + rw]
@@ -493,7 +489,7 @@ def scan_page(spec, root, runtime):
         for child, ((ox, oy), area, lines) in enumerate(
             parts or [(origin, selection, members)], 1
         ):
-            rid = f"{group_id}-{child}" if parts else group_id
+            rid = f"{group_id}-{child}" if len(parts) > 1 else group_id
             candidate = layout.build_candidate(rid, group_id, kind, lines)
             x, y, w, h = cv2.boundingRect(area)
             cropped = area[y : y + h, x : x + w]
@@ -626,6 +622,8 @@ def _inpaint(
     runtime,
     *,
     filled=None,
+    fill_surface=None,
+    transition_width=fill.TRANSITION_WIDTH,
     context_mask=None,
     matte_bg,
 ):
@@ -641,7 +639,12 @@ def _inpaint(
     repaired = (
         image.copy()
         if filled is None
-        else fill.render_fill(image, filled | mask, target)
+        else fill.render_fill(
+            image,
+            filled | mask,
+            fill_surface,
+            transition_width=transition_width,
+        )
     )
     selected = mask > 0
     if image.shape[2] == 4:
@@ -674,10 +677,14 @@ class _GroupRepair:
     """同组共用一套局部坐标和修复结果，各物理区域只保存自己覆盖的像素。"""
 
     window: tuple[slice, slice]  # 原图上的组窗口，包含 OCR 框和分割上下文。
-    target: np.ndarray | None  # 透明底清零，其余背景提供填色或修复后的透明度。
+    target: np.ndarray | None  # 透明底清零，其余背景提供代表色或修复后的透明度。
+    surface: np.ndarray | None  # 供 `render_fill` 使用的纯色标量或 1D 平滑表面。
     bubble: bool  # 仅气泡参与消字后同色安全回补。
-    solid_bubble: bool  # 整面填色时，LaMa 仍需看到泡内边缘。
+    whole_fill: (
+        bool  # 气泡采用直接填充（纯色/保外晕/1D 渐变）时，LaMa 仍需看到泡内边缘。
+    )
     opaque_only: bool  # 4 通道实底图回补须同步约束 alpha == 255。
+    fill_transition: float = fill.TRANSITION_WIDTH  # 填充边缘向内平滑混合宽度。
     filled: np.ndarray | None = None  # 需要直接填色的部分。
     lama: np.ndarray | None = None  # 需要 LaMa 修复的部分。
     whole: tuple[dict, tuple[dict, ...]] | None = None  # 多子格整泡及全部物理子格引用。
@@ -962,7 +969,8 @@ def _plan_group(ctx, candidates, available):
         return bubbles | ((owners != 0) & (owners != index))
 
     masks = {}  # 按物理区域保存参与背景判定的笔画，生成补丁时复用。
-    # 只有气泡会拆成子格。无框组先分割唯一的区域，优先复用骑泡预分割缓存。
+    bg_selection = selection
+    # 只有气泡会拆成子格。无框背景采样仅取紧贴 OCR 框外环，避免大外扩排版区带入远端画稿。
     if not bubble:
         index = candidates[0]["index"]
         strokes = candidates[0].pop("strokes", None)
@@ -971,14 +979,25 @@ def _plan_group(ctx, candidates, available):
         foreign = protected(index)
         strokes[foreign] = 0
         occupied = occupied | strokes  # 保留整页占位图供邻组使用。
-        ring = cv2.dilate(strokes, fill.ellipse(EDIT_RING_RADIUS))
+        # 从本区 OCR 实框外扩采样，避免大字笔画外扩 6px 冲不出 1.4x OCR 框导致样本不足。
+        own_boxes = partition.box_mask(
+            selection.shape,
+            [
+                np.asarray(line["box"], np.int32) - np.asarray(origin, np.int32)
+                for line in candidates[0]["lines"]
+            ],
+        )
+        ring = cv2.dilate(own_boxes, fill.ellipse(EDIT_RING_RADIUS))
         ring[foreign] = 0
-        selection |= ring  # 粗字占满原选区时，外环仍能提供底色。
+        if np.count_nonzero((ring > 0) & (occupied == 0)) >= fill.FLAT_MIN_SAMPLES:
+            bg_selection = ring
+        else:
+            bg_selection = selection | ring
         masks[index] = strokes
 
-    mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
-    ink = None  # 单色泡芯只填色差笔画，保留泡缘和光晕。
-    if bubble and mode == "complex":
+    bg = fill.analyze_background(image, bg_selection, occupied, bubble=bubble)
+    group_strokes = None
+    if bubble and bg.mode == "complex":
         # 只统计已选子格的可写区，避免重分格中的未选子格稀释笔画占比。
         selected = np.zeros_like(selection, bool)
         group_strokes = np.zeros_like(selection)
@@ -989,34 +1008,30 @@ def _plan_group(ctx, candidates, available):
             masks[index] = strokes
             group_strokes |= strokes
             selected |= area > 0
-        if opaque_only:
+        if bg.opaque_only:
             selected &= image[:, :, 3] == 255
         inside = group_strokes[selected]
         if inside.size and np.mean(inside > 0) >= BUBBLE_OVERMASK_RATIO:
-            # 模型掩码不再可信。即使没有稳定主色，也只允许在本子格内修复。
-            core = fill.bubble_ink_mask(image, selected, occupied)
-            if core is not None and all(
-                np.any(core[1] & area) for _, _, area in blocks
-            ):
-                target, ink = core
-                mode = "solid"
-            else:
-                for candidate, _, area in blocks:
-                    masks[candidate["index"]] &= area
+            # 模型误选整泡时不再信任泡外响应，仅允许在本子格内交由 LaMa 修复。
+            for candidate, _, area in blocks:
+                masks[candidate["index"]] &= area
         elif inside.size:
             # 满字气泡的 OCR 框可能遮住全部底色，改用笔画间隙复判。
-            mode, target, opaque_only = fill.analyze_background(
-                image, selected, group_strokes
-            )
+            bg = fill.analyze_background(image, selected, group_strokes, bubble=True)
 
+    mode, target, opaque_only = bg.mode, bg.target, bg.opaque_only
     opaque = image[:, :, 3] == 255 if opaque_only else None
-    solid_bubble = bubble and mode == "solid" and ink is None
+    whole_fill = bubble and mode in ("solid", "gradient")
     plan = _GroupRepair(
         window,
         target,
+        bg.surface,
         bubble=bubble,
-        solid_bubble=solid_bubble,
+        whole_fill=whole_fill,
         opaque_only=opaque_only,
+        fill_transition=(
+            fill.CORE_TRANSITION_WIDTH if bg.core_only else fill.TRANSITION_WIDTH
+        ),
     )
     entries = []  # 按组内阅读顺序返回区域清单、原文和裁好的排版区。
 
@@ -1072,12 +1087,12 @@ def _plan_group(ctx, candidates, available):
                 opaque, area, 0
             )  # 保留实底图像的半透明边缘，不破坏排版掩码。
 
-        strokes = ink & fill_area if ink is not None else masks.get(index)
-        if plan.solid_bubble:
+        strokes = masks.get(index)
+        if plan.whole_fill:
             if strokes is None:
                 strokes = segment(candidate, overflow_only=True)
             if strokes is not None:
-                strokes[protected(index)] = 0  # 泡内整面填色，LaMa 只补越界笔画。
+                strokes[protected(index)] = 0  # 泡内直接填充，LaMa 只补越界笔画。
         elif not bubble and mode == "solid":
             # 无框笔画的针孔会混回原字，闭合后重新扣除邻区。
             strokes = cv2.morphologyEx(
@@ -1090,8 +1105,20 @@ def _plan_group(ctx, candidates, available):
             if not strokes.any():
                 strokes = None
 
-        if plan.solid_bubble:
-            plan.add(region, index, lines, filled=fill_area, lama=strokes)
+        if plan.whole_fill:
+            if bg.core_only:
+                # 仅腹地纯平的气泡保留外缘彩色内晕与黑边框，只填充同色内芯与泡内文字包络。
+                text_area = occupied & fill_area
+                if group_strokes is not None:
+                    text_area = text_area | (group_strokes & fill_area)
+                target_fill = fill.core_fill_mask(
+                    image, fill_area, text_area, target, opaque_only=opaque_only
+                )
+                if not np.any(target_fill):
+                    target_fill = fill_area
+            else:
+                target_fill = fill_area
+            plan.add(region, index, lines, filled=target_fill, lama=strokes)
         elif strokes is not None:
             if mode == "solid":
                 plan.add(
@@ -1139,8 +1166,8 @@ def _repair_page(ctx, plans, bubble_layouts, bubble_writing):
     for plan in plans:
         if plan.lama is not None:
             context[plan.window] |= plan.lama
-        # 遮住溢出 OCR 框的笔画，保留纯色气泡内缘供 LaMa 还原边框。
-        if plan.filled is not None and not plan.solid_bubble:
+        # 遮住溢出 OCR 框的笔画，保留直接填充气泡的内缘供 LaMa 还原边框。
+        if plan.filled is not None and not plan.whole_fill:
             context[plan.window] |= plan.filled
 
     separate_writing = bubble_writing is not ctx.writing  # 存在无框组时才同步双占位图。
@@ -1157,15 +1184,19 @@ def _repair_page(ctx, plans, bubble_layouts, bubble_writing):
                     plan.target,
                     ctx.runtime,
                     filled=plan.filled,
+                    fill_surface=plan.surface,
+                    transition_width=plan.fill_transition,
                     context_mask=context,
                     matte_bg=ctx.matte_bg,
                 )
             except repair.InvalidInpaintOutput:
-                # 自动消字可退回纯填色。没有填色的组保留空补丁，由成图报告失败。
+                # 自动消字可退回直接填色。没有填色的组保留空补丁，由成图报告失败。
                 if plan.filled is None:
                     continue
         if repaired is None:
-            repaired = fill.render_fill(image, plan.filled, plan.target)
+            repaired = fill.render_fill(
+                image, plan.filled, plan.surface, transition_width=plan.fill_transition
+            )
         plan.save(ctx, repaired)
         if not plan.bubble or plan.target is None:
             continue  # 无框区与全透明底不参与气泡同色回补。
@@ -1333,16 +1364,16 @@ def _sample_split_text_color(original, origin, layout_mask, lines):
     crop = original[uy0 : uy0 + uh, ux0 : ux0 + uw]
     boxes = [np.asarray(line["box"], np.int32) - [ux0, uy0] for line in lines]
     occupied = partition.box_mask((uh, uw), boxes)
-    mode, target, opaque_only = fill.analyze_background(crop, layout_mask, occupied)
+    bg = fill.analyze_background(crop, layout_mask, occupied, bubble=True)
     return fill.sample_text_color(
         crop,
         layout_mask,
         lines,
         origin,
         occupied,
-        mode=mode,
-        target=target,
-        opaque_only=opaque_only,
+        mode=bg.mode,
+        target=bg.target,
+        opaque_only=bg.opaque_only,
     )
 
 
@@ -1469,6 +1500,65 @@ def _repartition_page(page, args, root, output, previous):
     return selected, records
 
 
+def _merge_unselected_bubble_parts(root, page_id, candidates, selected):
+    """常规导入路径滤除判空候选项；多格气泡若部分有字、部分判空，将空子格并入最近已选子格防漏擦。"""
+    kept = []
+    for _, group_iter in groupby(candidates, key=lambda candidate: candidate["group"]):
+        group = list(group_iter)
+        chosen = [c for c in group if c["regionId"] in selected]
+        if not chosen:
+            continue
+        dropped = [c for c in group if c["regionId"] not in selected]
+        if dropped and group[0]["kind"] == "bubble":
+            # 保持已选子格 regionId 不变以兼容 selected 与条目回填，仅吸收空子格掩码与 OCR 行。
+            centers = {
+                c["regionId"]: (
+                    c["area"][0] + c["area"][2] * 0.5,
+                    c["area"][1] + c["area"][3] * 0.5,
+                )
+                for c in chosen
+            }  # 各已选子格的中心坐标，用于为判空子格就近归并。
+            absorbed = {
+                c["regionId"]: [c] for c in chosen
+            }  # 目标子格待吸收的成员列表。
+            for empty in dropped:
+                ex = empty["area"][0] + empty["area"][2] * 0.5
+                ey = empty["area"][1] + empty["area"][3] * 0.5
+                nearest = min(
+                    chosen,
+                    key=lambda c: (
+                        (ex - centers[c["regionId"]][0]) ** 2
+                        + (ey - centers[c["regionId"]][1]) ** 2
+                    ),
+                )
+                absorbed[nearest["regionId"]].append(empty)
+            merged_chosen = []
+            for target in chosen:
+                members = absorbed[target["regionId"]]
+                if len(members) == 1:
+                    merged_chosen.append(target)
+                    continue
+                ux, uy, uw, uh = layout.box_union([m["area"] for m in members])
+                merged_mask = np.zeros((uh, uw), np.uint8)  # 合并后的物理气泡掩码。
+                merged_lines = []  # 合并后的全部 OCR 行，交由 build_candidate 重算版式。
+                for member in members:
+                    mx, my, mw, mh = member["area"]
+                    m_mask = _read_candidate_mask(root, page_id, member)
+                    merged_mask[my - uy : my - uy + mh, mx - ux : mx - ux + mw] |= (
+                        m_mask
+                    )
+                    merged_lines.extend(member["lines"])
+                updated = layout.build_candidate(
+                    target["regionId"], target["group"], target["kind"], merged_lines
+                )
+                updated["area"] = [ux, uy, uw, uh]
+                updated["mask"] = merged_mask
+                merged_chosen.append(updated)
+            chosen = merged_chosen
+        kept.extend(chosen)
+    return kept
+
+
 def _prepare_page(page, selected, *, root, output, args, runtime):
     """首次准备整页，局部纠错则只生成目标组的替换材料。"""
     page_id = page["pageId"]
@@ -1487,11 +1577,9 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
     page["regions"] = []
     if not selected:
         return []
-    # 非重分格路径在入口直接滤除识字判空噪点，避免污染文字归属占位与气泡补擦护栏。
+    # 非重分格路径在入口滤除识字判空噪点；同组多格气泡部分判空时合回相邻已选子格，防止漏擦原文。
     if not repairing:
-        candidates = [
-            candidate for candidate in candidates if candidate["regionId"] in selected
-        ]
+        candidates = _merge_unselected_bubble_parts(root, page_id, candidates, selected)
     original, _ = load_source_image(
         root / page["original"], orientation=page["orientation"]
     )
@@ -1689,9 +1777,7 @@ def prepare(args, runtime):
 
 def _distance_field(mask):
     """补零边后测量到区域外的距离，输出 Chromium 读取的 Float32 字节。"""
-    distance = cv2.distanceTransform(
-        np.pad(mask.astype(np.uint8), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-    )[1:-1, 1:-1]
+    distance = fill.inner_distance(mask)
     return base64.b64encode(distance.astype("<f4").tobytes()).decode("ascii")
 
 
@@ -1907,10 +1993,17 @@ def _crop_mask_context(original, mask):
     image = original[crop_slice]
     local_mask = mask[crop_slice]
     ring = cv2.dilate(local_mask, fill.ellipse(EDIT_RING_RADIUS)) & (local_mask == 0)
-    mode, target, opaque_only = fill.analyze_background(
-        image, local_mask | ring, local_mask
+    bg = fill.analyze_background(image, local_mask | ring, local_mask)
+    return (
+        (x, y, w, h),
+        (left, top),
+        image,
+        local_mask,
+        ring,
+        bg.mode,
+        bg.target,
+        bg.opaque_only,
     )
-    return (x, y, w, h), (left, top), image, local_mask, ring, mode, target, opaque_only
 
 
 def _erase_region_mask(
