@@ -76,6 +76,7 @@ export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   models: null,
   agent_skills: { disabled: { builtin: [], user: [] }, user_order: [] },
   agent_personality: null,
+  agent_instruction: null,
 };
 
 const PROJECT_SAVE_MODE_SET = new Set<ProjectSaveMode>(PROJECT_SAVE_MODES);
@@ -210,7 +211,8 @@ export class Setting {
       REMOVED_TRANSLATION_PROMPT_PRESETS.has(value)
     )
       return "";
-    if (key === "agent_personality") return typeof value === "string" ? value : null;
+    if (key === "agent_personality" || key === "agent_instruction")
+      return typeof value === "string" ? value : null; // null 回退默认，空字符串保留显式清空。
     if (key === "agent_skills") return normalize_agent_skill_settings(value);
     if (key === "app_language") {
       return normalize_app_language(value);

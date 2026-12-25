@@ -88,8 +88,8 @@ export const skill_editor_extension: Extension = [
   metadata_marks,
 ];
 
-/** 人格使用同一文档语法，名称和描述固定，正文仍可编辑。 */
-export const personality_editor_extension: Extension = [
+/** 系统设定文档使用同一文档语法，名称和描述固定，正文仍可编辑。 */
+export const system_skill_editor_extension: Extension = [
   skill_markdown,
   protect_metadata(true),
   metadata_marks,

@@ -3,7 +3,8 @@ export const ko_kr_knowledge_page = {
   user: "사용자 스킬",
   knowledge: "프로젝트 지식",
   readonly: "읽기 전용",
-  personality_description: "지능형 어시스턴트의 역할 설정",
+  personality_description: "지능형 어시스턴트의 역할 설정, 모든 프로젝트에 전역 적용",
+  instruction_description: "지능형 어시스턴트의 사용자 지정 지침, 모든 프로젝트에 전역 적용",
   install: {
     title: "설치 안내",
     description: "스킬 링크를 AGENT에 보내고 이 스킬을 설치해 달라고 요청하세요",

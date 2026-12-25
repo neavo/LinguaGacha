@@ -3,7 +3,10 @@ export const pt_br_knowledge_page = {
   user: "Habilidades do usuário",
   knowledge: "Conhecimento do projeto",
   readonly: "Somente leitura",
-  personality_description: "Configurações de personalidade do assistente inteligente",
+  personality_description:
+    "Configurações de personalidade do assistente inteligente, aplicadas globalmente em todos os projetos",
+  instruction_description:
+    "Instruções personalizadas do assistente inteligente, aplicadas globalmente em todos os projetos",
   install: {
     title: "Guia de instalação",
     description: "Envie o link da habilidade para o AGENT e peça que ele a instale",

@@ -3,7 +3,10 @@ export const de_de_knowledge_page = {
   user: "Benutzer-Skills",
   knowledge: "Projektwissen",
   readonly: "Schreibgeschützt",
-  personality_description: "Persönlichkeitseinstellungen des intelligenten Assistenten",
+  personality_description:
+    "Persönlichkeitseinstellungen des intelligenten Assistenten, gelten projektübergreifend global",
+  instruction_description:
+    "Benutzerdefinierte Anweisungen für den intelligenten Assistenten, gelten projektübergreifend global",
   install: {
     title: "Installationsanleitung",
     description: "Skill-Link an AGENT senden und um die Installation des Skills bitten",

@@ -1,7 +1,7 @@
 import path from "node:path";
 import { is_temporary_project_file_name } from "../app/app-path-service";
 import type { AppLanguage } from "../../domain/app-language";
-import { AgentPersonalityService } from "../agent/agent-personality-service";
+import { AgentSystemSkillService } from "../agent/agent-system-skill-service";
 import type { PDFHost } from "../../shared/pdf";
 import type { ImageTextHost } from "../../shared/image-text";
 import type { AgentImageHost } from "../../shared/agent-image";
@@ -123,7 +123,7 @@ export class GuiBackendBootstrap {
       const gateway = new ApiGatewayServer({
         backendServices: services,
         skillsService: agent_runtime.skills,
-        personalityService: new AgentPersonalityService(
+        systemSkillsService: new AgentSystemSkillService(
           resources.paths,
           resources.settings,
           services.globalGate,

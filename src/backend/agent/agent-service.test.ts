@@ -93,7 +93,8 @@ const skill_test_fixture = (() => {
 const agent_resource_fixture = vi.hoisted(() => ({
   system_prompt: "system-prompt-fixture",
   system_prompt_loader: vi.fn(
-    () => "system-prompt-fixture\n\n{{agent_personality}}\n\nfixed-after-personality-fixture",
+    () =>
+      "system-prompt-fixture\n\n{{agent_personality}}\n\nfixed-after-personality-fixture\n\n{{agent_instruction}}",
   ),
 }));
 const agent_model_registrar = vi.hoisted(() => vi.fn());
@@ -633,8 +634,9 @@ describe("AgentService", () => {
     expect(fake_state.prompts).toEqual(["输入", "执行工具", "重开"]);
   });
 
-  it("回合发布递增 revision、稳定 system prompt 与动态角色，原样传递图片/批注/技能引用", async () => {
-    const { service, publish, set_personality, set_search_model } = await create_service();
+  it("回合发布递增 revision、稳定 system prompt 与动态角色/指令，原样传递图片/批注/技能引用", async () => {
+    const { service, publish, set_personality, set_instruction, set_search_model } =
+      await create_service();
     const snap = service.get_snapshot();
     snap.skills[0]!.displayDescriptions["en-US"] = "污染";
     expect(service.get_snapshot().skills).toEqual(skill_test_fixture.snapshots);
@@ -674,7 +676,19 @@ describe("AgentService", () => {
       expect(fake_state.system_prompts.at(-1)).toContain(
         `system-prompt-fixture\n\n${body}\n\nfixed-after-personality-fixture`,
       );
+      expect(fake_state.system_prompts.at(-1)).not.toContain("# 自定义指令");
     }
+
+    set_instruction("禁止自动创建 lg-* 技能");
+    await service.send_message({ text: "带自定义指令" });
+    await wait_for_idle(service);
+    expect(fake_state.system_prompts.at(-1)).toContain(
+      "fixed-after-personality-fixture\n\n# 自定义指令\n\n禁止自动创建 lg-* 技能",
+    );
+    set_instruction("  ");
+    await service.send_message({ text: "清空自定义指令" });
+    await wait_for_idle(service);
+    expect(fake_state.system_prompts.at(-1)).not.toContain("# 自定义指令");
 
     // 会话中途配置有效搜索模型后，下一轮动态提示段热切换为可用态。
     set_search_model("exa", "exa-key");
@@ -1733,12 +1747,14 @@ describe("AgentService", () => {
     let batch_model_id: string | null = null;
     let media_model_id: string | null = null;
     let personality: string | null = null;
+    let instruction: string | null = null;
     let search_selection: string | null = null;
     let search_models: Array<{ id: string; api_key: string }> = [];
     const settings = {
       read_setting: () => ({
         app_language: "ZH" as const,
         agent_personality: personality,
+        agent_instruction: instruction,
         model_selection: {
           agent: agent_model_id,
           agent_batch_translation: batch_model_id,
@@ -1950,6 +1966,9 @@ describe("AgentService", () => {
       },
       set_personality: (value: string | null) => {
         personality = value;
+      },
+      set_instruction: (value: string | null) => {
+        instruction = value;
       },
       set_search_model: (id: string | null, api_key = "") => {
         search_selection = id;

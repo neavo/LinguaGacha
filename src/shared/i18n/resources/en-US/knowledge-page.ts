@@ -3,7 +3,10 @@ export const en_us_knowledge_page = {
   user: "User skills",
   knowledge: "Project knowledge",
   readonly: "Read-only",
-  personality_description: "Personality settings for your intelligent assistant",
+  personality_description:
+    "Personality settings for your intelligent assistant, applied globally across projects",
+  instruction_description:
+    "Custom instructions for your intelligent assistant, applied globally across projects",
   install: {
     title: "Installation guide",
     description: "Send the skill link to AGENT and ask it to install the skill",

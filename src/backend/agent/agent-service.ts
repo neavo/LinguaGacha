@@ -96,7 +96,7 @@ import {
 } from "./agent-subagent";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
 import {
-  insert_agent_personality,
+  build_agent_system_prompt,
   load_agent_personality,
   load_agent_subagent_prompt,
   load_agent_system_prompt,
@@ -1428,10 +1428,13 @@ export class AgentService {
       subagentTools: [this.create_workspace_run_tool("subagent")],
       continueText: () => this.read_continue_text(),
       systemPrompt: () => {
-        const override = this.settings.read_setting().agent_personality;
-        return insert_agent_personality(
+        const setting = this.settings.read_setting();
+        return build_agent_system_prompt(
           resources.baseSystemPrompt,
-          typeof override === "string" ? override : resources.defaultPersonality,
+          typeof setting.agent_personality === "string"
+            ? setting.agent_personality
+            : resources.defaultPersonality,
+          typeof setting.agent_instruction === "string" ? setting.agent_instruction : "",
         );
       },
       subagentPrompt: resources.subagentPrompt,

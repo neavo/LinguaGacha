@@ -3,7 +3,10 @@ export const vi_vn_knowledge_page = {
   user: "Kỹ năng người dùng",
   knowledge: "Kiến thức dự án",
   readonly: "Chỉ đọc",
-  personality_description: "Thiết lập tính cách cho trợ lý thông minh của bạn",
+  personality_description:
+    "Thiết lập tính cách cho trợ lý thông minh của bạn, áp dụng toàn cục cho mọi dự án",
+  instruction_description:
+    "Hướng dẫn tùy chỉnh cho trợ lý thông minh của bạn, áp dụng toàn cục cho mọi dự án",
   install: {
     title: "Hướng dẫn cài đặt",
     description: "Gửi liên kết kỹ năng cho AGENT và yêu cầu cài đặt",

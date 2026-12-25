@@ -5,7 +5,9 @@ import type { AppPathService } from "../app/app-path-service";
 
 type AgentSystemPromptPaths = Pick<AppPathService, "get_agent_system_prompt_path">;
 type AgentSystemPromptNativeFs = Pick<NativeFs, "read_text_file">;
-const PERSONALITY_SLOT = "{{agent_personality}}";
+const PERSONALITY_SLOT = "{{agent_personality}}"; // 主系统提示词中的角色设定槽位。
+const INSTRUCTION_SLOT = "{{agent_instruction}}"; // 主系统提示词末尾的自定义指令槽位。
+const PROMPT_SLOT_PATTERN = /\{\{agent_(personality|instruction)\}\}/g; // 单遍替换正则，防跨槽位干扰。
 
 /** 读取必需的内置 Agent system prompt；资源损坏时禁止无基础约束启动。 */
 export function load_agent_system_prompt(
@@ -13,17 +15,33 @@ export function load_agent_system_prompt(
   native_fs: AgentSystemPromptNativeFs = default_native_fs,
 ): string {
   const prompt = load_prompt(paths.get_agent_system_prompt_path(), native_fs);
-  if (prompt.split(PERSONALITY_SLOT).length !== 2) {
-    throw new AppErrors.AppError("file.invalid_structure", {
-      diagnostic_context: { reason: "invalid_agent_personality_slot" },
-    });
+  for (const [slot, reason] of [
+    [PERSONALITY_SLOT, "invalid_agent_personality_slot"],
+    [INSTRUCTION_SLOT, "invalid_agent_instruction_slot"],
+  ] as const) {
+    if (prompt.split(slot).length !== 2) {
+      throw new AppErrors.AppError("file.invalid_structure", {
+        diagnostic_context: { reason },
+      });
+    }
   }
   return prompt;
 }
 
-/** 在模板原位插入正文；回调替换保留用户输入中的美元符号等字面内容。 */
-export function insert_agent_personality(prompt: string, personality: string): string {
-  return prompt.replace(PERSONALITY_SLOT, () => personality);
+/** 单遍替换内置槽位，避免正文中的占位符或美元符号互相干扰；自定义指令为空时整段省略。 */
+export function build_agent_system_prompt(
+  prompt: string,
+  personality: string,
+  instruction: string,
+): string {
+  const trimmed_instruction = instruction.trim();
+  const instruction_section =
+    trimmed_instruction === "" ? "" : `# 自定义指令\n\n${trimmed_instruction}`; // 空白指令整段省略，避免空标题占上下文。
+  return prompt
+    .replace(PROMPT_SLOT_PATTERN, (_, key: "personality" | "instruction") =>
+      key === "personality" ? personality : instruction_section,
+    )
+    .trimEnd();
 }
 
 /** 默认角色与固定系统指令同属启动资源，用户覆盖值由应用配置持久化。 */

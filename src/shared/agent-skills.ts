@@ -1,8 +1,13 @@
 import type { AgentSkillDisplayDescriptions } from "./agent";
 
-export const AGENT_SKILL_MAIN_FILE = "SKILL.md";
-export const AGENT_SKILL_UI_FILE = "ui.json";
-const MAX_SKILL_NAME_LENGTH = 64;
+export const AGENT_SKILL_MAIN_FILE = "SKILL.md"; // 技能包固定入口文件名。
+export const AGENT_SKILL_UI_FILE = "ui.json"; // 技能包多语言展示元数据文件名。
+export const AGENT_SYSTEM_SKILL_IDS = ["personality", "instruction"] as const; // 有序系统设定列表，决定技能页顶部展示顺序。
+export type AgentSystemSkillId = (typeof AGENT_SYSTEM_SKILL_IDS)[number];
+
+/** 应用级系统设定独立于技能目录；版本包含覆盖状态，重置和空正文具有不同语义。 */
+export type AgentSystemSkillDocument = { body: string; revision: string };
+const MAX_SKILL_NAME_LENGTH = 64; // 技能名称上限（按 Unicode 码点计）。
 
 /** 模型目录、偏好与编辑共用单行消费值，原文件由后端保留。 */
 export function normalize_agent_skill_text(value: string): string {

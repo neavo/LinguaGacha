@@ -1,5 +1,5 @@
 import type { AgentService } from "../agent/agent-service";
-import type { AgentPersonalityService } from "../agent/agent-personality-service";
+import type { AgentSystemSkillService } from "../agent/agent-system-skill-service";
 import type { AgentSkillsApi } from "../agent/agent-skills-service";
 import type { Hono } from "hono";
 import { Readable } from "node:stream";
@@ -19,7 +19,7 @@ export interface ApiRouteContext {
   app: Hono;
   services: BackendServices<AgentService>;
   skills: AgentSkillsApi;
-  personality: Pick<AgentPersonalityService, "read" | "save">;
+  systemSkills: Pick<AgentSystemSkillService, "read" | "save">;
   postJson: ApiPostJsonRoute;
   request: ApiRequestRoute;
   createEventStreamResponse: () => Response;
@@ -51,8 +51,14 @@ export function register_api_routes(context: ApiRouteContext): void {
     return agent;
   };
 
-  context.postJson("/api/agent/personality/read", () => context.personality.read());
-  context.postJson("/api/agent/personality/save", (body) => context.personality.save(body));
+  context.postJson("/api/agent/personality/read", () => context.systemSkills.read("personality"));
+  context.postJson("/api/agent/personality/save", (body) =>
+    context.systemSkills.save("personality", body),
+  );
+  context.postJson("/api/agent/instruction/read", () => context.systemSkills.read("instruction"));
+  context.postJson("/api/agent/instruction/save", (body) =>
+    context.systemSkills.save("instruction", body),
+  );
   context.postJson("/api/agent/skills", () => context.skills.read_reference_skills());
   context.postJson("/api/skills/delete", (body) => context.skills.delete(body));
   context.postJson("/api/skills/snapshot", () => context.skills.snapshot());
