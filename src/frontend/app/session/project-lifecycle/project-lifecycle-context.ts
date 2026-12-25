@@ -4,14 +4,15 @@ import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-cont
 
 export type ProjectLifecycle = Readonly<{
   busy: boolean;
+  previewing_project: boolean; // 预览期间暂停草稿输入，仍允许确认打开。
   request_create: () => void;
   save_temporary_project: (options: {
     projectId: string;
     anchor_paths?: readonly string[];
     custom_name?: string;
   }) => Promise<ProjectStore | null>;
-  request_open: (path?: string) => void;
-  open_recent_project: (path: string) => void;
+  /** 传入路径时先预览。无参时由系统选择器确认打开。 */
+  request_open: (path?: string, options?: { from_recent?: boolean }) => void;
   remove_recent_project: (path: string) => void;
   request_close: (projectId: string, remove_path?: string) => void;
   request_rename: (target: ProjectRenameTarget, name: string) => void;

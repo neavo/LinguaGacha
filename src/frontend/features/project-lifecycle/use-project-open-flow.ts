@@ -7,19 +7,31 @@ import type { ProjectLoadPayload, RunProjectLoad } from "./use-project-load";
 import { read_project_version_confirmation, type ProjectOpenRequest } from "@shared/project-open";
 
 type SelectedProject = { path: string; from_recent: boolean }; // 最近记录缺失时提供移除入口。
-type PendingConfirmation = SelectedProject & { target_app_version: string };
+type ProjectOpenConfirmation =
+  | ({ kind: "preview" } & SelectedProject)
+  | ({ kind: "newer_version"; target_app_version: string } & SelectedProject)
+  | { kind: "missing_recent"; path: string };
 
-/** 工程打开随应用会话常驻，版本确认绑定本次路径。 */
+/** 工程打开随应用会话常驻，预览、版本与缺失确认共用互斥状态。 */
 export function useProjectOpenFlow(run_project_load: RunProjectLoad) {
   const { t } = useI18n();
   const { settings_snapshot, refresh_settings, open_projects, refresh_projects } =
     useDesktopState();
-  const [pending_confirmation, set_pending_confirmation] = useState<PendingConfirmation | null>(
-    null,
-  );
-  const [missing_recent_project, set_missing_recent_project] = useState<SelectedProject | null>(
-    null,
-  );
+  const [confirmation, set_confirmation] = useState<ProjectOpenConfirmation | null>(null);
+
+  /** 预览和打开都可能遇到文件失效。只有最近工程能在此移除记录。 */
+  function handle_load_error(target: SelectedProject | null, error: unknown): void {
+    if (
+      target?.from_recent &&
+      error instanceof DesktopApiError &&
+      error.code === "project.not_found"
+    ) {
+      set_confirmation({ kind: "missing_recent", path: target.path });
+      return;
+    }
+    push_error_toast(t("app.feedback.load_failed"), error);
+  }
+
   /** 应用会话串行调起选择器和打开请求，版本确认仍使用本次选择。 */
   async function open_project(
     path?: string,
@@ -27,7 +39,7 @@ export function useProjectOpenFlow(run_project_load: RunProjectLoad) {
     confirmed_target_app_version?: string,
   ): Promise<void> {
     let target: SelectedProject | null = path === undefined ? null : { path, from_recent };
-    set_pending_confirmation(null);
+    set_confirmation(null);
     try {
       if (target === null) {
         const result = await window.desktopApp.pickProjectFilePath(
@@ -63,20 +75,22 @@ export function useProjectOpenFlow(run_project_load: RunProjectLoad) {
         );
       }
     } catch (error) {
-      if (target !== null && error instanceof DesktopApiError) {
-        if (error.code === "project.newer_app_version") {
-          const details = read_project_version_confirmation(error.details);
-          if (details) {
-            set_pending_confirmation({ ...target, target_app_version: details.target_app_version });
-            return;
-          }
-        }
-        if (target.from_recent && error.code === "project.not_found") {
-          set_missing_recent_project(target);
+      if (
+        target &&
+        error instanceof DesktopApiError &&
+        error.code === "project.newer_app_version"
+      ) {
+        const details = read_project_version_confirmation(error.details);
+        if (details) {
+          set_confirmation({
+            kind: "newer_version",
+            ...target,
+            target_app_version: details.target_app_version,
+          });
           return;
         }
       }
-      push_error_toast(t("app.feedback.load_failed"), error);
+      handle_load_error(target, error);
     }
   }
 
@@ -85,26 +99,34 @@ export function useProjectOpenFlow(run_project_load: RunProjectLoad) {
     try {
       await api_fetch("/api/settings/recent-projects/remove", { path });
       await refresh_settings();
-      set_missing_recent_project(null);
+      set_confirmation((current) =>
+        current?.kind === "missing_recent" && current.path === path ? null : current,
+      );
     } catch (error) {
       push_error_toast(t("project.open.remove_unavailable"), error);
     }
   }
 
+  /** 确认动作绑定当前目标，只有版本确认才授权指定版本。 */
+  async function confirm(): Promise<void> {
+    if (!confirmation) return;
+    if (confirmation.kind === "missing_recent")
+      return handle_recent_project_remove(confirmation.path);
+    return open_project(
+      confirmation.path,
+      confirmation.from_recent,
+      confirmation.kind === "newer_version" ? confirmation.target_app_version : undefined,
+    );
+  }
+
   return {
-    pending_confirmation,
-    missing_recent_project,
+    confirmation,
+    confirm,
+    handle_load_error,
     handle_recent_project_remove,
-    open_project,
-    confirm_open: () =>
-      pending_confirmation === null
-        ? Promise.resolve()
-        : open_project(
-            pending_confirmation.path,
-            pending_confirmation.from_recent,
-            pending_confirmation.target_app_version,
-          ),
-    cancel_confirmation: () => set_pending_confirmation(null),
-    close_missing_recent: () => set_missing_recent_project(null),
+    pick_and_open: () => open_project(),
+    request_preview: (path: string, from_recent = false) =>
+      set_confirmation({ kind: "preview", path, from_recent }),
+    cancel_confirmation: () => set_confirmation(null),
   };
 }

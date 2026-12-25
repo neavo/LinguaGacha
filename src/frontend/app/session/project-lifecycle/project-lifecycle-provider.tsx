@@ -136,16 +136,15 @@ export function ProjectLifecycleProvider(props: {
     <ProjectLifecycleContext.Provider
       value={{
         busy,
+        previewing_project: open.confirmation?.kind === "preview",
         request_create: () => {
           if (!running.current) set_create_languages(read_project_language_preference());
         },
         save_temporary_project: async (options) =>
           (await run_operation(() => save_temporary(options))) ?? null,
-        request_open: (path) => {
-          void run_operation(() => open.open_project(path));
-        },
-        open_recent_project: (path) => {
-          void run_operation(() => open.open_project(path, true));
+        request_open: (path, options) => {
+          if (path === undefined) void run_operation(open.pick_and_open);
+          else if (!running.current) open.request_preview(path, options?.from_recent);
         },
         remove_recent_project: (path) => {
           void run_operation(() => open.handle_recent_project_remove(path));
@@ -161,8 +160,9 @@ export function ProjectLifecycleProvider(props: {
       {props.children}
       <ProjectOpenConfirmations
         flow={open}
+        busy={busy}
         on_confirm={async () => {
-          await run_operation(open.confirm_open);
+          await run_operation(open.confirm);
         }}
       />
       <AppConfirmDialog
