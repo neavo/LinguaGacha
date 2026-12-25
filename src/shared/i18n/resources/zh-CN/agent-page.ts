@@ -144,6 +144,7 @@ export const zh_cn_agent_page = {
   main_agent: "主代理",
   subagent: {
     title: "子代理",
+    dormant: "休眠",
     personas: {
       yuzu: "柚子",
       serena: "瑟蕾娜",

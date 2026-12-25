@@ -1926,7 +1926,7 @@ describe("AgentService", () => {
       skills,
       catalog,
       providers,
-      images: { prepare, prepare_jpeg: vi.fn() },
+      images: { prepare, prepare_content: vi.fn() },
       batchTranslation: batch_translation ?? {
         run_under_agent: async () => ({ status: "done", run_id: "tr", progress: null }),
       },

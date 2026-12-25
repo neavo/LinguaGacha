@@ -154,6 +154,7 @@ export const de_de_agent_page = {
   main_agent: "Hauptagent",
   subagent: {
     title: "Subagent",
+    dormant: "Ruhend",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

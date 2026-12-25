@@ -20,7 +20,7 @@ type CachedImage = AgentImage<AgentImageMimeType>;
 /** 用户附图、工具图片和网关发送副本共享应用级图片缓存。 */
 export class AgentImageService {
   private readonly cache = new Map<string, CachedImage>(); // 插入顺序就是最近使用顺序
-  private readonly jpeg_keys = new WeakMap<ImageContent, string>(); // 避免每轮重新哈希历史原图
+  private readonly content_hashes = new WeakMap<ImageContent, string>(); // 避免每轮重新哈希同一冻结历史原图
   private cache_bytes = 0; // Base64 恒为纯 ASCII，按单字节字符长度累计缓存占用
   private readonly lifetime = new AbortController(); // 应用关闭取消转换，迟到结果不能重新填充缓存
   private readonly pending = new Map<string, Promise<CachedImage>>(); // 同内容同格式消费者共用在途转换
@@ -28,17 +28,18 @@ export class AgentImageService {
   /** 宿主执行编解码，服务校验结果并管理应用级缓存。 */
   public constructor(private readonly host: AgentImageHost) {}
 
-  /** 将用户附图和工具图片转为写入模型历史的 WebP。 */
+  /** 将用户附图和工具图片转为写入模型历史的 WebP（合规 WebP 原字节透传）。 */
   public prepare(input: Uint8Array, signal?: AbortSignal): Promise<AgentImage> {
     return this.prepare_as(input, "image/webp", signal);
   }
 
-  /** 网关只转换历史图片的发送副本，原图仍由会话持有。 */
-  public prepare_jpeg(
+  /** 按目标格式准备消息中的图片发送副本（合规原字节透传，其余按统一上限缩图转码），原图仍由会话持有。 */
+  public prepare_content<Mime extends AgentImageMimeType>(
     image: Readonly<ImageContent>,
+    outputMimeType: Mime,
     signal?: AbortSignal,
-  ): Promise<AgentImage<"image/jpeg">> {
-    return this.prepare_as(image, "image/jpeg", signal);
+  ): Promise<AgentImage<Mime>> {
+    return this.prepare_as(image, outputMimeType, signal);
   }
 
   /** 两种格式共享缓存和在途任务。取消只结束当前调用者的等待。 */
@@ -51,18 +52,20 @@ export class AgentImageService {
       signal === undefined ? this.lifetime.signal : AbortSignal.any([signal, this.lifetime.signal]);
     effective_signal.throwIfAborted();
 
-    // SDK 复用冻结的历史图片。弱索引只存键，完整图片仍受 LRU 容量约束。
-    let decoded: Uint8Array | undefined;
+    // SDK 复用冻结的历史图片。弱索引只存内容摘要，按目标格式拼键避免双格式串用。
+    let decoded: Uint8Array | undefined; // 惰性解码后的原图字节缓存，避免命中内存缓存时无谓解码
     const read_bytes = () =>
       input instanceof Uint8Array ? input : (decoded ??= Buffer.from(input.data, "base64"));
-    let key = input instanceof Uint8Array ? undefined : this.jpeg_keys.get(input);
-    if (key === undefined) {
+    let hash = input instanceof Uint8Array ? undefined : this.content_hashes.get(input); // 原图字节 SHA-256 摘要
+    if (hash === undefined) {
       const bytes = read_bytes();
       if (bytes.byteLength === 0 || bytes.byteLength > AGENT_IMAGE_INPUT_MAX_BYTES)
         throw image_error("image_input_too_large");
-      key = `${outputMimeType}:${createHash("sha256").update(bytes).digest("hex")}`;
-      if (!(input instanceof Uint8Array) && Object.isFrozen(input)) this.jpeg_keys.set(input, key);
+      hash = createHash("sha256").update(bytes).digest("hex");
+      if (!(input instanceof Uint8Array) && Object.isFrozen(input))
+        this.content_hashes.set(input, hash);
     }
+    const key = `${outputMimeType}:${hash}`; // 缓存与在途去重键，隔离同原图不同目标格式
     const cached = this.cache.get(key) as AgentImage<Mime> | undefined;
     if (cached !== undefined) {
       this.cache.delete(key);

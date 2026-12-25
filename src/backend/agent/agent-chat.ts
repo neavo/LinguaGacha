@@ -309,7 +309,7 @@ type ChatOptions = {
   skillsPrompt: () => string;
   continueText: () => string;
   log: AgentRuntimeLog;
-  images: Pick<AgentImageService, "prepare_jpeg">;
+  images: Pick<AgentImageService, "prepare_content">;
   onChange: () => void;
   onModelEvent: (event: AssistantMessageEvent, subagentId: string | null) => void;
   onCloseProviderSession?: (sessionId: string) => Promise<void>;
@@ -476,7 +476,7 @@ export class AgentChat {
                   jpeg: {
                     limit,
                     convert: async (image) =>
-                      (await this.options.images.prepare_jpeg(image, signal)).data,
+                      (await this.options.images.prepare_content(image, "image/jpeg", signal)).data,
                   },
                 }
               : {}),

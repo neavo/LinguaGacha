@@ -375,7 +375,7 @@
   padding-right: 9px;
 }
 
-/* 未激活子代理保留不可交互的原生禁用语义，但不整行置灰，状态交由行尾虚圈表达。 */
+/* 未激活子代理保留不可交互的原生禁用语义，但不整行置灰，状态交由休眠文案与行尾虚圈表达。 */
 .project-workspace__subagent-item:disabled {
   opacity: 1;
 }
@@ -404,8 +404,12 @@
   justify-content: center;
 }
 
-.project-workspace__subagent-elapsed {
-  flex: 0 0 auto;
+/* 统一承接姓名后的休眠状态与运行耗时，超宽时优雅省略。 */
+.project-workspace__subagent-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted-foreground);
   font-size: var(--ui-font-size-12);
   font-weight: 400; /* 不随列表项选中态加粗 */

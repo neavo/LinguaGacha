@@ -152,6 +152,7 @@ export const ko_kr_agent_page = {
   main_agent: "메인 에이전트",
   subagent: {
     title: "서브 에이전트",
+    dormant: "휴면",
     personas: {
       yuzu: "유즈",
       serena: "세레나",
