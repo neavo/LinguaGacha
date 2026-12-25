@@ -60,12 +60,7 @@ async function create_chat(
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const onModelEvent = vi.fn();
   const onCloseProviderSession = vi.fn(async (_id: string) => {});
-  const prepare_jpeg = vi.fn(async (input: Readonly<ImageContent>) => ({
-    data: input.data,
-    mimeType: "image/jpeg" as const,
-    width: 1,
-    height: 1,
-  }));
+  const prepare_content = vi.fn();
   const chat = await AgentChat.open({
     documentKey: options.chatId ?? "chat-test",
     storage: options.storage ?? new MemoryStorage(),
@@ -81,14 +76,19 @@ async function create_chat(
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
-    images: { prepare_jpeg },
+    images: {
+      prepare_content: async (image, outputMimeType) => {
+        prepare_content(image, outputMimeType);
+        return { data: image.data, mimeType: outputMimeType, width: 1, height: 1 };
+      },
+    },
     onChange,
     onModelEvent,
     onCloseProviderSession,
   });
   onTestFinished(() => chat.close());
   await chat.configure(provider.getModel(), "off");
-  return { chat, provider, append, onModelEvent, onCloseProviderSession, prepare_jpeg };
+  return { chat, provider, append, onModelEvent, onCloseProviderSession, prepare_content };
 }
 
 /** 每个重开场景独占临时工程，保留真实连接和文件生命周期。 */
@@ -130,7 +130,7 @@ async function open(
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
-    images: { prepare_jpeg: vi.fn() },
+    images: { prepare_content: vi.fn() },
     onChange,
     onModelEvent: vi.fn(),
   });
@@ -967,7 +967,7 @@ function first_images(messages: Message[]): ImageContent[] {
 }
 
 it("Vercel 遇到 413 时复用 JPEG 减图重试，保留失败诊断且只发布一次回复", async () => {
-  const { chat, provider, append, onModelEvent, prepare_jpeg } = await create_chat();
+  const { chat, provider, append, onModelEvent, prepare_content } = await create_chat();
   const vercel = fauxProvider({
     provider: "vercel-ai-gateway",
     api: "openai-completions",
@@ -999,7 +999,7 @@ it("Vercel 遇到 413 时复用 JPEG 减图重试，保留失败诊断且只发�
   await chat.configure(provider.getModel(), "off");
   await talk(chat, "换回");
   expect(first_images(respond.mock.calls[1]![0].messages)).toEqual(pictures);
-  expect(prepare_jpeg).toHaveBeenCalledTimes(pictures.length);
+  expect(prepare_content).toHaveBeenCalledTimes(pictures.length);
 });
 
 it("纯文本 413 仍由 SDK 压缩后恢复", async () => {

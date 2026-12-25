@@ -2,6 +2,7 @@ import { is_google_protocol, type EffectiveModelRequest } from "../../domain/mod
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record, read_json_integer } from "../../domain/json";
 
+import type { AgentImageMimeType } from "../../shared/agent-image";
 import { to_log_error, type LogError } from "../../shared/error";
 import {
   build_model_request_snapshot,
@@ -20,18 +21,19 @@ import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 
-/** 宿主转码只提供发送用 JPEG 字节，原消息由调用方保留。 */
-export type ImageToJpegConverter = (
+/** 宿主按目标格式准备发送用图片（合规原字节透传，其余按统一规格转码），原消息由调用方保留。 */
+export type RequestImagePreparer = (
   image: Readonly<{ type: "image"; data: string; mimeType: string }>,
+  outputMimeType: AgentImageMimeType,
   signal: AbortSignal,
-) => Promise<string>;
+) => Promise<Readonly<{ data: string; mimeType: AgentImageMimeType }>>;
 
 /** 构造 OneShot LLMClient 所需的依赖注入项。 */
 interface LLMClientOptions {
   providers: ModelProviderCatalogReader;
   acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
-  convertImageToJpeg?: ImageToJpegConverter; // 可选 WebP 发送副本转码回调，命中 Vercel 网关时透明启用
+  prepareRequestImage?: RequestImagePreparer; // 可选发送图片规范化回调：对齐 Agent（默认 WebP，Vercel 回落 JPEG）
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
   catalog: PiModelCatalogReader;
 }
@@ -125,7 +127,7 @@ export class LLMClient implements LLMClientPort {
         snapshot,
         body.messages,
         request_signal,
-        this.options.convertImageToJpeg,
+        this.options.prepareRequestImage,
       );
       const request = resolve_one_shot_pi_request(
         snapshot,
@@ -209,34 +211,42 @@ export class LLMClient implements LLMClientPort {
   }
 }
 
-/** 仅在向 Vercel 网关发送 WebP 时透明转为 JPEG，避免网关转成 PNG 放大请求体且不修改原消息。 */
+/** 按 Agent 统一规格准备请求图片（默认 WebP、Vercel 回落 JPEG，合规原图由宿主原字节透传），不修改原消息。 */
 async function prepare_request_messages(
   snapshot: ModelRequestSnapshot,
   messages: LLMMessage[],
   signal: AbortSignal,
-  convert?: ImageToJpegConverter,
+  prepare_image?: RequestImagePreparer,
 ): Promise<LLMMessage[]> {
   if (
-    !convert ||
-    !requires_jpeg_request_images({
-      provider: snapshot.provider_id_pi || snapshot.provider,
-      baseUrl: snapshot.endpoint.base_url,
-    })
+    !prepare_image ||
+    !messages.some(
+      (message) =>
+        Array.isArray(message.content) && message.content.some((part) => part.type === "image"),
+    )
   ) {
     return messages;
   }
-  // 只复制消息和内容数组，媒体数据仍复用原值。逐张等待转码，避免并行解码占满内存。
+  const target_mime: AgentImageMimeType = requires_jpeg_request_images({
+    provider: snapshot.provider_id_pi || snapshot.provider,
+    baseUrl: snapshot.endpoint.base_url,
+  })
+    ? "image/jpeg"
+    : "image/webp"; // 常规供应商统一发 WebP，Vercel 网关回落 JPEG 避免服务端转为 PNG 膨胀
+  // 只复制含图消息与内容数组，非图片块沿用原引用；逐张等待避免并行解码占满内存。
   const result = messages.slice();
   for (const [i, message] of messages.entries()) {
     if (typeof message.content === "string") continue;
+    if (!message.content.some((part) => part.type === "image")) continue;
     const content = message.content.slice();
     for (const [j, part] of content.entries()) {
-      if (part.type !== "image" || part.mime_type !== "image/webp") continue;
-      const data = await convert(
+      if (part.type !== "image") continue;
+      const prepared = await prepare_image(
         { type: "image", data: part.data, mimeType: part.mime_type },
+        target_mime,
         signal,
       );
-      content[j] = { type: "image", mime_type: "image/jpeg", data };
+      content[j] = { type: "image", mime_type: prepared.mimeType, data: prepared.data };
     }
     result[i] = { role: "user", content };
   }

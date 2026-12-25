@@ -254,6 +254,11 @@ function validate_markdown_layout(markdown, page) {
     const alt = imgMatch[1].trim();
     let j = i + 1;
     while (j < lines.length && lines[j].trim() === "") j++;
+    // 若图片后紧随单个引用块（如补充图内标签译文），越过该引用块继续检查其后的重复图注。
+    if (j < lines.length && lines[j].trim().startsWith(">")) {
+      while (j < lines.length && lines[j].trim().startsWith(">")) j++;
+      while (j < lines.length && lines[j].trim() === "") j++;
+    }
     if (j >= lines.length) continue;
     const rawNext = lines[j].trim();
     const cleanNext = rawNext.replace(/^[*_]+|[*_]+$/gu, "").trim();

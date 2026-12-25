@@ -442,7 +442,12 @@ function WorkspaceSubagentItem({
       <AgentSubagentAvatar persona={persona} size="md" />
       <span className="project-workspace__subagent-main">
         <span className="project-workspace__subagent-name">{label}</span>
-        {item !== undefined && (running || item.endedAt !== null) ? (
+        {item === undefined ? (
+          <span className="project-workspace__subagent-meta">
+            {" · "}
+            {t("agent_page.subagent.dormant")}
+          </span>
+        ) : running || item.endedAt !== null ? (
           <WorkspaceSubagentElapsed item={item} />
         ) : null}
       </span>
@@ -467,7 +472,7 @@ function WorkspaceSubagentElapsed({ item }: { item: AgentSubagentSummary }): JSX
     item.status === "running",
     item.endedAt ?? undefined,
   );
-  return <span className="project-workspace__subagent-elapsed"> · {duration}</span>;
+  return <span className="project-workspace__subagent-meta"> · {duration}</span>;
 }
 
 /** 功能组在打开页面时展示对应路由的图标和标题。 */

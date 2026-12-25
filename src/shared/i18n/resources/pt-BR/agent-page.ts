@@ -153,6 +153,7 @@ export const pt_br_agent_page = {
   main_agent: "Agente principal",
   subagent: {
     title: "Subagente",
+    dormant: "Em repouso",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

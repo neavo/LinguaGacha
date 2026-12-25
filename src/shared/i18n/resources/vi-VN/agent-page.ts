@@ -151,6 +151,7 @@ export const vi_vn_agent_page = {
   main_agent: "Tác tử chính",
   subagent: {
     title: "Tác tử phụ",
+    dormant: "Ngủ đông",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

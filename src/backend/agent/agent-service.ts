@@ -145,7 +145,7 @@ type AgentServiceOptions = {
   userAgent: string;
   runtimeGate: ProjectOperationGate;
   workspace: AgentWorkspacePort;
-  images: Pick<AgentImageService, "prepare" | "prepare_jpeg">;
+  images: Pick<AgentImageService, "prepare" | "prepare_content">;
   logManager: Pick<LogWriter, "scope">;
   publish: (
     topic: typeof AGENT_CHAT_EVENT_TOPIC,

@@ -1,14 +1,14 @@
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+export { prepareTranslate, collectTranslate } from "./translate.mjs";
 export {
-  planTranslate,
   planReview,
-  loadBatch,
-  writeBatch,
-  mergeResults,
+  loadReviewBatch,
+  writeReviewBatch,
+  mergeReview,
   applyPageConfigs,
-} from "./workflow.mjs";
+} from "./review.mjs";
 
 const PACKAGE_SCRIPTS = ["writeback.mjs", "document.mjs", "markdown.mjs", "print.css"]; // 随 `.generic` 封包的最小写回文件集（不含工作流编排脚本）。
 export const NPM_DEPENDENCIES = Object.freeze([
@@ -46,12 +46,6 @@ export async function renderPage(source, request, outFile) {
     return { path: target, bytes: png.length };
   }
   return png;
-}
-
-/** 读取并解析一次原稿，批量输出多页或裁剪区域 PNG。 */
-export async function renderPages(source, requests) {
-  const { render_pdf_pages } = await import("./document.mjs");
-  return render_pdf_pages(await readFile(source), requests);
 }
 
 /** 读取一次原稿，封包和提取共用这份字节。 */

@@ -341,11 +341,17 @@ describe("ProjectWorkspace", () => {
     const subagent_buttons = () => [
       ...sub_panel.querySelectorAll<HTMLButtonElement>(".project-workspace__subagent-item"),
     ];
-    // 未出场的角色保留禁用入口。
+    // 未出场的角色保留禁用入口，并在姓名后提示休眠。
     await act(async () => TestResizeObserver.emit(workspace, 1600));
     expect(subagent_buttons().every((btn) => btn.disabled)).toBe(true);
+    expect(subagent_buttons().map((btn) => btn.textContent)).toEqual([
+      "柚子 · 休眠",
+      "瑟蕾娜 · 休眠",
+      "凛 · 休眠",
+      "琉璃 · 休眠",
+    ]);
 
-    // 角色入口只有分派任务后才可用。
+    // 角色入口只有分派任务后才可用，已启动角色转为展示耗时，未启动角色保持休眠。
     const yuzu: AgentSubagentSummary = {
       id: "sub-1",
       persona: "yuzu",
@@ -364,6 +370,10 @@ describe("ProjectWorkspace", () => {
     };
     await act(async () => set_subagents([yuzu, ruri]));
     expect(subagent_buttons().filter((button) => !button.disabled)).toHaveLength(2);
+    expect(item(container, "柚子").textContent).not.toContain("休眠");
+    expect(item(container, "瑟蕾娜").textContent).toBe("瑟蕾娜 · 休眠");
+    expect(item(container, "凛").textContent).toBe("凛 · 休眠");
+    expect(item(container, "琉璃").textContent).toBe("琉璃 · 4s");
 
     // 宽态点击启用角色打开、再点同一项切回主对话。
     await act(async () => item(container, "柚子").click());

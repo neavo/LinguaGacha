@@ -43,20 +43,21 @@ it("按内容和目标格式缓存、淘汰后重算且不破坏已返回结果"
     mimeType: "image/webp",
     data: Buffer.from(webp(1)).toString("base64"),
   });
-  const as_jpeg = await service.prepare_jpeg(image);
+  const as_jpeg = await service.prepare_content(image, "image/jpeg");
   expect(as_jpeg.mimeType).toBe("image/jpeg");
-  expect(await service.prepare_jpeg({ ...image })).toBe(as_jpeg);
+  expect(await service.prepare_content({ ...image }, "image/jpeg")).toBe(as_jpeg);
+  expect(await service.prepare_content(image, "image/webp")).toBe(first); // 同一冻结对象请求 WebP 与 JPEG 不串键。
   expect(host).toHaveBeenCalledTimes(2);
 
   // 40 张满额图片的两种格式可同时驻留。先刷新 JPEG 再刷新 WebP，让 JPEG 先被淘汰。
-  expect(await service.prepare_jpeg(image)).toBe(as_jpeg);
+  expect(await service.prepare_content(image, "image/jpeg")).toBe(as_jpeg);
   for (let marker = 2; marker <= 79; marker++) await service.prepare(webp(marker));
   expect(await service.prepare(webp(1))).toBe(first);
 
   // 原图仍在历史中，弱索引也不能绕过 64 MiB 容量限制。
   for (let marker = 80; marker <= 96; marker++) await service.prepare(webp(marker));
   const calls = host.mock.calls.length;
-  expect(await service.prepare_jpeg(image)).toEqual(as_jpeg);
+  expect(await service.prepare_content(image, "image/jpeg")).toEqual(as_jpeg);
   expect(host).toHaveBeenCalledTimes(calls + 1);
   expect(Buffer.from(as_jpeg.data, "base64")[15]).toBe(1);
 });

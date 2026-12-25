@@ -153,6 +153,7 @@ export const ja_jp_agent_page = {
   main_agent: "メインエージェント",
   subagent: {
     title: "サブエージェント",
+    dormant: "休眠",
     personas: {
       yuzu: "柚子",
       serena: "セレナ",
