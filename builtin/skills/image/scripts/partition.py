@@ -1,4 +1,4 @@
-"""气泡掩码清理、文字归属判定、轮廓分格与文字核距离场切分。"""
+"""气泡掩码清理、文字归属判定、递归轮廓分格与文字核距离场切分。"""
 
 import math
 
@@ -12,24 +12,36 @@ MIN_COMPONENT_RATIO = 0.12  # 单泡相减或内缩后剔除断尾碎片的面�
 TEXT_MARGIN = 2  # 笔画邻域归属扩张像素。
 OWNER_MIN_COVERAGE = 0.5  # 气泡至少覆盖一半文字框才取得归属。
 
-# 轮廓候选按切口相对宽度择优。限制搜索数量，避免复杂轮廓产生过多距离场。
+# 递归轮廓分格参数：以多腔体排版平衡为准绳，避免过拟合魔术规则，极端单泡由 mergeBubble 兜底。
 PARTITION_RULES = {
-    "max_candidates": 12,  # 单次轮廓切分最多保留的去重二分候选数。
-    "max_blocks": 6,  # 单组连体气泡允许拆分的最大子格数（兼容 5–6 连泡）。
+    "max_blocks": 8,  # 单组连体气泡允许拆分的最大子格数（兼容 6+ 连泡）。
     "min_area_ratio": 0.04,  # 拆分子格最小面积占比，召回大泡附带的小副泡。
     "contour_epsilon": 0.004,  # 轮廓多边形近似精度系数（相对轮廓周长）。
     "minimum_depth": 1.5,  # 轮廓凸缺陷最小绝对深度（像素）。
     "depth_ratio": 0.035,  # 轮廓凸缺陷最小相对深度（相对短边）。
-    "max_valleys": 8,  # 参与局部线段配对的最深凹点数量上限。
-    "minimum_cut": 2,  # 两凹点连线的最小切缝长度（像素）。
-    "segment_extend": 2.0,  # 凹点线段向两端略微外扩的像素数，确保可靠切断轮廓边缘。
+    "max_valleys": 8,  # 参与双凹点局部切缝配对的最深凹点上限。
+    "single_valley_min_depth": 8.0,  # 贴边单侧深凹点切缝的最小绝对深度（像素）。
+    "single_valley_depth_ratio": 0.12,  # 贴边单侧深凹点切缝的最小相对深度（相对短边）。
+    "single_valley_max": 4,  # 参与单侧深凹点内向射线切缝的最深凹点上限。
+    "minimum_cut": 2,  # 局部切缝的最小长度（像素）。
+    "segment_extend": 2.0,  # 切缝向两端略微外扩的像素数，确保可靠切断轮廓边缘。
     "segment_thickness": 2,  # 局部切缝线宽（像素）。
     "segment_top2_ratio": 0.92,  # 局部切断后前两大连通块占总面积的最低比例。
-    "core_minimum": 3,  # 距离场核心连通块的最小像素面积。
-    "maximum_cut_ratio": 0.96,  # 子格切口宽度相对较窄主体宽度的上限。
-    "text_coverage": 0.78,  # 文字核落在归属子格内的最低面积占比，放行轻微压颈字。
+    "peak_smooth_sigma": 1.5,  # 距离场局部极大值检测前的高斯平滑标准差。
+    "peak_min_radius": 10.0,  # 距离场局部峰值的最小内切圆半径（像素）。
+    "peak_min_ratio": 0.20,  # 局部峰值相对全局最大内切圆半径的最低比例。
+    "peak_window_ratio": 0.35,  # 局部极大值抑制窗口半径相对最大内切圆半径的比例。
+    "peak_min_distance_ratio": 0.75,  # 两峰值间最小中心距相对较小峰值半径的比例。
+    "max_peaks": 6,  # 参与 Power 二分的最强距离场峰值数量上限。
+    "max_candidates": 12,  # 单层递归最多评估的去重二分候选数。
+    "maximum_cut_ratio": 0.96,  # 允许切分的最大切口宽度比。
+    "strong_neck_cut": 0.75,  # 强物理颈部切口比上限（启用压颈 OCR 框弹性归属）。
+    "text_coverage": 0.78,  # 常规文字核落在归属子格内的最低面积占比。
+    "straddle_coverage": 0.50,  # 强物理颈部下允许至多一条压颈文字核的最低占比。
+    "empty_lobe_saddle": 0.50,  # 裁除无字空副泡的双峰鞍点比上限。
+    "empty_lobe_min_peak": 14.0,  # 裁除无字空副泡的最小内切圆半径（过滤气泡尾巴）。
+    "empty_lobe_text_coverage": 0.95,  # 裁除空副泡时已有文字核须几乎完全落在有字侧。
     "width_quantiles": (0.05, 0.95),  # 计算切口与主体投影宽度时去除尾刺的分位区间。
-    "core_ratios": (0.2, 0.35, 0.5, 0.65, 0.8),  # 距离场多阈值分层提取核心的比例序列。
 }
 
 
@@ -235,21 +247,164 @@ def voronoi_owners(origin, line_groups, support_mask):
     return owners
 
 
-def partition_candidates(mask):
-    """从轮廓凹点局部线段切口与距离场核心生成二分候选。"""
+def _slice_by_segment(mask, mask_u8, area, p, q):
+    """沿两点连线略微外扩画局部切缝，按前两大连通块的距离场返回精准二分左侧掩码。"""
+    v = q.astype(np.float64) - p.astype(np.float64)
+    length = float(np.linalg.norm(v))
+    if length < PARTITION_RULES["minimum_cut"]:
+        return None
+    unit = v / length
+    ext = PARTITION_RULES["segment_extend"]
+    p_ext = tuple(np.round(p - unit * ext).astype(int).tolist())
+    q_ext = tuple(np.round(q + unit * ext).astype(int).tolist())
+    sliced = mask_u8.copy()
+    cv2.line(sliced, p_ext, q_ext, 0, thickness=PARTITION_RULES["segment_thickness"])
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(sliced)
+    if n < 3:
+        return None
+    comp_ids = sorted(range(1, n), key=lambda k: -stats[k, cv2.CC_STAT_AREA])
+    top2_area = (
+        stats[comp_ids[0], cv2.CC_STAT_AREA] + stats[comp_ids[1], cv2.CC_STAT_AREA]
+    )
+    if top2_area < area * PARTITION_RULES["segment_top2_ratio"]:
+        return None
+    d0 = cv2.distanceTransform(
+        (labels != comp_ids[0]).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
+    )
+    d1 = cv2.distanceTransform(
+        (labels != comp_ids[1]).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
+    )
+    return (d0 <= d1) & mask
+
+
+def _inward_ray_target(mask, p, start_pt, end_pt):
+    """沿垂直于凸缺陷弦、指向气泡内部的内向射线追踪至对侧边界，适配贴边截平连体泡。"""
+    h, w = mask.shape
+    chord = end_pt.astype(np.float64) - start_pt.astype(np.float64)
+    chord_len = float(np.linalg.norm(chord))
+    if chord_len < 1.0:
+        return None
+    # 计算垂直于弦且远离弦中点（指向气泡内部）的单位法向。
+    mid = (start_pt.astype(np.float64) + end_pt.astype(np.float64)) * 0.5
+    normal = np.array([-chord[1], chord[0]], np.float64) / chord_len
+    if float(np.dot(normal, p - mid)) < 0:
+        normal = -normal
+    max_steps = int(math.hypot(w, h)) + 1
+    entered = False  # 标记射线是否已进入前景掩码内部。
+    last_in = None  # 射线留在掩码内的最后坐标，触及画布边沿时回退返回。
+    for step in range(1, max_steps):
+        fx = p[0] + normal[0] * step
+        fy = p[1] + normal[1] * step
+        ix, iy = round(fx), round(fy)
+        if not (0 <= ix < w and 0 <= iy < h):
+            break
+        if mask[iy, ix]:
+            entered = True
+            last_in = np.array([fx, fy], np.float64)
+        elif entered:
+            return np.array([fx, fy], np.float64)
+    return last_in
+
+
+def _peak_candidates(mask, distance):
+    """用距离场局部极大值与 Power 图生成双峰二分候选，避免固定阈值淹没小副泡或切断单泡脊线。"""
+    deepest = float(distance.max())
+    min_r = max(
+        PARTITION_RULES["peak_min_radius"], deepest * PARTITION_RULES["peak_min_ratio"]
+    )
+    if deepest < min_r:
+        return []
+    smoothed = cv2.GaussianBlur(distance, (0, 0), PARTITION_RULES["peak_smooth_sigma"])
+    radius = max(3, round(deepest * PARTITION_RULES["peak_window_ratio"]))
+    # 矩形核可分离膨胀复杂度与半径无关，避免大半径椭圆核 O(r^2) 拖慢扫描。
+    kernel = np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)
+    local_max = (smoothed == cv2.dilate(smoothed, kernel)) & mask & (distance >= min_r)
+    ys, xs = np.nonzero(local_max)
+    if len(ys) < 2:
+        return []
+    order = np.argsort(-distance[ys, xs], kind="stable")
+    peaks = []  # `[(x, y, r), ...]` 按半径降序且满足最小峰距抑制。
+    min_dist_ratio = PARTITION_RULES["peak_min_distance_ratio"]
+    for idx in order:
+        px, py = float(xs[idx]), float(ys[idx])
+        pr = float(distance[ys[idx], xs[idx]])
+        if any(
+            math.hypot(px - qx, py - qy) < min(pr, qr) * min_dist_ratio
+            for qx, qy, qr in peaks
+        ):
+            continue
+        peaks.append((px, py, pr))
+        if len(peaks) >= PARTITION_RULES["max_peaks"]:
+            break
+    if len(peaks) < 2:
+        return []
+
+    h, w = mask.shape
+    yy, xx = np.ogrid[:h, :w]
+    power_fields = [(xx - px) ** 2 + (yy - py) ** 2 - pr * pr for px, py, pr in peaks]
+    results = []
+    # 两两配对生成 Power 平面二分（天然贴合大小悬殊双圆的真实交界颈部）。
+    for i in range(len(peaks)):
+        for j in range(i + 1, len(peaks)):
+            results.append((power_fields[i] <= power_fields[j]) & mask)
+    return results
+
+
+def _contour_valleys(mask):
+    """提取轮廓凸缺陷显著凹点列表，按深度降序排列。"""
+    h, w = mask.shape
+    short = min(h, w)
+    contours, _ = cv2.findContours(
+        mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not contours:
+        return []
+    contour = max(contours, key=cv2.contourArea)
+    contour = cv2.approxPolyDP(
+        contour,
+        PARTITION_RULES["contour_epsilon"] * cv2.arcLength(contour, True),
+        True,
+    )
+    hull = cv2.convexHull(contour, returnPoints=False)
+    defects = None
+    if len(contour) > 3 and len(hull) > 2:
+        indices = hull.ravel()
+        steps = np.diff(indices, append=indices[0])
+        if min(np.count_nonzero(steps < 0), np.count_nonzero(steps > 0)) == 1:
+            defects = cv2.convexityDefects(contour, np.sort(hull, axis=0))
+
+    valleys = []  # `[(depth_px, far_pt, start_pt, end_pt), ...]`
+    pts = contour.reshape(-1, 2)
+    min_depth = max(
+        PARTITION_RULES["minimum_depth"], short * PARTITION_RULES["depth_ratio"]
+    )
+    if defects is not None:
+        for start_i, end_i, far_i, depth_fp in defects.reshape(-1, 4):
+            depth = depth_fp / 256.0
+            if depth >= min_depth:
+                valleys.append((depth, pts[far_i], pts[start_i], pts[end_i]))
+    valleys.sort(key=lambda x: (-x[0], int(x[1][0]), int(x[1][1])))
+    return valleys
+
+
+def partition_candidates(mask, distance=None):
+    """融合双凹点切缝、单侧深凹点内向射线与距离场局部双峰 Power 二分，返回去重后的候选。"""
     mask = mask.astype(bool)
     area = int(np.count_nonzero(mask))
     if not area:
         return []
-    first_pixel = int(np.flatnonzero(mask)[0])  # 用首个前景像素固定左右侧，消除 `(a, b)` 对称重复。
-    h, w = mask.shape
-    distance = cv2.distanceTransform(
-        np.pad(mask.astype(np.uint8), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-    )[1:-1, 1:-1]
+    first_pixel = int(
+        np.flatnonzero(mask)[0]
+    )  # 用首个前景像素固定左右侧，消除对称重复。
+    short = min(mask.shape)
+    if distance is None:
+        distance = fill.inner_distance(mask)
     proposals = []  # `(切口得分, 左侧面积, 左侧布尔掩码)` 候选列表。
 
     def add(part):
-        """排除碎片，用低成本的相对切口宽度给候选排序。"""
+        """排除碎片与非连通切分，按相对切口宽度排序。"""
+        if part is None:
+            return
         a = part & mask
         b = ~part & mask
         left_area = int(np.count_nonzero(a))
@@ -269,106 +424,30 @@ def partition_candidates(mask):
         score = np.count_nonzero(edge) / math.sqrt(smaller_area)
         proposals.append((score, left_area, a))
 
-    contours, _ = cv2.findContours(
-        mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-    )
-    if not contours:
-        return []
-    contour = max(contours, key=cv2.contourArea)
-    contour = cv2.approxPolyDP(
-        contour, PARTITION_RULES["contour_epsilon"] * cv2.arcLength(contour, True), True
-    )
-    hull = cv2.convexHull(contour, returnPoints=False)
-    defects = None
-    if len(contour) > 3 and len(hull) > 2:
-        # 自交轮廓的凸包顺序不收敛时，仍可用下方的距离场候选。
-        indices = hull.ravel()
-        steps = np.diff(indices, append=indices[0])
-        if min(np.count_nonzero(steps < 0), np.count_nonzero(steps > 0)) == 1:
-            defects = cv2.convexityDefects(contour, np.sort(hull, axis=0))
-    valleys = []
-    if defects is not None:
-        for _, _, far, depth in defects.reshape(-1, 4):
-            if depth / 256 >= max(
-                PARTITION_RULES["minimum_depth"],
-                min(w, h) * PARTITION_RULES["depth_ratio"],
-            ):
-                valleys.append((depth, contour.reshape(-1, 2)[far]))
-    valleys = sorted(valleys, key=lambda x: (-x[0], int(x[1][0]), int(x[1][1])))[
-        : PARTITION_RULES["max_valleys"]
-    ]
-    # 局部线段切割：仅沿两凹点连线略微外扩画切缝，避免无限直线误砍 S/L 形多联气泡的第三泡或尾巴。
+    valleys = _contour_valleys(mask)
     mask_u8 = mask.astype(np.uint8) * 255
-    ext = PARTITION_RULES["segment_extend"]
-    for i, (_, p) in enumerate(valleys):
-        for _, q in valleys[i + 1 :]:
-            v = q.astype(np.float64) - p.astype(np.float64)
-            length = float(np.linalg.norm(v))
-            if length < PARTITION_RULES["minimum_cut"]:
-                continue
-            unit = v / length
-            p_ext = tuple(np.round(p - unit * ext).astype(int).tolist())
-            q_ext = tuple(np.round(q + unit * ext).astype(int).tolist())
-            sliced = mask_u8.copy()
-            cv2.line(
-                sliced,
-                p_ext,
-                q_ext,
-                0,
-                thickness=PARTITION_RULES["segment_thickness"],
-            )
-            n, labels, stats, _ = cv2.connectedComponentsWithStats(sliced)
-            if n < 3:
-                continue
-            comp_ids = sorted(range(1, n), key=lambda k: -stats[k, cv2.CC_STAT_AREA])
-            top2_area = (
-                stats[comp_ids[0], cv2.CC_STAT_AREA]
-                + stats[comp_ids[1], cv2.CC_STAT_AREA]
-            )
-            if top2_area < area * PARTITION_RULES["segment_top2_ratio"]:
-                continue
-            d0 = cv2.distanceTransform(
-                (labels != comp_ids[0]).astype(np.uint8),
-                cv2.DIST_L2,
-                cv2.DIST_MASK_PRECISE,
-            )
-            d1 = cv2.distanceTransform(
-                (labels != comp_ids[1]).astype(np.uint8),
-                cv2.DIST_L2,
-                cv2.DIST_MASK_PRECISE,
-            )
-            add((d0 <= d1) & mask)
 
-    deepest = distance.max()
-    for ratio in PARTITION_RULES["core_ratios"]:
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(
-            (distance > deepest * ratio).astype(np.uint8)
-        )
-        ids = sorted(range(1, n), key=lambda i: -stats[i, cv2.CC_STAT_AREA])
-        ids = (
-            [
-                i
-                for i in ids
-                if stats[i, cv2.CC_STAT_AREA]
-                >= max(
-                    PARTITION_RULES["core_minimum"],
-                    stats[ids[0], cv2.CC_STAT_AREA] * PARTITION_RULES["min_area_ratio"],
-                )
-            ]
-            if ids
-            else []
-        )
-        if not 2 <= len(ids) <= PARTITION_RULES["max_blocks"]:
-            continue
-        fields = [
-            cv2.distanceTransform(
-                (labels != i).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-            )
-            for i in ids
-        ]
-        nearest = np.argmin(np.stack(fields), axis=0)
-        for index in range(len(ids)):
-            add(nearest == index)
+    # 路线 A：双侧凹点局部线段切缝（避免无限直线误砍 S/L 形多联气泡）。
+    pair_valleys = valleys[: PARTITION_RULES["max_valleys"]]
+    for i, (_, p, _, _) in enumerate(pair_valleys):
+        for _, q, _, _ in pair_valleys[i + 1 :]:
+            add(_slice_by_segment(mask, mask_u8, area, p, q))
+
+    # 路线 B：单侧深凹点内向射线切缝（补齐贴格边截平连体泡盲区）。
+    single_thresh = max(
+        PARTITION_RULES["single_valley_min_depth"],
+        short * PARTITION_RULES["single_valley_depth_ratio"],
+    )
+    for depth, p, start_pt, end_pt in valleys[: PARTITION_RULES["single_valley_max"]]:
+        if depth < single_thresh:
+            break
+        ray_end = _inward_ray_target(mask, p, start_pt, end_pt)
+        if ray_end is not None:
+            add(_slice_by_segment(mask, mask_u8, area, p, ray_end))
+
+    # 路线 C：距离场局部极大值 Power 二分（兼容大小悬殊双泡，根除固定阈值脊线伪核）。
+    for part in _peak_candidates(mask, distance):
+        add(part)
 
     proposals.sort(key=lambda proposal: proposal[0])
     unique = []  # 去重后按切口得分排序的候选子掩码列表。
@@ -384,89 +463,126 @@ def partition_candidates(mask):
     return unique
 
 
-def _cut_width(left, right):
-    """切口投影除以同向较窄主体的投影，忽略尾巴和孤立的边缘像素。"""
+def _cut_metrics(left, right, distance):
+    """计算切口宽度比、双峰鞍点比与两侧最大内切圆半径。"""
     edge = cv2.dilate(left.astype(np.uint8), np.ones((3, 3), np.uint8))
-    interface = np.column_stack(np.nonzero((edge != 0) & right))
+    interface_mask = (edge != 0) & right
+    interface = np.column_stack(np.nonzero(interface_mask))
     if len(interface) < 2:
-        return 0.0
+        return 0.0, 0.0, 0.0, 0.0
     _, _, axes = np.linalg.svd(interface - interface.mean(axis=0), full_matrices=False)
-    tangent = axes[0]
+    tangent = axes[0]  # 切口主切向单位向量。
 
     def width(points):
-        """投影的内部分位区间忽略尾巴对宽度的影响。"""
+        """计算点集沿切口主切向去除尾刺后的投影宽度。"""
         return np.ptp(np.quantile(points @ tangent, PARTITION_RULES["width_quantiles"]))
 
-    return float(
+    cut = float(
         width(interface)
         / max(
             1, min(width(np.column_stack(np.nonzero(part))) for part in (left, right))
         )
-    )
+    )  # 切口投影相对较窄主体投影的宽度比。
+    peak_l = float(distance[left].max())
+    peak_r = float(distance[right].max())
+    saddle = float(distance[interface_mask].max())
+    saddle_ratio = saddle / max(
+        1.0, min(peak_l, peak_r)
+    )  # 颈部鞍点相对较小腔体半径之比。
+    return cut, saddle_ratio, peak_l, peak_r
 
 
-def _partition_groups(parts, supports, members):
-    """每格都要有文字，跨过格界的 OCR 框须有明确归属。"""
-    groups = [[] for _ in parts]
+def _assign_binary_groups(left, right, supports, members, *, allow_straddle):
+    """按面积覆盖率将 OCR 行分配到左右两侧；返回 `(左组, 右组, 最小覆盖率)` 或 `None`。"""
+    left_group, right_group = [], []
+    straddle_count = 0
+    min_cov = 1.0
     for support, member in zip(supports, members):
-        areas = [np.count_nonzero(part & support) for part in parts]
-        total = sum(areas)
-        owner = int(np.argmax(areas))
-        if not total or areas[owner] < total * PARTITION_RULES["text_coverage"]:
+        la = int(np.count_nonzero(left & support))
+        ra = int(np.count_nonzero(right & support))
+        total = la + ra
+        if not total:
             return None
-        groups[owner].append(member)
-    return groups if all(groups) else None
+        cov = max(la, ra) / total
+        min_cov = min(min_cov, cov)
+        if cov < PARTITION_RULES["text_coverage"]:
+            if (
+                not allow_straddle
+                or cov < PARTITION_RULES["straddle_coverage"]
+                or straddle_count >= 1
+            ):
+                return None
+            straddle_count += 1
+        if la >= ra:
+            left_group.append((support, member))
+        else:
+            right_group.append((support, member))
+    return left_group, right_group, min_cov
 
 
-def _contour_partition(components, supports, members):
-    """通过连通分量、轮廓凹点与距离场核心执行物理轮廓分格。"""
-    choices = [components]  # 待继续展开的合法分格方案队列。
-    seen = set()  # 已探索的文字归属划分指纹，避免重复搜索同一逻辑分组。
-    best, best_key = None, None  # 最优 `(分格掩码列表, 文字分组列表)` 与排序键 `(-格数, 最大切口比)`。
-    if len(components) >= 2:
-        groups = _partition_groups(components, supports, members)
-        if groups is None:
-            return []  # 独立主体存在空格或跨格歧义时放弃自动拆分。
-        best, best_key = (components, groups), (-len(components), 0.0)
-    for parts in choices:
-        if len(parts) >= PARTITION_RULES["max_blocks"]:
+def _split_recursive(part, supports, members, budget):
+    """自顶向下递归最优二分：优先拆出真实双侧有字颈部，必要时裁除极窄颈无字空副泡。"""
+    if budget <= 1 or not members:
+        return [(part, members)]
+    distance = fill.inner_distance(part)
+    candidates = partition_candidates(part, distance)
+    if not candidates:
+        return [(part, members)]
+
+    best_split = None  # `(排序键, 左掩码, 左成员, 右掩码, 右成员)`
+    best_trim = None  # `(排序键, 保留的有字侧掩码)`，用于裁除极窄颈无字空副泡。
+
+    for left in candidates:
+        right = part & ~left
+        cut, saddle_ratio, peak_l, peak_r = _cut_metrics(left, right, distance)
+        if cut > PARTITION_RULES["maximum_cut_ratio"]:
             continue
-        for index, part in enumerate(parts):
-            for left in partition_candidates(part):
-                proposed = [*parts[:index], left, part & ~left, *parts[index + 1 :]]
-                groups = _partition_groups(proposed, supports, members)
-                if groups is None:
-                    continue
-                cut = max(
-                    _cut_width(a, b)
-                    for j, a in enumerate(proposed)
-                    for b in proposed[j + 1 :]
-                )
-                if cut > PARTITION_RULES["maximum_cut_ratio"]:
-                    continue
-                key = (-len(proposed), cut)
-                if best_key is None or key < best_key:
-                    best, best_key = (proposed, groups), key
+        assigned = _assign_binary_groups(
+            left,
+            right,
+            supports,
+            members,
+            allow_straddle=cut <= PARTITION_RULES["strong_neck_cut"],
+        )
+        if assigned is None:
+            continue
+        left_items, right_items, min_cov = assigned
 
-                identity = tuple(
-                    sorted(
-                        tuple(record["textBoxId"] for record in group)
-                        for group in groups
-                    )
-                )
-                if (
-                    identity not in seen
-                    and len(choices) <= PARTITION_RULES["max_candidates"]
-                ):
-                    seen.add(identity)
-                    choices.append(proposed)
-    if best is None:
-        return []
-    return list(zip(*best))
+        if left_items and right_items:
+            key = (cut, saddle_ratio)
+            if best_split is None or key < best_split[0]:
+                best_split = (key, left, left_items, right, right_items)
+        else:
+            # 极窄颈无字空副泡（如 OCR 漏检的 `...` 小圆泡）：独立裁除留原图，禁止并入主泡涂白。
+            empty_peak = peak_r if not right_items else peak_l
+            keep_mask = left if left_items else right
+            if (
+                min_cov >= PARTITION_RULES["empty_lobe_text_coverage"]
+                and saddle_ratio <= PARTITION_RULES["empty_lobe_saddle"]
+                and empty_peak >= PARTITION_RULES["empty_lobe_min_peak"]
+            ):
+                key = (saddle_ratio, cut)
+                if best_trim is None or key < best_trim[0]:
+                    best_trim = (key, keep_mask)
+
+    if best_split is not None:
+        _, left, left_items, right, right_items = best_split
+        left_sup, left_mem = map(list, zip(*left_items))
+        right_sup, right_mem = map(list, zip(*right_items))
+        # 按两侧文字数量与预算递归展开，保证总数不超过 max_blocks。
+        left_parts = _split_recursive(left, left_sup, left_mem, budget - 1)
+        remain = budget - len(left_parts)
+        right_parts = _split_recursive(right, right_sup, right_mem, max(1, remain))
+        return left_parts + right_parts
+
+    if best_trim is not None:
+        return _split_recursive(best_trim[1], supports, members, budget)
+
+    return [(part, members)]
 
 
 def split_bubble(selection, origin, members, direction):
-    """按气泡物理轮廓执行分格，并沿整泡阅读轴排序。"""
+    """按气泡物理轮廓递归分格（含极窄颈空副泡裁除），并沿整泡阅读轴排序。"""
     if len(members) < 2:
         return []
     ox, oy = origin
@@ -486,10 +602,37 @@ def split_bubble(selection, origin, members, direction):
         cv2.fillConvexPoly(support, points, 1)
         supports.append(support != 0)
 
-    cells = _contour_partition(components, supports, members)
-    if len(cells) < 2:
+    # 独立连通主体先做文字归属，再各自递归细分；有字连通块为空或跨块歧义时回退单泡。
+    if len(components) >= 2:
+        groups = [[] for _ in components]
+        for support, member in zip(supports, members):
+            areas = [int(np.count_nonzero(comp & support)) for comp in components]
+            total = sum(areas)
+            owner = int(np.argmax(areas))
+            if not total or areas[owner] < total * PARTITION_RULES["text_coverage"]:
+                return []
+            groups[owner].append((support, member))
+        if not all(groups):
+            return []
+        cells = []
+        budget = PARTITION_RULES["max_blocks"]
+        for idx, (comp, items) in enumerate(zip(components, groups)):
+            comp_sup, comp_mem = map(list, zip(*items))
+            sub_budget = max(1, budget - len(cells) - (len(components) - idx - 1))
+            cells.extend(_split_recursive(comp, comp_sup, comp_mem, sub_budget))
+    else:
+        cells = _split_recursive(
+            components[0], supports, members, PARTITION_RULES["max_blocks"]
+        )
+
+    # 未分格且未裁除空副泡时返回空列表，由调用方直接复用原掩码与单泡编号。
+    if len(cells) == 1 and np.array_equal(cells[0][0], components[0]):
         return []
-    order = layout.line_group_order([lines for _, lines in cells], direction)
+    order = (
+        layout.line_group_order([lines for _, lines in cells], direction)
+        if len(cells) > 1
+        else [0]
+    )
     return [
         (base_origin, cells[i][0].astype(np.uint8) * 255, cells[i][1]) for i in order
     ]

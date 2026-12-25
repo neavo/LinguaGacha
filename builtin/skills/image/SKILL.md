@@ -193,7 +193,7 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
 |`itemUpdates`|`[{ item_id, dst?, status?, reason? }]`；**启用准确预译时仅传 `{ item_id, status: "PROCESSED" }`，严禁复述抄写 `dst`**（防长段截断）；无需改动项直接省略|
 |`packageRepairs`|`[{ asset_path, action, params, postTranslations? }]`（`postTranslations` 为 `[{ message, dst, status? }]`）；`splitBubble`/`mergeBubble` 的 `params` 为单对象 `{ pageId, regionId }`，其余为对象数组（均含完整 `pageId` 与真实 `regionId`，**禁传多边形**）|
 |`acceptedMinor`|放行轻微瑕疵简述数组|
-|`unresolved`|`[{ asset_path, pageId, path, regionId, issue }]`；记无法靠 `splitBubble`/`mergeBubble` 解决的重划格界（填真实单个 `regionId`，禁逗号拼接）、跨分片争议，以及常规流程不手画框的偶现 OCR 漏检（`regionId` 填 `""`，写明位置与原文概要）|
+|`unresolved`|`[{ asset_path, pageId, path, regionId, issue }]`；记未拆连体泡或格界有误需重划格界的项（填真实单个 `regionId`，禁逗号拼接）、跨分片争议，以及常规流程不手画框的偶现 OCR 漏检（`regionId` 填 `""`，写明位置与原文概要）|
 
 ### 判定与参数式修复梯队
 
@@ -202,7 +202,7 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
 |检查项 / 画面观察|判定与一步解法|
 |---|---|
 |青细框（`EXCLUDED` 原图保留）|对照左图与预译 `src => dst`：属应译正文直接启用（预译准确只改 `status: "PROCESSED"`，有误再附完整 `dst`）；不译项直接省略|
-|连体气泡文本分布（必查）|① 已拆子格（`rXXXX-1/-2`）失衡、跨格串句或逆序 → **纯改 `itemUpdates`** 重分或对调各格 `dst`；<br>② 单泡误拆断句 → `mergeBubble`（附 `postTranslations`）；<br>③ 未拆单泡多泡合排（全挤一泡、副泡留空）→ `splitBubble`（无法切换时记 `unresolved` 重划格界）|
+|连体气泡文本分布（必查）|① 已拆子格（`rXXXX-1/-2`）失衡、跨格串句或逆序 → **纯改 `itemUpdates`** 重分或对调各格 `dst`；<br>② 单泡误拆断句 → `mergeBubble`（附 `postTranslations`）；<br>③ 未拆连体泡多泡合排（全挤一泡、副泡留空）或格界有误 → 记 `unresolved` 重划格界（`splitBubble` 仅用于撤回已合整泡）|
 |已译区与相邻无框|属不译项或无框消嵌明显损画且非核心正文，设 `EXCLUDED` 还原原图；拆碎的相邻无框由主区填完整译文，被吸收邻区设 `PROCESSED` + `dst: ""`（仅消字）|
 |黄粗框 `translation_incomplete` / `EXTREME_SMALL`|缺译文补译或设 `EXCLUDED`；`EXTREME_SMALL` 删硬换行 `\n`、精简译文、查串框或设 `EXCLUDED`，**禁锁高字号试排**|
 |红粗框 `erase_failed` / `layout_no_fit`|`erase_failed` 非核心设 `EXCLUDED`，必译项用 `editRegions` 切 `erase: 'contour' \| 'auto'`；`layout_no_fit` 删硬换行、精简译文或排除误框（**禁锁字号试排**），仍不足再拆泡|
@@ -234,8 +234,8 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
 同资产按「分格 → 重擦 → 属性」依次用新目录与归档路径（成功更新 `preparedDir`）；末尾为 `repartitionAndPack` / `editRegions` 直接取其 `package`，其余调 `image.pack(preparedDir, archivePath)`，只提交最终归档。
 
 - **分格切换与重划**：
-  1. 先试 `splitBubble(preparedDir, { pageId, regionId })` / `mergeBubble`（返回 `status: 'prepared'` 即生效）。
-  2. 返回 `repartition_required` 或格界有误时，用同次 `scanDir` 调 `inspectGroup(scanDir, { pageId, group }, previewPath)`；返回的 `lines[]` 含 `{ textBoxId, boxNorm }`（`0~1000` 归一化 `[x1, y1, x2, y2]`）。**左右/上下清晰分离的双联泡直接按 `boxNorm` 坐标簇分格，无需看图**；仅框交错难分时再 `ws.emitImage(previewPath)`。
+  1. **合泡 / 撤回合泡**：单泡误拆调 `mergeBubble(preparedDir, { pageId, regionId })`，撤回已合整泡调 `splitBubble`（仅对含备用整泡的组返回 `status: 'prepared'`）。
+  2. **未拆连体泡或格界重划**：用同次 `scanDir` 调 `inspectGroup(scanDir, { pageId, group }, previewPath)`；返回的 `lines[]` 含 `{ textBoxId, boxNorm }`（`0~1000` 归一化 `[x1, y1, x2, y2]`）。**左右/上下清晰分离的双联泡直接按 `boxNorm` 坐标簇分格，无需看图**；仅框交错难分时再 `ws.emitImage(previewPath)`。
   3. 按阅读序构造 `parts`（`{ textBoxIds, translate?: true, message? }`；每格非空、每 `textBoxId` 恰出现一次、注音随正文、新/重组子格填非空 `message`），调 `repartitionAndPack(scanDir, { pageId, group, parts }, preparedDir, outDir, archivePath)`（缺 `scanDir` 见 [维护、精修与迁移指南](references/migration.md)）。
 
 |动作|调用与约束|
