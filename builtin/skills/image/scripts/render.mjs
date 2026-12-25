@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { remove } from "@lg/utils/fs";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, rmdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { pixels } from "./inference.mjs";
 import { publish_directory } from "./pages.mjs";
@@ -97,7 +97,11 @@ export async function render({
   }
 
   const target = path.resolve(output);
-  if (existsSync(target)) throw new Error(`Image output directory already exists: ${target}`);
+  if (existsSync(target)) {
+    // 调用方提前创建的空目录壳安全清理后再原子发布，非空目录或文件仍拒绝覆盖。
+    if (statSync(target).isDirectory() && readdirSync(target).length === 0) rmdirSync(target);
+    else throw new Error(`Image output directory already exists: ${target}`);
+  }
   return publish_directory(target, async (stage) => {
     const paths = { assetRoot, source, stage, previews, scratch: path.join(stage, "scratch") };
     const files = [];

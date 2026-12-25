@@ -286,18 +286,25 @@ async function parse_page_jsonl(text, page) {
     try {
       record = await JsonTool.repairParse(line);
     } catch {
-      return {
-        ok: false,
-        reason: "invalid_jsonl",
-        detail: `line ${index + 1}: ${summarize_detail(line)}`,
-      };
+      record = undefined;
     }
-    // `jsonrepair` 会将纯文本废话包装成合法 JSON 字符串，必须显式校验普通对象。
+    // 行尾夹带 HTML 标签等噪点（如 `{"id":1,...}</br>`）时，截取首个 `{` 至末个 `}` 再修复一次。
+    if (!is_record(record)) {
+      const start = line.indexOf("{");
+      const end = line.lastIndexOf("}");
+      if (start !== -1 && end > start && (start > 0 || end < line.length - 1)) {
+        try {
+          record = await JsonTool.repairParse(line.slice(start, end + 1));
+        } catch {
+          record = undefined;
+        }
+      }
+    }
     if (!is_record(record)) {
       return {
         ok: false,
-        reason: "invalid_jsonl_line",
-        detail: `line ${index + 1}: expected object`,
+        reason: record === undefined ? "invalid_jsonl" : "invalid_jsonl_line",
+        detail: `line ${index + 1}: ${summarize_detail(line)}`,
       };
     }
     if (record._error === "no_image") return { ok: false, noImage: true, reason: "no_image" };

@@ -219,6 +219,7 @@ export class AgentWorkspaceRunner {
       const leases = new Map<number, () => void>();
       const operations = new Set<Promise<void>>(); // 回收前等待宿主资源实际结算
       let closed = false;
+      let disconnected = false; // 子进程断开 IPC 或回包断管后停止继续投递响应
       let terminal_error: unknown; // 首个终止原因拥有结果，close 只负责回收与结算
 
       /** 终止当前进程时取消宿主等待，迟到响应不再投递。 */
@@ -234,11 +235,22 @@ export class AgentWorkspaceRunner {
         // attach 请求先于停止入队，由监管器结束目标，避免根进程先消失导致登记失败。
         owner.stop();
       };
-      /** IPC 发送失败沿同一终止路径处理。 */
+      /** IPC 发送失败沿同一终止路径处理；子进程提前退出后的迟到回包断管不覆盖真实退出结果。 */
       const send = (message: AgentWorkspaceRuntimeParentMessage): void => {
-        if (closed || !child.connected || terminal_error !== undefined) return;
+        if (closed || disconnected || !child.connected || terminal_error !== undefined) return;
         child.send(message, (error) => {
-          if (error !== null) terminate(error);
+          if (error === null) return;
+          const code = (error as NodeJS.ErrnoException).code;
+          if (
+            message.type === "response" &&
+            typeof code === "string" &&
+            IPC_CLOSED_CODES.has(code)
+          ) {
+            disconnected = true;
+            abort_requests(error);
+            return;
+          }
+          terminate(error);
         });
       };
       /** 按操作种类受编译期约束穷尽分发，新增协议操作时自动检出遗漏。 */
@@ -346,6 +358,9 @@ export class AgentWorkspaceRunner {
           terminate(error);
         }
       });
+      child.once("disconnect", () => {
+        disconnected = true;
+      });
       child.once("error", terminate);
       child.once("close", (exitCode, exitSignal) => {
         closed = true;
@@ -398,6 +413,9 @@ export class AgentWorkspaceRunner {
     });
   }
 }
+
+// 子进程退出关闭 IPC 管道后，父进程异步回包可能收到的断管错误码。
+const IPC_CLOSED_CODES = new Set(["EPIPE", "ERR_IPC_CHANNEL_CLOSED"]);
 
 // 仅将明确的文件系统 IO 错误码映射为公开文件错误，避免把网络或进程异常误判为文件 IO 失败。
 const FILE_IO_ERRNO_CODES = new Set([

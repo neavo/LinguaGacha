@@ -1,8 +1,18 @@
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-const PACKAGE_SCRIPTS = ["writeback.mjs", "document.mjs", "markdown.mjs", "print.css"];
+export {
+  planTranslate,
+  planReview,
+  loadBatch,
+  writeBatch,
+  mergeResults,
+  applyPageConfigs,
+} from "./workflow.mjs";
+
+const PACKAGE_SCRIPTS = ["writeback.mjs", "document.mjs", "markdown.mjs", "print.css"]; // 随 `.generic` 封包的最小写回文件集（不含工作流编排脚本）。
 export const NPM_DEPENDENCIES = Object.freeze([
+  // 随包记录并在共享 npm 环境精确安装的依赖清单。
   "mupdf@1.28.6",
   "remark-rehype@11.1.2",
   "remark-parse@11.0.0",
@@ -23,10 +33,19 @@ export async function inspect(source) {
   return read_pdf_document(await readFile(source));
 }
 
-/** 使用原稿的一基页码和旋转后坐标输出单页 PNG。 */
-export async function renderPage(source, request) {
+/** 使用原稿的一基页码和旋转后坐标输出单页 PNG；传入 `outFile` 时自动写盘并返回 `{ path, bytes }`。 */
+export async function renderPage(source, request, outFile) {
   const { render_pdf_page } = await import("./document.mjs");
-  return render_pdf_page(await readFile(source), request);
+  const png = render_pdf_page(await readFile(source), request);
+  if (outFile !== undefined) {
+    if (typeof outFile !== "string" || !outFile.trim())
+      throw new Error("PDF renderPage outFile must be a non-empty path string.");
+    const target = path.resolve(outFile);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, png);
+    return { path: target, bytes: png.length };
+  }
+  return png;
 }
 
 /** 读取并解析一次原稿，批量输出多页或裁剪区域 PNG。 */
@@ -52,7 +71,7 @@ function source_message(page, text, duplicated) {
 /** 只封存原稿、定位和历史处置的附注。旧译稿在替换后经条目接口回填。 */
 async function pack_document(bytes, document, original_file_name, output, old_pages = []) {
   const { pack } = await import("@lg/generic");
-  const counts = new Map();
+  const counts = new Map(); // 统计非空页面正文频次，识别需加防冲突前缀的重复页。
   for (const { text } of document.pages) {
     if (text) counts.set(text, (counts.get(text) ?? 0) + 1);
   }
@@ -67,13 +86,14 @@ async function pack_document(bytes, document, original_file_name, output, old_pa
     };
   });
   const metadata = {
+    // 写入 `pdf.json` 的原稿身份与依赖声明。
     digest: document.digest,
     original_file_name,
     npm_dependencies: NPM_DEPENDENCIES,
   };
   output = path.resolve(output);
   await mkdir(path.dirname(output), { recursive: true });
-  const directory = await mkdtemp(path.join(path.dirname(output), ".pdf-package-"));
+  const directory = await mkdtemp(path.join(path.dirname(output), ".pdf-package-")); // 临时装包目录，封包后清理。
   try {
     await writeFile(path.join(directory, "source.pdf"), bytes);
     await writeFile(path.join(directory, "items.json"), JSON.stringify(items));
@@ -99,7 +119,7 @@ export async function migrateLegacy({ directory, output, recoveryPath }) {
   if (typeof legacy?.original_file_path !== "string" || !Array.isArray(legacy?.pages))
     throw new Error("Invalid legacy PDF archive.");
   const document = read_pdf_document(bytes);
-  const unresolved = [];
+  const unresolved = []; // 阻断自动迁移的校验异常项列表。
   if (legacy.digest !== document.digest) unresolved.push("digest");
   if (
     legacy.pages.length !== document.pages.length ||
@@ -138,7 +158,7 @@ export async function legacyItemUpdates({ recoveryPath, itemsPath, filePath }) {
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line))
     .filter((item) => item.file_path === filePath);
-  const by_row = new Map(entries.map((item) => [item.row_number, item]));
+  const by_row = new Map(entries.map((item) => [item.row_number, item])); // 按 0 基行号索引替换后的工程条目。
   if (!Array.isArray(legacy?.pages) || by_row.size !== legacy.pages.length)
     throw new Error("Legacy PDF and current item snapshot do not match.");
   return legacy.pages.flatMap(({ page, translation }) => {

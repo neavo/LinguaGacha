@@ -294,6 +294,45 @@ describe("AgentWorkspaceRunner", () => {
     child.emit("close", 0);
     await expect(result).resolves.toMatchObject({ exitCode: 0 });
   });
+
+  it("子进程提前退出导致并发迟到回包触发 EPIPE 时，保留真实脚本退出结果且不触发宿主终止", async () => {
+    const second = Promise.withResolvers<void>();
+    request = {
+      ...request,
+      emitImage: async (target) => {
+        if (target === "second") await second.promise;
+        throw Object.assign(new Error(`missing ${target}`), { code: "ENOENT", syscall: "stat" });
+      },
+    };
+    const { child, result } = await start_run();
+    child.send.mockImplementation((raw: unknown, cb: (e: Error | null) => void) => {
+      const msg = raw as { type?: string; id?: number };
+      if (msg.type === "response" && msg.id === 2) {
+        cb(Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" }));
+        return;
+      }
+      cb(null);
+    });
+    child.emit("message", {
+      type: "request",
+      id: 1,
+      request: { kind: "emit_image", path: "first" },
+    });
+    child.emit("message", {
+      type: "request",
+      id: 2,
+      request: { kind: "emit_image", path: "second" },
+    });
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(2));
+    child.write_stdout("ENOENT: missing first");
+    second.resolve();
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(3));
+    child.emit("close", 1);
+    await expect(result).rejects.toMatchObject({
+      execution: { exitCode: 1, stdout: { content: "ENOENT: missing first" } },
+    });
+    expect(stop).not.toHaveBeenCalled();
+  });
 });
 
 async function start_run(signal = new AbortController().signal) {
