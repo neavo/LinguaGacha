@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { find_agent_reference_ranges } from "@shared/agent-reference";
-import { build_project_translation_stats } from "@shared/project-translation-stats";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
 import {
@@ -218,10 +217,10 @@ class TestResizeObserver implements ResizeObserver {
 
 const lifecycle: ProjectLifecycle = {
   busy: false,
+  previewing_project: false,
   request_create: vi.fn(),
   save_temporary_project: vi.fn(async () => null),
   request_open: vi.fn(),
-  open_recent_project: vi.fn(),
   remove_recent_project: vi.fn(),
   request_close: vi.fn(),
   request_rename: vi.fn(),
@@ -348,7 +347,11 @@ describe("AgentConversation", () => {
   async function render_page(
     overrides: Partial<AgentPageState> = {},
     active = true,
-    extra: { active_subagent_id?: string | null; chat_store?: AgentChatStore | null } = {},
+    extra: {
+      active_subagent_id?: string | null;
+      chat_store?: AgentChatStore | null;
+      lifecycle?: ProjectLifecycle;
+    } = {},
   ): Promise<HTMLDivElement> {
     const prev_input = root ? page_state.current.input : undefined;
     page_state.current = build_state(overrides);
@@ -362,7 +365,7 @@ describe("AgentConversation", () => {
         <StrictMode>
           <TooltipProvider>
             <AgentChatStoreContext value={extra.chat_store ?? null}>
-              <ProjectLifecycleContext value={lifecycle}>
+              <ProjectLifecycleContext value={extra.lifecycle ?? lifecycle}>
                 <AgentConversation
                   active={active}
                   active_subagent_id={extra.active_subagent_id ?? null}
@@ -453,21 +456,12 @@ describe("AgentConversation", () => {
     expect(input.draft.read().text).toContain("app.agent_input.import_sources");
   });
 
-  it("选择单个工程文件先锁定输入，确认预览后才打开工程", async () => {
-    const view = await render_page({});
-    api_fetch_mock.mockResolvedValue({
-      preview: {
-        file_paths: ["a.txt"],
-        created_at: "2026-11-24T17:23:15",
-        updated_at: "2026-11-24T17:53:28",
-        translation_stats: build_project_translation_stats([]),
-      },
-    } as never);
+  it("选择或拖入单个工程文件交由常驻打开流程且不写入草稿", async () => {
+    const { input } = build_state();
+    const view = await render_page({ input });
     await pick_files(view, "已有工程.LG");
-    expect(lifecycle.request_open).not.toHaveBeenCalled();
-    expect(get_editor(view).state.readOnly).toBe(true);
-    await act(async () => portal_btn("primary-action").click());
     expect(lifecycle.request_open).toHaveBeenCalledExactlyOnceWith("E:/資料/已有工程.LG");
+    expect(input.draft.read().text).toBe("");
   });
 
   it("导航请求等待恢复与输入锁释放后转交选区并仅消费一次；隐藏再显示保活编辑器与选区", async () => {
@@ -480,8 +474,15 @@ describe("AgentConversation", () => {
     const view = await render_page({ input, transport: "restoring", command: "send" });
     expect(navigation.clear_agent_input_request).not.toHaveBeenCalled();
 
+    // 传输恢复后，工程预览仍需阻止编辑器和导航预填写入草稿。
+    await render_page({ input }, true, { lifecycle: { ...lifecycle, previewing_project: true } });
+    expect(get_editor(view).state.readOnly).toBe(true);
+    expect(input.draft.read().text).toBe("原草稿");
+    expect(navigation.clear_agent_input_request).not.toHaveBeenCalled();
+
     await render_page({ input, transport: "ready", command: null });
     const editor = get_editor(view);
+    expect(editor.state.readOnly).toBe(false);
     expect(
       editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to),
     ).toBe("[路径]");

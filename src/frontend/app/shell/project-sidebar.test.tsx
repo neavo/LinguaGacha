@@ -1,25 +1,17 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import type { AgentQuestionCountdownSnapshot } from "@frontend/app/session/agent/agent-question-countdown";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_text_resolver } from "@shared/i18n";
-import { build_project_translation_stats } from "@shared/project-translation-stats";
 import type { ProjectActivity } from "@shared/runtime-activity";
 import {
   ProjectLifecycleContext,
   type ProjectLifecycle,
 } from "../session/project-lifecycle/project-lifecycle-context";
 import { ProjectSidebar } from "./project-sidebar";
-
-const api_fetch_mock = vi.hoisted(() => vi.fn());
-vi.mock("@frontend/app/desktop/desktop-api", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@frontend/app/desktop/desktop-api")>()),
-  api_fetch: api_fetch_mock,
-}));
 
 const project_state = vi.hoisted(() => ({
   open_projects: [] as ProjectStore[],
@@ -34,10 +26,10 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
 
 const lifecycle: ProjectLifecycle = {
   busy: false,
+  previewing_project: false,
   request_create: vi.fn(),
   save_temporary_project: vi.fn(async () => null),
   request_open: vi.fn(),
-  open_recent_project: vi.fn(),
   remove_recent_project: vi.fn(),
   request_close: vi.fn(),
   request_rename: vi.fn(),
@@ -138,33 +130,16 @@ describe("ProjectSidebar", () => {
     expect(container.querySelector('[aria-current="page"]')).toBe(rows[2]);
   });
 
-  it("最近工程点击先预览再确认打开，缺失时直接交由打开流程处理", async () => {
-    api_fetch_mock
-      .mockResolvedValueOnce({
-        preview: {
-          file_paths: ["a.txt"],
-          created_at: "2026-11-24T17:23:15",
-          updated_at: "2026-11-24T17:53:28",
-          translation_stats: build_project_translation_stats([]),
-        },
-      })
-      .mockRejectedValueOnce(new DesktopApiError({ code: "project.not_found" }));
+  it("最近工程点击交由常驻打开流程并标记最近来源", async () => {
     project_state.settings_snapshot.recent_projects = [recent_project];
     await render_sidebar();
 
-    const row = () => container.querySelector<HTMLButtonElement>(".sidebar-project-item > button")!;
-    await act(async () => row().click());
-    expect(lifecycle.open_recent_project).not.toHaveBeenCalled();
-    const dialog = document.querySelector('[data-slot="alert-dialog-content"]')!;
-    expect(dialog.textContent).toContain(recent_project.path);
     await act(async () =>
-      dialog.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!.click(),
+      container.querySelector<HTMLButtonElement>(".sidebar-project-item > button")!.click(),
     );
-    expect(lifecycle.open_recent_project).toHaveBeenCalledExactlyOnceWith(recent_project.path);
-
-    await act(async () => row().click());
-    expect(lifecycle.open_recent_project).toHaveBeenCalledTimes(2);
-    expect(document.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
+    expect(lifecycle.request_open).toHaveBeenCalledExactlyOnceWith(recent_project.path, {
+      from_recent: true,
+    });
   });
 
   it("后台工程独立显示提问倒计时，结束后恢复状态灯", async () => {

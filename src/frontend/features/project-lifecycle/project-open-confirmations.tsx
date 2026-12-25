@@ -1,50 +1,83 @@
-import type { JSX } from "react";
+import { useEffect, useEffectEvent, useState, type JSX } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { render_rich_text } from "@frontend/app/locale/rich-text";
-import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
+import { AppActionDialog, AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
+import { ProjectPreviewSummary } from "./project-preview";
 import type { useProjectOpenFlow } from "./use-project-open-flow";
+import { useProjectPreview } from "./use-project-preview";
 import "./project-lifecycle.css";
 
-/** 文件选择与最近工程共用版本和缺失确认，由常驻流程持有。 */
+/** 工程打开的预览、版本与缺失确认统一由常驻流程持有。 */
 export function ProjectOpenConfirmations(props: {
   flow: ReturnType<typeof useProjectOpenFlow>;
+  busy: boolean;
   on_confirm: () => Promise<void>;
 }): JSX.Element {
   const { t } = useI18n();
-  const flow = props.flow;
-  return (
-    <>
-      <AppConfirmDialog
-        open={flow.pending_confirmation !== null}
-        confirmDelay
-        description={
-          flow.pending_confirmation === null
-            ? ""
-            : render_rich_text(
-                t("project.open.newer_app_version_description", {
-                  VERSION: flow.pending_confirmation.target_app_version,
-                }),
-                {
-                  emphasis: (children) => (
-                    <span className="project-lifecycle__version-emphasis font-medium">
-                      {children}
-                    </span>
-                  ),
-                },
-              )
+  const { flow, busy, on_confirm } = props;
+  const { confirmation, cancel_confirmation } = flow;
+  const preview = useProjectPreview(confirmation?.kind === "preview" ? confirmation.path : null);
+
+  // 同一次失败只反馈一次，语言和会话状态变化不重复通知。
+  const report_failure = useEffectEvent((error: unknown) => {
+    if (confirmation?.kind === "preview") flow.handle_load_error(confirmation, error);
+  });
+  useEffect(() => {
+    if (preview.status === "failed") report_failure(preview.error);
+  }, [preview]);
+
+  // 关闭时业务目标立即清空，弹窗只保留退场动画所需的版本文案。
+  const [version, set_version] = useState<string | null>(null);
+  if (confirmation?.kind === "newer_version" && version !== confirmation.target_app_version)
+    set_version(confirmation.target_app_version);
+  if (confirmation?.kind === "missing_recent" && version !== null) set_version(null);
+
+  if (confirmation?.kind === "preview") {
+    return (
+      <AppActionDialog
+        open
+        contentClassName="project-lifecycle"
+        description={<span className="break-all">{confirmation.path}</span>}
+        details={
+          preview.status === "failed" ? (
+            <p>{t("app.feedback.load_failed")}</p>
+          ) : (
+            <ProjectPreviewSummary preview={preview.status === "ready" ? preview.preview : null} />
+          )
         }
-        onConfirm={props.on_confirm}
-        onClose={flow.cancel_confirmation}
-      />
-      <AppConfirmDialog
-        open={flow.missing_recent_project !== null}
-        description={t("project.open.missing_file_description")}
-        onConfirm={async () => {
-          if (flow.missing_recent_project !== null)
-            await flow.handle_recent_project_remove(flow.missing_recent_project.path);
+        primaryAction={{
+          label: t("app.action.open"),
+          disabled: preview.status !== "ready" || busy,
+          onSelect: on_confirm,
         }}
-        onClose={flow.close_missing_recent}
+        onClose={cancel_confirmation}
       />
-    </>
+    );
+  }
+
+  return (
+    <AppConfirmDialog
+      open={confirmation !== null}
+      submitting={busy}
+      confirmDelay={confirmation?.kind === "newer_version"}
+      description={
+        version !== null
+          ? render_rich_text(
+              t("project.open.newer_app_version_description", {
+                VERSION: version,
+              }),
+              {
+                emphasis: (children) => (
+                  <span className="project-lifecycle__version-emphasis font-medium">
+                    {children}
+                  </span>
+                ),
+              },
+            )
+          : t("project.open.missing_file_description")
+      }
+      onConfirm={on_confirm}
+      onClose={cancel_confirmation}
+    />
   );
 }

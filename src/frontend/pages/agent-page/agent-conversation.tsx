@@ -4,7 +4,6 @@ import {
   read_file_paths,
 } from "@frontend/app/desktop/source-paths";
 import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
-import { ProjectOpenPreviewDialog } from "@frontend/features/project-lifecycle/project-open-preview-dialog";
 import type { AgentInputDraft } from "@frontend/app/session/agent/agent-input-draft";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target";
@@ -360,7 +359,6 @@ export function AgentConversation({
   const model_selection = useModelSelection(active);
   const page_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
-  const [preview_project_path, set_preview_project_path] = useState<string | null>(null);
   const main = useAgentViewport(main_active, initial_reading?.follow_latest ?? true);
   const child = useAgentViewport(subagent?.load_state === "ready");
   const { activate: activate_subagent_follow } = child;
@@ -780,9 +778,9 @@ export function AgentConversation({
   const composer_locked =
     !main_active ||
     lifecycle.busy ||
+    lifecycle.previewing_project ||
     active_inline_edit !== null ||
-    input_transition.locked ||
-    preview_project_path !== null;
+    input_transition.locked;
   useAgentInputRequest(
     composer_ref,
     !composer_locked && controls.transport === "ready" && controls.command === null,
@@ -829,7 +827,7 @@ export function AgentConversation({
   function handle_files(files: readonly File[]): void {
     const project = read_project_file(files);
     if (project !== null) {
-      set_preview_project_path(project);
+      lifecycle.request_open(project);
       return;
     }
     if (active_project?.snapshot.temporary && !conversation_started && input.draft.is_empty()) {
@@ -852,12 +850,6 @@ export function AgentConversation({
         enabled={!composer_locked && controls.command === null}
         on_files={handle_files}
       />
-      {preview_project_path !== null ? (
-        <ProjectOpenPreviewDialog
-          path={preview_project_path}
-          on_close={() => set_preview_project_path(null)}
-        />
-      ) : null}
       <section
         ref={main.conversation_ref}
         className="agent-page__conversation"

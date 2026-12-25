@@ -92,66 +92,70 @@ it("按保存模式传递起始目录，支持文件选择、取消与异常后�
     .mockRejectedValueOnce(new Error("picker failed"))
     .mockResolvedValueOnce({ canceled: false, paths: ["E:/selected.lg"] });
 
-  await act(async () => flow.open_project());
+  await act(async () => flow.pick_and_open());
   expect(mocks.pick).toHaveBeenLastCalledWith("E:/projects");
   expect(mocks.api).not.toHaveBeenCalled();
 
-  await act(async () => flow.open_project());
+  await act(async () => flow.pick_and_open());
   expect(mocks.error).toHaveBeenCalledOnce();
 
   mocks.state.settings_snapshot.project_save_mode = "MANUAL";
-  await act(async () => flow.open_project());
+  await act(async () => flow.pick_and_open());
   expect(mocks.pick).toHaveBeenLastCalledWith(undefined);
   expect(mocks.api).toHaveBeenCalledExactlyOnceWith("/api/session/project/open", {
     path: "E:/selected.lg",
   });
 });
 
-it("新版本工程二次确认后携带 confirmed_target_app_version 重新打开", async () => {
+it("预览后遇到高版本工程，二次确认只授权本次提示的版本", async () => {
+  await act(async () => flow.request_preview("newer.lg"));
   mocks.api.mockRejectedValueOnce(
     new DesktopApiError({
       code: "project.newer_app_version",
       details: { target_app_version: "2.1.0", current_app_version: "1.0.0" },
     }),
   );
-  await act(async () => flow.open_project("newer.lg"));
-  expect(flow.pending_confirmation).toMatchObject({
+  await act(async () => flow.confirm());
+  expect(flow.confirmation).toEqual({
+    kind: "newer_version",
     path: "newer.lg",
+    from_recent: false,
     target_app_version: "2.1.0",
   });
-  await act(async () => flow.confirm_open());
+  await act(async () => flow.confirm());
   expect(mocks.api).toHaveBeenCalledWith("/api/session/project/open", {
     path: "newer.lg",
     confirmed_target_app_version: "2.1.0",
   });
-  expect(flow.pending_confirmation).toBeNull();
+  expect(flow.confirmation).toBeNull();
 });
 
-it("区分最近工程缺失移除确认与普通打开报错，移除失败保留恢复入口", async () => {
+it("打开时文件消失，仅最近工程提供移除确认并允许失败后重试", async () => {
   const not_found = new DesktopApiError({ code: "project.not_found" });
   mocks.api.mockRejectedValueOnce(not_found);
-  await act(async () => flow.open_project("picked.lg"));
-  expect(flow.missing_recent_project).toBeNull();
+  await act(async () => flow.pick_and_open());
+  expect(flow.confirmation).toBeNull();
   expect(mocks.error).toHaveBeenCalledWith(expect.any(String), not_found);
 
   mocks.error.mockClear();
   mocks.api.mockRejectedValueOnce(not_found);
-  await act(async () => flow.open_project("missing.lg", true));
-  expect(flow.missing_recent_project?.path).toBe("missing.lg");
+  await act(async () => flow.request_preview("missing.lg", true));
+  await act(async () => flow.confirm());
+  expect(flow.confirmation).toEqual({ kind: "missing_recent", path: "missing.lg" });
   expect(mocks.error).not.toHaveBeenCalled();
 
   const remove_error = new Error("remove failed");
   mocks.api.mockRejectedValueOnce(remove_error);
-  await act(async () => flow.handle_recent_project_remove("missing.lg"));
-  expect(flow.missing_recent_project?.path).toBe("missing.lg");
+  await act(async () => flow.confirm());
+  expect(flow.confirmation).toEqual({ kind: "missing_recent", path: "missing.lg" });
   expect(mocks.error).toHaveBeenCalledWith(expect.any(String), remove_error);
 
-  await act(async () => flow.handle_recent_project_remove("missing.lg"));
+  await act(async () => flow.confirm());
   expect(mocks.api).toHaveBeenLastCalledWith("/api/settings/recent-projects/remove", {
     path: "missing.lg",
   });
   expect(mocks.state.refresh_settings).toHaveBeenCalledOnce();
-  expect(flow.missing_recent_project).toBeNull();
+  expect(flow.confirmation).toBeNull();
 });
 
 it("临时工程草稿且无上传时授权回收，并在交接新工程后等待列表刷新", async () => {
@@ -159,16 +163,17 @@ it("临时工程草稿且无上传时授权回收，并在交接新工程后等�
   mocks.state.open_projects.push(temporary);
   const draft = temporary.agentChat.get_input().draft;
 
+  mocks.pick.mockResolvedValue({ canceled: false, paths: ["saved.lg"] });
   // 有正文或上传中均不回收。
   draft.write("草稿");
-  await act(async () => flow.open_project("saved.lg"));
+  await act(async () => flow.pick_and_open());
   expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
 
   draft.clear();
   const pending = Promise.withResolvers<unknown>();
   mocks.upload.mockReturnValueOnce(pending.promise);
   const uploading = draft.upload_images([new File([], "image.png")], vi.fn());
-  await act(async () => flow.open_project("saved.lg"));
+  await act(async () => flow.pick_and_open());
   expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
   draft.cancel_uploads();
   pending.resolve(undefined);
@@ -182,7 +187,7 @@ it("临时工程草稿且无上传时授权回收，并在交接新工程后等�
   let settled = false;
   let opening!: Promise<void>;
   await act(async () => {
-    opening = flow.open_project("saved.lg").then(() => {
+    opening = flow.pick_and_open().then(() => {
       settled = true;
     });
   });

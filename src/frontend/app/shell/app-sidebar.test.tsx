@@ -59,7 +59,7 @@ describe("AppSidebar", () => {
       ),
     );
 
-  it("选择界面语言提交持久化编码，底部拖放工程文件直接触发打开", async () => {
+  it("选择界面语言提交持久化编码，底部拖放工程文件交由打开流程处理", async () => {
     const selected: AppLanguage[] = [];
     vi.stubGlobal(
       "desktopApp",

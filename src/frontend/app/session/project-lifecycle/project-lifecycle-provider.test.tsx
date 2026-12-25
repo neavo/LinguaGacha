@@ -1,23 +1,32 @@
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
+import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { usePageLeave, type BeforePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-context";
 import { create_text_resolver } from "@shared/i18n";
+import { build_project_translation_stats } from "@shared/project-translation-stats";
 import type { ProjectActivity } from "@shared/runtime-activity";
 import { useProjectLifecycle } from "./project-lifecycle-context";
 import { ProjectLifecycleProvider } from "./project-lifecycle-provider";
 
+const api_fetch_mock = vi.hoisted(() => vi.fn());
 const desktop = vi.hoisted(() => ({
   rename_project: vi.fn(),
   save_temporary_project: vi.fn(),
+  apply_project_load: vi.fn(),
+  apply_settings_snapshot: vi.fn(),
   settings_snapshot: { project_save_mode: "FIXED", project_fixed_path: "E:/saved" },
   refresh_settings: vi.fn(),
   open_projects: [] as Array<{ snapshot: { projectId: string; temporary: boolean } }>,
   projects: {} as Record<string, ProjectActivity>,
+}));
+vi.mock("@frontend/app/desktop/desktop-api", async (load) => ({
+  ...(await load<typeof import("@frontend/app/desktop/desktop-api")>()),
+  api_fetch: api_fetch_mock,
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => desktop,
@@ -31,8 +40,12 @@ vi.mock("@frontend/app/feedback/desktop-toast", async (load) => ({
 const t = create_text_resolver("zh-CN");
 
 beforeEach(() => {
+  api_fetch_mock.mockReset();
   desktop.rename_project.mockReset();
   desktop.save_temporary_project.mockReset();
+  desktop.apply_project_load.mockReset();
+  desktop.apply_settings_snapshot.mockReset();
+  desktop.refresh_settings.mockReset();
   desktop.open_projects = [];
   desktop.projects = {};
 });
@@ -105,6 +118,91 @@ it("已打开工程只在空闲且页面保存成功时提交，失败保留输�
     expect(dialog.read()).toBeNull();
   } finally {
     await dialog.dispose();
+  }
+});
+
+it("按路径打开统一先预览再确认，最近工程预览缺失直接转移除确认", async () => {
+  const before_open = vi.fn<BeforePageLeave>(async () => true);
+  const show_project = vi.fn();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  let lifecycle!: ReturnType<typeof useProjectLifecycle>;
+  /** 通过页面共用的会话入口发起请求，保留真实的预览与确认流程。 */
+  function Probe() {
+    lifecycle = useProjectLifecycle();
+    return null;
+  }
+
+  const primary = () =>
+    document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!;
+  const path = "E:/拖入.lg";
+  const project = { projectId: "opened", path };
+  api_fetch_mock
+    .mockResolvedValueOnce({
+      preview: {
+        file_paths: ["a.txt"],
+        created_at: "2026-11-24T17:23:15",
+        updated_at: "2026-11-24T17:53:28",
+        translation_stats: build_project_translation_stats([]),
+      },
+    })
+    .mockResolvedValueOnce({ project })
+    .mockResolvedValueOnce({ settings: desktop.settings_snapshot });
+  desktop.apply_project_load.mockReturnValue({
+    snapshot: { ...project, temporary: false },
+  });
+
+  try {
+    await act(async () =>
+      root.render(
+        <LocaleProvider locale="zh-CN">
+          <PageLeaveProvider>
+            <ProjectLifecycleProvider before_open={before_open} show_project={show_project}>
+              <Probe />
+            </ProjectLifecycleProvider>
+          </PageLeaveProvider>
+        </LocaleProvider>,
+      ),
+    );
+
+    await act(async () => lifecycle.request_open(path));
+    expect(lifecycle.previewing_project).toBe(true);
+    expect(before_open).not.toHaveBeenCalled();
+    expect(api_fetch_mock).toHaveBeenCalledExactlyOnceWith(
+      "/api/session/project/preview",
+      { path },
+      expect.any(AbortSignal),
+    );
+    await act(async () => primary().click());
+    expect(api_fetch_mock).toHaveBeenCalledWith("/api/session/project/open", { path });
+    expect(show_project).toHaveBeenCalledWith(project.projectId, undefined);
+    expect(lifecycle.previewing_project).toBe(false);
+
+    // 同一缺失错误只有来自最近工程时才允许移除记录。
+    api_fetch_mock.mockClear();
+    before_open.mockClear();
+    const missing = new DesktopApiError({ code: "project.not_found" });
+    api_fetch_mock.mockRejectedValueOnce(missing).mockRejectedValueOnce(missing);
+    await act(async () => lifecycle.request_open("E:/失效.lg"));
+    expect(primary().disabled).toBe(true);
+    expect(push_error_toast).toHaveBeenCalledWith(expect.any(String), missing);
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')!.click(),
+    );
+    expect(lifecycle.previewing_project).toBe(false);
+    expect(document.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
+
+    await act(async () => lifecycle.request_open("E:/缺失.lg", { from_recent: true }));
+    expect(lifecycle.previewing_project).toBe(false);
+    await act(async () => primary().click());
+    expect(before_open).not.toHaveBeenCalled();
+    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/settings/recent-projects/remove", {
+      path: "E:/缺失.lg",
+    });
+    expect(desktop.refresh_settings).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
   }
 });
 
