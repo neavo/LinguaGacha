@@ -903,6 +903,8 @@ export class AgentService {
             },
           });
         } else if (failed) {
+          await this.skills.refresh();
+          this.assert_execution(execution);
           const resolved = this.prepare_model(chat);
           execution.roundId = round.id;
           execution.phase = "running";
@@ -999,9 +1001,10 @@ export class AgentService {
           await chat.revise_assistant(target, revision.message.text, command);
           return;
         }
-        const resolved = this.prepare_model(chat);
+        await this.skills.refresh();
         const prepared = await this.prepare_message(revision.message, execution);
         this.assert_execution(execution);
+        const resolved = this.prepare_model(chat);
         chat.log.revise(round.id, "user", revision.message.text);
         const conversation = await chat.fork_user_revision(
           target,
@@ -1461,7 +1464,14 @@ export class AgentService {
   private create_workspace_run_tool(owner: "main" | "subagent") {
     const restricted = owner === "subagent";
     return create_agent_workspace_run_tool({
-      ...(restricted ? { restricted: true } : { refresh_skills: () => this.skills.refresh() }),
+      ...(restricted
+        ? { restricted: true }
+        : {
+            refresh_skills: async () => {
+              await this.skills.refresh();
+              return this.require_chat().plan_skills_refresh();
+            },
+          }),
       run: async ({ script, timeoutMs, callId, conversationId }, signal) => {
         const execution = this.require_execution();
         const chat = this.require_chat();

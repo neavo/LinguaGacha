@@ -715,8 +715,9 @@ describe("AgentService", () => {
     expect(service.get_snapshot().entries.filter((e) => e.kind === "user_message")).toHaveLength(1);
   });
 
-  it("工作区 success/failure/stop 收尾后均刷新技能并释放租约", async () => {
+  it("工作区 success/failure/stop 收尾后均刷新技能并释放租约，系统基线保持冻结", async () => {
     for (const outcome of ["success", "failure", "stop"] as const) {
+      skill_test_fixture.loader.mockReturnValue(skill_test_fixture.skills);
       const f = await create_service();
       fake_state.mode = "tool_only";
       f.read_items.mockImplementation(() => {
@@ -731,8 +732,23 @@ describe("AgentService", () => {
       await f.service.send_message({ text: "安装技能" });
       await wait_for_idle(f.service);
       expect(f.service.get_snapshot().skills.map((s) => s.name)).toContain("installed-skill");
-      if (outcome !== "stop")
-        expect(fake_state.system_prompts.at(-1)).toContain("<name>installed-skill</name>");
+      if (outcome !== "stop") {
+        const installed = "<name>installed-skill</name>";
+        expect(fake_state.system_prompts.at(-1)).not.toContain(installed);
+        const tool = fake_state.model_contexts
+          .at(-1)
+          ?.findLast((message) => message.role === "toolResult");
+        // 成功时由工具交付，失败时保留原错误，由下一条用户消息补齐。
+        expect(JSON.stringify(tool?.content).includes(installed)).toBe(outcome === "success");
+        fake_state.mode = "success";
+        await f.service.send_message({ text: "继续" });
+        await wait_for_idle(f.service);
+        expect(fake_state.system_prompts.at(-1)).not.toContain(installed);
+        const user = fake_state.model_contexts
+          .at(-1)
+          ?.findLast((message) => message.role === "user");
+        expect(JSON.stringify(user?.content).includes(installed)).toBe(outcome === "failure");
+      }
       expect(f.runtime_gate.get_snapshot().agent).toBe(false);
     }
   });
