@@ -51,6 +51,7 @@ async function create_chat(
     tools?: ToolRegistration[];
     storage?: Storage;
     systemPrompt?: () => string;
+    skillsPrompt?: () => string;
     chatId?: string;
   } = {},
 ) {
@@ -73,7 +74,7 @@ async function create_chat(
     systemPrompt: options.systemPrompt ?? (() => "测试系统指令"),
     workspacePrompt: "<workspace_contract>测试工作区契约</workspace_contract>",
     searchPrompt: () => "",
-    skillsPrompt: () => "",
+    skillsPrompt: options.skillsPrompt ?? (() => ""),
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
     images: {
@@ -1101,4 +1102,82 @@ it("同分支沿用已省略水位稳定前缀，分叉与压缩重置水位但�
   await talk(chat, "压后二", pictures.slice(2, 4));
 
   expect(seen).toEqual([2, 2, 3, 2, 2, 2, 2, 2]);
+});
+
+it("技能目录只在变化时追加到用户消息，分叉按目标历史比对，清空只通知一次", async () => {
+  let skills = "";
+  const { chat, provider } = await create_chat(undefined, { skillsPrompt: () => skills });
+  const requests: Message[][] = [];
+  const capture: FauxResponseFactory = ({ messages }) => {
+    requests.push(messages);
+    return fauxAssistantMessage("完成");
+  };
+  provider.setResponses(Array.from({ length: 6 }, () => capture));
+  const catalog = "<available_skills>alpha</available_skills>";
+  await talk(chat, catalog); // 用户直接粘贴目录不能冒充宿主追加的内容
+  const first = chat.entries.find((entry) => entry.kind === "user_message")!;
+  skills = catalog;
+  await talk(chat, "更新");
+  expect(chat.entries.findLast((entry) => entry.kind === "user_message")?.text).toBe("更新");
+  await talk(chat, "不变");
+  await chat.fork_round(first.id);
+  await talk(chat, "分叉");
+  skills = "";
+  await talk(chat, "清空");
+  await talk(chat, "仍为空");
+
+  for (const messages of requests) {
+    expect(messages.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(getCurrentSystemPrompt(messages)).not.toContain(catalog);
+  }
+  expect(
+    requests.map((messages) => messages.findLast((message) => message.role === "user")?.content),
+  ).toEqual([
+    [{ type: "text", text: catalog }],
+    [
+      { type: "text", text: "更新" },
+      { type: "text", text: catalog },
+    ],
+    [{ type: "text", text: "不变" }],
+    [
+      { type: "text", text: "分叉" },
+      { type: "text", text: catalog },
+    ],
+    [
+      { type: "text", text: "清空" },
+      { type: "text", text: "<available_skills></available_skills>" },
+    ],
+    [{ type: "text", text: "仍为空" }],
+  ]);
+});
+
+it("压缩重建最新系统目录，保留的长消息不再携带旧目录", async () => {
+  let skills = "<available_skills>alpha</available_skills>";
+  const { chat, provider } = await create_chat(undefined, { skillsPrompt: () => skills });
+  const requests: Message[][] = [];
+  const capture: FauxResponseFactory = ({ messages }) => {
+    requests.push(messages);
+    return fauxAssistantMessage("完成");
+  };
+  provider.setResponses([capture, capture, fauxAssistantMessage("摘要"), capture, capture]);
+  await talk(chat, "首轮");
+  skills = "<available_skills>beta</available_skills>";
+  const long = "x".repeat(160_000); // 超过压缩保留预算，使最后一轮单独留下
+  const execution = await talk(chat, long);
+  expect(await chat.compact("manual", execution)).toEqual({ status: "success" });
+  skills = "<available_skills>gamma</available_skills>";
+  const baseline = skills;
+  await talk(chat, "压缩后");
+  skills = "<available_skills>delta</available_skills>";
+  await talk(chat, "再次变更");
+  for (const messages of requests.slice(2)) {
+    expect(getCurrentSystemPrompt(messages)).toContain(baseline);
+    const users = messages.filter((message) => message.role === "user");
+    expect(users.at(1)?.content).toEqual([{ type: "text", text: long }]);
+  }
+  expect(requests[2]!.at(-1)?.content).toEqual([{ type: "text", text: "压缩后" }]);
+  expect(requests[3]!.at(-1)?.content).toEqual([
+    { type: "text", text: "再次变更" },
+    { type: "text", text: skills },
+  ]);
 });

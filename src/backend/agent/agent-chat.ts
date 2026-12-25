@@ -24,9 +24,11 @@ import {
   hook,
   section,
   AssistantEntry,
+  SystemEntry,
   LiveDoc,
   UsageDoc,
   type CommitPublication,
+  type ContextView,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
@@ -53,6 +55,8 @@ import {
   type AssistantMessageEvent,
   type AssistantMessage,
   type ImageContent,
+  type Message,
+  type TextContent,
 } from "@earendil-works/pi-ai";
 import { default_native_fs } from "../../native/native-fs";
 import type {
@@ -577,6 +581,11 @@ export class AgentChat {
       ],
       hooks: [
         hook(GenerationTask, {
+          beforeRequest: async ({ messages }, _api, context) => {
+            if (!messages.some((message) => skills_tail(message) !== undefined)) return;
+            const view = await chat.conversation.context(context);
+            return omit_previous_skills(view, messages);
+          },
           onYield: (message, api) => {
             if (api.conversationId !== chat.conversation.id) return undefined;
             chat.register_recovery(chat.taskExecutions.get(api.taskId), message, api.taskId);
@@ -627,7 +636,18 @@ export class AgentChat {
         section("cwd", () => options.cwd),
         section("workspace_contract", () => options.workspacePrompt, { tag: false }),
         section("web_search", () => options.searchPrompt() || undefined, { tag: false }),
-        section("available_skills", () => options.skillsPrompt() || undefined, { tag: false }),
+        // 基线可能没有启用技能。此时也要沿用空节，避免 SDK 在对话中途追加系统消息。
+        section(
+          "available_skills",
+          async (input, context) => {
+            const conversation = await chat.harness.conversation(input.conversationId, context);
+            const view = conversation ? await conversation.context(context) : undefined;
+            if (view !== undefined && has_system_baseline(view))
+              return input.shown["available_skills"];
+            return options.skillsPrompt() || undefined;
+          },
+          { tag: false },
+        ),
       ],
     });
     chat.subagentExtensions = [subagentExtension, commonExtension];
@@ -994,6 +1014,14 @@ export class AgentChat {
     return submission;
   }
 
+  /** 只在已有系统基线的分支上追加变化的目录。 */
+  public async plan_skills_refresh(conversation = this.conversation): Promise<string | undefined> {
+    return skills_refresh(
+      await conversation.context(BACKGROUND_CONTEXT),
+      this.options.skillsPrompt(),
+    );
+  }
+
   /** 普通输入建立轮次，隐藏输入延续已有轮次。 */
   public async submit(
     message: AgentMessageInput,
@@ -1007,6 +1035,12 @@ export class AgentChat {
     if (delivery === "round") execution.roundId = requestId;
     if (execution.roundId === null) throw new Error("Agent execution has no round");
     const input: AgentInputRecord = { roundId: execution.roundId, message, delivery };
+    const content: (TextContent | ImageContent)[] = [
+      { type: "text", text: prepared.text },
+      ...prepared.images,
+    ];
+    const skills = await this.plan_skills_refresh(conversation);
+    if (skills !== undefined) content.push({ type: "text", text: skills });
     const submission = await this.commit_input(
       conversation,
       execution,
@@ -1023,7 +1057,7 @@ export class AgentChat {
         }
         const id = await conversation.admit(tx, {
           type: "input",
-          content: [{ type: "text", text: prepared.text }, ...prepared.images],
+          content,
           requestId,
           entry: { kind: AGENT_INPUT_ENTRY_KIND, data: input },
           whenBusy: "reject",
@@ -1040,7 +1074,7 @@ export class AgentChat {
       type: "message_start",
       message: {
         role: "user",
-        content: [{ type: "text", text: prepared.text }, ...prepared.images],
+        content,
         timestamp: Date.now(),
       },
     });
@@ -1861,6 +1895,76 @@ async function scan_records<T>(
     for (const record of page.items) accept(record);
     cursor = page.next;
   } while (cursor !== undefined);
+}
+
+/** 沿用 `pi-durable` 的判断，只有压缩标记之后的 `SystemEntry` 才属于当前周期。 */
+function has_system_baseline(view: ContextView): boolean {
+  const head = view.head;
+  return view.entries.some(
+    (entry) => SystemEntry.is(entry) && (head === undefined || entry.id > head.id),
+  );
+}
+
+const EMPTY_SKILLS = "<available_skills></available_skills>"; // 清空时显式覆盖上一份目录
+
+/** 用户正文和执行 JSON 都在首段，后续只有图片、图片说明和宿主追加的目录。 */
+function skills_tail(message: Message): string | undefined {
+  if (
+    message.role !== "user" &&
+    !(message.role === "toolResult" && message.toolName === "workspace_run")
+  )
+    return;
+  const { content } = message;
+  if (typeof content === "string" || content.length < 2) return;
+  const last = content.at(-1);
+  return last?.type === "text" && last.text.startsWith("<available_skills>")
+    ? last.text
+    : undefined;
+}
+
+/** SDK 把新基线移到保留消息之前。只在请求中移除压缩前的目录，避免旧目录覆盖新基线。 */
+function omit_previous_skills(view: ContextView, messages: readonly Message[]) {
+  if (!view.head) return;
+  const stale = new Set<Message>();
+  for (const [index, entry] of view.entries.entries()) {
+    if (entry.id > view.head.id) break;
+    for (const message of view.contributions[index]!) {
+      if (skills_tail(message) !== undefined) stale.add(message);
+    }
+  }
+  if (!stale.size) return;
+  // 请求快照和当前视图独立读取，同一历史前缀按模型顺序对齐，不能跨快照比较对象身份。
+  return {
+    messages: messages.map((message, index) => {
+      if (!stale.has(view.messages[index]!)) return message;
+      if (message.role === "user" && typeof message.content !== "string")
+        return { ...message, content: message.content.slice(0, -1) };
+      if (message.role === "toolResult")
+        return { ...message, content: message.content.slice(0, -1) };
+      return message;
+    }),
+  };
+}
+
+/** 分叉沿用目标分支最近的目录。压缩之前保留的消息不能覆盖新基线。 */
+function skills_refresh(view: ContextView, prompt: string): string | undefined {
+  if (!has_system_baseline(view)) return;
+  const current = prompt || EMPTY_SKILLS;
+  for (let i = view.entries.length - 1; i >= 0; i--) {
+    if (view.head && view.entries[i]!.id <= view.head.id) break;
+    for (const message of view.contributions[i]!) {
+      const previous = skills_tail(message);
+      if (previous !== undefined) return previous === current ? undefined : current;
+      if (
+        message.role === "system" &&
+        message.sections &&
+        Object.hasOwn(message.sections, "available_skills")
+      ) {
+        return (message.sections["available_skills"] ?? "") === prompt ? undefined : current;
+      }
+    }
+  }
+  return prompt || undefined;
 }
 
 /** 校验并解析子代理路由传入的正整数会话身份。 */

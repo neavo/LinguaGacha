@@ -13,7 +13,7 @@ describe("workspace_run", () => {
   it("模型可见的来源识别声明与真实契约双向兼容", () => {
     const tool = create_agent_workspace_run_tool({
       run: async () => ({ images: [], execution: workspace_execution() }),
-      refresh_skills: async () => {},
+      refresh_skills: async () => undefined,
     });
     const project = [...tool.description.matchAll(/```ts\n([\s\S]*?)\n```/gu)].find((m) =>
       m[1]!.includes("ProjectSourceInspection"),
@@ -66,7 +66,8 @@ describe("workspace_run", () => {
         images.push(image("work/a.webp", "YWJj"), image("work/b.webp", "ZGVm"));
       return { execution: workspace_execution(), images };
     });
-    const tool = create_agent_workspace_run_tool({ run, refresh_skills: async () => {} });
+    const refresh_skills = vi.fn(async (): Promise<string | undefined> => undefined);
+    const tool = create_agent_workspace_run_tool({ run, refresh_skills });
 
     const img_res = await tool.execute({ script: "1;" }, ...agent_tool_call("image"));
     expect(img_res.output).toContainEqual({
@@ -80,12 +81,14 @@ describe("workspace_run", () => {
     });
     expect(JSON.stringify(img_res.details)).not.toContain("aW1hZ2U=");
 
+    refresh_skills.mockResolvedValueOnce("目录");
     const multi_res = await tool.execute({ script: "1;" }, ...agent_tool_call("multi-image"));
     expect(multi_res.output?.slice(1)).toEqual([
       { type: "text", text: "[Image 1/2: work/a.webp]" },
       { type: "image", mimeType: "image/webp", data: "YWJj" },
       { type: "text", text: "[Image 2/2: work/b.webp]" },
       { type: "image", mimeType: "image/webp", data: "ZGVm" },
+      { type: "text", text: "目录" },
     ]);
     await tool.execute({ script: "2;", timeout_seconds: 900 }, ...agent_tool_call("explicit"));
     expect(run.mock.calls[0]![0]).toMatchObject({
@@ -125,7 +128,7 @@ describe("workspace_run", () => {
   it("脚本成功或失败均刷新技能，单边与双边失败保留主回执与原始原因", async () => {
     const script_err = new AgentToolError({ code: "script_failed", scriptPath: "work/run.mjs" });
     const refresh_err = new Error("刷新失败");
-    const refresh_skills = vi.fn(async () => {});
+    const refresh_skills = vi.fn(async () => undefined);
 
     const failed = create_agent_workspace_run_tool({
       run: async () => {
