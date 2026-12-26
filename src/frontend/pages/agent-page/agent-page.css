@@ -55,6 +55,8 @@
 }
 
 .agent-page__empty {
+  --agent-empty-max-width: 520px;
+
   display: flex;
   flex: 1;
   align-items: center;
@@ -68,7 +70,7 @@
 
 .agent-page__empty-intro {
   display: flex;
-  width: min(100%, 520px);
+  width: min(100%, var(--agent-empty-max-width));
   align-items: center;
   flex-direction: column;
   gap: 12px;
@@ -98,7 +100,7 @@
 
 .agent-page__suggestions {
   display: flex;
-  width: min(100%, 520px);
+  width: min(100%, var(--agent-empty-max-width));
   flex-direction: column;
   gap: 2px;
 }
@@ -169,8 +171,12 @@
   min-width: 0;
   font-size: var(--ui-font-size-12);
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.65; /* 对齐消息区引用块行高，避免多枚技能胶囊换行粘连。 */
   white-space: normal;
+}
+
+.agent-page__suggestion-separator {
+  color: var(--muted-foreground);
 }
 
 .agent-page__messages {

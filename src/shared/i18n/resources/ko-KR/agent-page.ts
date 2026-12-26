@@ -38,6 +38,7 @@ export const ko_kr_agent_page = {
       extract_terminology: "용어를 추출해 줘",
       translate_full_text: "전체 내용을 번역해 줘",
       review_translation: "번역문을 교정해 줘",
+      auto_translate: "완전 자동 번역",
     },
   },
   input: {

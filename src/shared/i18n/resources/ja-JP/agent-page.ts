@@ -38,6 +38,7 @@ export const ja_jp_agent_page = {
       extract_terminology: "用語を抽出して",
       translate_full_text: "全文を翻訳して",
       review_translation: "訳文を校正して",
+      auto_translate: "全自動翻訳",
     },
   },
   input: {
