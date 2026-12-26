@@ -392,7 +392,7 @@ it.each(["user", "builtin"])(
     import { printPdf } from '@lg/pdf';
     import { readFile, writeFile } from 'node:fs/promises';
     import { title } from './helper.mjs';
-    import { queryItemContexts } from '@lg/project';
+    import { inspectItemLayout, queryItemContexts } from '@lg/project';
     import { remove, rename } from '@lg/utils/fs';
     import { compileLiteralPatterns } from '@lg/utils/literal-matcher';
     import { JsonTool } from '@lg/utils/json';
@@ -400,6 +400,8 @@ it.each(["user", "builtin"])(
       await writeFile('work/items.tmp', JSON.stringify({item_id:1,file_path:'a',src:'Straße'}));
       await rename('work/items.tmp', 'work/items.jsonl', { overwrite: false });
       const contexts = await queryItemContexts([JSON.parse(await readFile('work/items.jsonl', 'utf8'))], [1]);
+      const layout = await inspectItemLayout(contexts.items);
+      if (layout.groups[0]?.start_item_id !== 1) throw new Error('Item layout import failed');
       const matcher = compileLiteralPatterns([{key:'street',text:'STRASSE',case_sensitive:false}]);
       const repaired = await JsonTool.repairParse('{"id":1,"src":"a","dst":"b"');
       await remove('work/items.jsonl');

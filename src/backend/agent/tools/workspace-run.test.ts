@@ -10,7 +10,7 @@ import { AGENT_WORKSPACE_RUNTIME_POLICY } from "../workspace/runtime/policy";
 import { create_agent_workspace_run_tool } from "./workspace-run";
 
 describe("workspace_run", () => {
-  it("模型可见的来源识别声明与真实契约双向兼容", () => {
+  it("模型可见的工程接口与真实契约双向兼容", () => {
     const tool = create_agent_workspace_run_tool({
       run: async () => ({ images: [], execution: workspace_execution() }),
       refresh_skills: async () => undefined,
@@ -21,11 +21,14 @@ describe("workspace_run", () => {
     check_typescript([
       `import type { SourceInspection } from ${JSON.stringify(path.resolve("src/shared/project-file-changes.ts").replaceAll("\\", "/"))};
       import type { queryItemContexts } from ${JSON.stringify(path.resolve("src/backend/agent/project/item-contexts.ts").replaceAll("\\", "/"))};
+      import type { inspectItemLayout } from ${JSON.stringify(path.resolve("src/backend/agent/project/item-layout.ts").replaceAll("\\", "/"))};
       ${project.replace("declare module '@lg/project'", "declare namespace Project")}
       const inspections: SourceInspection[] = await Project.inspectSources(['input']);
       const described: Project.SourceInspection[] = inspections;
       const realQuery: typeof queryItemContexts = Project.queryItemContexts;
-      const describedQuery: typeof Project.queryItemContexts = realQuery;`,
+      const describedQuery: typeof Project.queryItemContexts = realQuery;
+      const realLayout: typeof inspectItemLayout = Project.inspectItemLayout;
+      const describedLayout: typeof Project.inspectItemLayout = realLayout;`,
     ]);
 
     // 受限子代理模式：验证嵌入的 `@lg/project` 与 `ws` 声明可编译且已移除写回与状态接口。
@@ -43,6 +46,7 @@ describe("workspace_run", () => {
       ${restricted_ws}
       const workDir: string = ws.workDirectory;
       void workDir;
+      await RestrictedProject.inspectItemLayout([]);
       // @ts-expect-error 受限模式不暴露暂存生成接口。
       RestrictedProject.generateFiles;
       // @ts-expect-error 受限模式不暴露工程变更写入接口。
