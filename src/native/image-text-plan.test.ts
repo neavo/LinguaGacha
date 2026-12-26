@@ -72,7 +72,7 @@ function plan(
   width: number,
   height: number,
   distance: Float32Array,
-  options: Pick<ImageTextRegion, "fontSize" | "angle" | "align"> & {
+  options: Pick<ImageTextRegion, "fontSize" | "angle" | "align" | "lineHeight" | "paragraphGap"> & {
     kind?: ImageTextRegion["kind"];
   } = {},
 ) {
@@ -277,4 +277,173 @@ it("横排左对齐尽量写满前行，保留短尾行，缺省仍居中", () =
   expect(left.lines.map((line) => line.inlineStart)).toEqual([start, start]);
   expect(texts(left)[0]!.length).toBeGreaterThan(texts(centered)[0]!.length);
   expect(centered.lines[0]!.inlineStart).toBeGreaterThan(start);
+});
+
+it("竖排无框无论单多列均按首缘流式贴顶，单列换行轴居中且气泡仍垂直居中均衡", () => {
+  const paragraph = "她的名字叫萨菲拉，虽然我们都还是新手，但两人一起跨越了无数困难。";
+  const distance = rect_distance(160, 260);
+  const unframed = plan("vertical-rl", paragraph, 160, 260, distance, {
+    kind: "unframed",
+    fontSize: 20,
+  })!;
+  const bubble = plan("vertical-rl", paragraph, 160, 260, distance, {
+    kind: "bubble",
+    fontSize: 20,
+  })!;
+
+  expect(unframed.lines.length).toBeGreaterThanOrEqual(3);
+  const topEdge = unframed.lines[0]!.slot.inlineLow;
+  expect(unframed.lines.every((line) => line.inlineStart === topEdge)).toBe(true);
+  // 顺排无框从右缘起步，前列写满、末列自然短尾；气泡则居中且列长更均衡。
+  expect(unframed.lines[0]!.slot.blockStart).toBeLessThan(bubble.lines[0]!.slot.blockStart);
+  const unframedLens = texts(unframed).map((line) => line.length);
+  const bubbleLens = texts(bubble).map((line) => line.length);
+  expect(unframedLens[0]! - unframedLens.at(-1)!).toBeGreaterThan(
+    Math.max(...bubbleLens) - Math.min(...bubbleLens),
+  );
+
+  // 竖排单列无框（如单列对白或独白）同样贴顶起排，且换行轴保持居中于原框中心；竖排单列气泡仍垂直居中。
+  const singleUnframed = plan("vertical-rl", "故事简介", 64, 240, rect_distance(64, 240), {
+    kind: "unframed",
+    fontSize: 24,
+  })!;
+  expect(singleUnframed.lines).toHaveLength(1);
+  expect(singleUnframed.lines[0]!.inlineStart).toBe(singleUnframed.lines[0]!.slot.inlineLow);
+  expect(singleUnframed.lines[0]!.slot.blockStart).toBe(20);
+
+  const singleBubble = plan("vertical-rl", "故事简介", 48, 240, rect_distance(48, 240), {
+    kind: "bubble",
+    fontSize: 24,
+  })!;
+  expect(singleBubble.lines).toHaveLength(1);
+  expect(singleBubble.lines[0]!.inlineStart).toBeGreaterThan(
+    singleBubble.lines[0]!.slot.inlineLow + 20,
+  );
+});
+
+it("无框多段按单换行执行线性的行距与段距步进，窄框允许弹性微缩段距", () => {
+  const twoParas = "神明与人类共存的世界里，此刻正进行着一场重要采购。\n故事就从这里开始。";
+  const size = 20;
+  const lineHeight = 1.6;
+  const paragraphGap = 0.8;
+  const wide = plan("vertical-rl", twoParas, 260, 320, rect_distance(260, 320), {
+    kind: "unframed",
+    fontSize: size,
+    lineHeight,
+    paragraphGap,
+  })!;
+
+  // 第一段 2 列，第二段 1 列；全部列齐顶，段内与段间步进分别对齐 lineHeight 与 lineHeight + paragraphGap。
+  expect(wide.lines.length).toBe(3);
+  const topEdge = wide.lines[0]!.slot.inlineLow;
+  expect(wide.lines.every((line) => line.inlineStart === topEdge)).toBe(true);
+  const intraStep = wide.lines[1]!.slot.blockStart - wide.lines[0]!.slot.blockStart;
+  const interStep = wide.lines[2]!.slot.blockStart - wide.lines[1]!.slot.blockStart;
+  expect(intraStep).toBe(Math.round(size * lineHeight));
+  expect(interStep).toBe(Math.round(size * (lineHeight + paragraphGap)));
+
+  // 收窄宽度使完整 paragraphGap 放不下第 3 列，但 0.65x 弹性微缩段距可稳稳放下。
+  const firstStart = wide.lines[0]!.slot.blockStart;
+  const tightWidth =
+    firstStart * 2 +
+    Math.round(size * lineHeight + size * (lineHeight + paragraphGap * 0.65)) +
+    size +
+    2;
+  const tight = plan("vertical-rl", twoParas, tightWidth, 320, rect_distance(tightWidth, 320), {
+    kind: "unframed",
+    fontSize: size,
+    lineHeight,
+    paragraphGap,
+  })!;
+  expect(tight.lines.length).toBe(3);
+  const shrunkInterStep = tight.lines[2]!.slot.blockStart - tight.lines[1]!.slot.blockStart;
+  expect(shrunkInterStep).toBe(Math.round(size * (lineHeight + paragraphGap * 0.65)));
+});
+
+it("多段长文（单换行与手动多空行）在毫秒级完成规划不卡死", () => {
+  const paragraphs = [
+    "就是这样一位贫穷冒险者的我，在某天迎来了意想不到的转机。接下讨伐哥布林的委托时，我在郊外森林救下了一名迷路女孩。",
+    "细问之下才得知，她瞒着家人独自外出，结果倒霉撞上了哥布林群。幸好我及时赶到，要是再晚几天想想后果就令人不寒而栗。",
+    "其实接下来才是重点——那名女孩竟是贵族千金。将她护送回宅邸后，对方感激涕零，给了我一大笔足够买下整套装备的酬金。",
+    "天降横财让我喜不自胜，顺路去常光顾的道具店补给消耗品时，我便在那里与命运中的她相遇了。",
+  ];
+  const distance = rect_distance(720, 960);
+
+  const t0 = performance.now();
+  const singleBreak = plan("vertical-rl", paragraphs.join("\n"), 720, 960, distance, {
+    kind: "unframed",
+    lineHeight: 1.65,
+    paragraphGap: 0.9,
+  })!;
+  const singleMs = performance.now() - t0;
+  expect(singleBreak.lines.length).toBeGreaterThanOrEqual(8);
+  expect(singleMs).toBeLessThan(500);
+
+  const t1 = performance.now();
+  const doubleBreak = plan("vertical-rl", paragraphs.join("\n\n"), 720, 960, distance, {
+    kind: "unframed",
+    lineHeight: 1.4,
+  })!;
+  const doubleMs = performance.now() - t1;
+  expect(texts(doubleBreak)).toContain("");
+  expect(doubleMs).toBeLessThan(1500);
+
+  // 竖排无框手动多空行中单列段落须与多列段落保持同一顶缘，不单独落回垂直居中。
+  const multiGap = plan(
+    "vertical-rl",
+    "神明与人类共存的世界里，此刻正进行着一场重要采购。\n\n故事开始。",
+    220,
+    280,
+    rect_distance(220, 280),
+    { kind: "unframed", fontSize: 20 },
+  )!;
+  const nonEmptyStarts = multiGap.lines
+    .filter((line) => line.parts.some((part) => part.text !== ""))
+    .map((line) => line.inlineStart);
+  expect(new Set(nonEmptyStarts)).toEqual(new Set([multiGap.lines[0]!.slot.inlineLow]));
+});
+
+it("异形首列削窄、英文折叠空格多空行与竖转横方向切换均不丢合法解", () => {
+  // 1) 右上角被气泡削去一半高度的竖排无框多段：首列窄、次列宽，累计容量必须允许 2 列装下第一段。
+  const notchedRightTop = make_distance(120, 260, (x, y) => {
+    if (x >= 80 && y < 140) return 0;
+    const minY = x >= 80 ? 140 : 0;
+    return Math.min(x + 1, y - minY + 1, 120 - x, 260 - y);
+  });
+  const notched = plan("vertical-rl", "第一段文字内容足够长\n第二段", 120, 260, notchedRightTop, {
+    kind: "unframed",
+    fontSize: 20,
+    lineHeight: 1.2,
+  });
+  expect(notched).toBeDefined();
+  expect(notched!.lines.length).toBeGreaterThanOrEqual(3);
+
+  // 2) 紧凑英文多空行气泡：每行安全宽 56px，两行总宽 112px 介于净宽 110px 与含空格宽 117px 之间，不得误剪。
+  const compactEnglish = plan(
+    "horizontal-tb",
+    "Hello world\n\nAlpha omega",
+    70,
+    160,
+    rect_distance(70, 160),
+    {
+      kind: "bubble",
+      fontSize: 20,
+    },
+  );
+  expect(compactEnglish).toBeDefined();
+  expect(texts(compactEnglish!)).toEqual(["Hello", "world", "", "Alpha", "omega"]);
+
+  // 3) 竖排无框遇到纯英文自动转横排时，不沿用原竖排的超大列距 `lineHeight`。
+  const latinFallback = plan(
+    "vertical-rl",
+    "Explore the dungeon carefully and prepare enough supplies.",
+    220,
+    120,
+    rect_distance(220, 120),
+    { kind: "unframed", fontSize: 16, lineHeight: 2.0, paragraphGap: 1.0 },
+  )!;
+  expect(latinFallback.direction).toBe("horizontal-tb");
+  expect(latinFallback.lines.length).toBeGreaterThanOrEqual(2);
+  const step = latinFallback.lines[1]!.slot.blockStart - latinFallback.lines[0]!.slot.blockStart;
+  expect(step).toBeLessThan(24);
 });

@@ -501,6 +501,7 @@ def scan_page(spec, root, runtime):
             if kind == "bubble":
                 preview_masks[rid] = cropped
             candidates.append({**candidate, "area": [ox + x, oy + y, w, h]})
+    layout.inherit_unframed_align(candidates)  # 拆出单行横排无框标题后，按同页左对齐基线继承 align。
     del image  # 4 通道透明图推理视图已用毕，提前释放再铺棋盘格生成预览。
     page = dict(
         spec, width=width, height=height, orientation=orientation, candidates=candidates
@@ -1669,7 +1670,9 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
             if region_layout is None:
                 continue
             if region["kind"] == "unframed":
-                unframed_layouts.append((region, region_layout))
+                unframed_layouts.append(
+                    (region, region_layout, len(group[0]["lines"]) >= 2)
+                )
             else:
                 bubble_layouts[region["regionId"]] = region_layout
     if bubble_writing is None:
@@ -1683,8 +1686,8 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         )
     groups = [entries for entries in ordered_outputs if entries]
     page["regions"] = [region for entries in groups for region, _ in entries]
-    # 气泡与文字核先保留归属，再按扫描顺序补回无框行间空白；左对齐段落保留外接矩形防凸包切角。
-    for region, region_layout in unframed_layouts:
+    # 气泡与文字核先保留归属，再按扫描顺序补回无框行间空白；正立顺排多行/列无框区保留外接矩形防凸包切角。
+    for region, region_layout, multiline in unframed_layouts:
         x, y, w, h = region["box"]
         crop = np.s_[y : y + h, x : x + w]
         # 气泡同色回补可能吃掉相邻无框的空白外扩边，先同步扣除并紧裁外接框。
@@ -1697,14 +1700,16 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
                 region["box"] = [x, y, w, h]
                 crop = np.s_[y : y + h, x : x + w]
         claimed = writing[crop]
-        # 排版区已按非空掩码裁紧。正立左对齐段落可直接使用整个矩形。
+        # 排版区已按非空掩码裁紧。正立多行/列顺排无框区直接使用整个矩形，单行/列走凸包防微斜死区扩框。
         available = ~claimed & (layout_occupied[crop] == 0)
-        left_aligned = region.get("align") == "start"
-        if not left_aligned or region.get("angle"):
+        rect_flow = multiline and (
+            region.get("align") == "start" or region.get("direction") == "vertical-rl"
+        )
+        if not rect_flow or region.get("angle"):
             points = cv2.findNonZero(region_layout)
             polygon = (
                 np.rint(cv2.boxPoints(cv2.minAreaRect(points))).astype(np.int32)
-                if left_aligned
+                if rect_flow
                 else cv2.convexHull(points)
             )
             envelope = np.zeros_like(region_layout)

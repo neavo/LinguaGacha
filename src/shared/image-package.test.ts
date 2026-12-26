@@ -46,15 +46,29 @@ it.each(["box", "patch"] as const)("拒绝超出页面的 %s", (kind) => {
   expect(() => read_image_book(book, records)).toThrow("Image region bounds exceed page");
 });
 
-it("图片包接受带倾角的左对齐区域，拒绝越界角度和未知对齐方式", () => {
+it("图片包接受带倾角、左对齐与行段距的区域，拒绝越界参数和未知对齐方式", () => {
   const { book, records } = image_fixture(["page"]);
   const region = book.pages[0]!.regions[0]!;
-  const layout = { direction: "horizontal-tb", angle: -35.8, align: "start" } as const;
+  const layout = {
+    direction: "horizontal-tb",
+    angle: -35.8,
+    align: "start",
+    lineHeight: 1.65,
+    paragraphGap: 0.9,
+  } as const;
   Object.assign(region, layout);
   expect(read_image_book(book, records).pages[0]!.regions[0]).toMatchObject(layout);
   region.angle = 180;
   expect(read_image_book(book, records).pages[0]!.regions[0]!.angle).toBe(180);
-  for (const invalid of [{ angle: -180 }, { angle: 181 }, { align: "left" }]) {
+  for (const invalid of [
+    { angle: -180 },
+    { angle: 181 },
+    { align: "left" },
+    { lineHeight: 0.9 },
+    { lineHeight: 2.6 },
+    { paragraphGap: -0.1 },
+    { paragraphGap: 2.1 },
+  ]) {
     const page = { ...book.pages[0], regions: [{ ...region, ...invalid }] };
     expect(() => read_image_book({ ...book, pages: [page] }, records)).toThrow(
       "Invalid image state",

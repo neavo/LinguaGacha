@@ -53,14 +53,19 @@ function collapse_line_wraps(text) {
   return result;
 }
 
-/** 高密长文块以空行保留显式段落，段内物理换行统一折叠。 */
-function normalize_dense_paragraphs(text) {
+/** 按空行切分显式段落、折叠段内物理换行，并以正常单换行输出交由排版引擎按段距排布。 */
+function normalize_paragraphs(text) {
   return text
     .replace(/\r\n?/gu, "\n")
     .split(/\n[ \t]*\n+/u)
     .map(collapse_line_wraps)
     .filter(Boolean)
-    .join("\n\n");
+    .join("\n");
+}
+
+/** 多行无框或高密区按空行保留段落，气泡与单行区折叠全部物理折行。 */
+function preserves_paragraphs(region) {
+  return Boolean(region.dense) || (region.kind === "unframed" && (region.lineCount ?? 0) >= 2);
 }
 
 /** 压缩空白并截断原始文本，便于主代理定位单页失败原因。 */
@@ -103,6 +108,7 @@ function build_system_prompt({ targetLanguage, context }) {
     "3. **连体独立**：连体气泡已拆为多个相邻编号时，各编号仅转写并翻译本切片内可见文字，严禁抄入相邻切片或跨框合并。",
     "4. **转写（`src`）**：按阅读顺序转写，保留原文字体系、浊点/小假名、标点与星号；省去常规振假名，仅词义不同的创意注音写为 `主体(读音)`。",
     `5. **预译（\`dst\`）**：忠实原意与口吻，含粗俗、露骨或过激描写亦如实直译，不回避或淡化；拟声词与短标识给出简明自然的${target}对应词；只写最终译文，不加括号注释或自我修正；省略号统一 \`……\`，句末无句逗号不补。`,
+    "6. **换行约定**：同一段内连续输出，不按原图视觉折行插入换行；仅当切片内存在明显段落空隙、换人说话或独立条目换行时，在 `src` 与 `dst` 对应处用空行 `\\n\\n` 分隔。",
     "",
     "### 输出格式",
     "按编号顺序逐号输出严格 `JSONL`（禁漏号、重号、增号、合并、代码块、解释或行尾逗号）：",
@@ -335,9 +341,9 @@ async function parse_page_jsonl(text, page) {
         detail: `invalid text for region #${id}`,
       };
     }
-    // 高密区按空行保留段落并折叠段内物理换行，普通区统一折叠为单行交由排版引擎自动折行。
+    // 多行无框与高密区用空行切段并转为单换行，气泡与单行区统一压平交由排版引擎自动折行。
     const clean = (value) =>
-      region.dense ? normalize_dense_paragraphs(value) : collapse_line_wraps(value);
+      preserves_paragraphs(region) ? normalize_paragraphs(value) : collapse_line_wraps(value);
     kept.set(region.regionId, { src: clean(src), dst: clean(dst) });
   }
 

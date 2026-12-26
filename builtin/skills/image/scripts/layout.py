@@ -42,6 +42,7 @@ ALIGN_CENTER_TO_LEFT_RATIO = 2.2  # 中心偏差至少为左缘偏差的倍数�
 ALIGN_FULL_PARAGRAPH_MIN_LINES = 3  # 满行宽段落左对齐判定的最少行数，排除双行居中标题。
 ALIGN_FULL_PARAGRAPH_MIN_WIDTH_RATIO = 20  # 满行宽段落中位行宽相对行高的最低倍数。
 ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO = 0.5  # 满行宽段落的严格左缘偏差上限。
+ALIGN_SINGLE_ROW_MAX_RATIO = 1.5  # 视觉单行（含同行多碎片）相对中位行高的最大纵跨度倍数。
 
 # 无框竖排旁注贴靠归并阈值，使紧贴主体右侧的窄小假名在扫描期并入同一区域。
 UNFRAMED_RUBY_MAX_TILT = math.radians(10)  # 主体与旁注允许的最大倾角差。
@@ -49,6 +50,39 @@ UNFRAMED_RUBY_BASE_MIN_ASPECT = 2.0  # 主体竖列最小高宽比，排除近�
 UNFRAMED_RUBY_MAX_WIDTH_RATIO = 0.68  # 旁注宽度相对主体宽度的上限。
 UNFRAMED_RUBY_MAX_GAP_RATIO = 0.25  # 旁注左缘距主体右缘的最大间距比例。
 UNFRAMED_RUBY_MIN_OVERLAP = 0.80  # 旁注与主体的最低纵向重叠比例。
+
+# 无框竖排同列上下续接阈值，用于归并被 OCR 纵切的窄标点串（如省略号、引号）与近正方形单字断片。
+UNFRAMED_SAME_COL_GAP = 0.65  # 竖排同列上下断片的最大纵向间距（相对主列宽）。
+UNFRAMED_SAME_COL_OVERLAP = 0.75  # 竖排同列上下断片的最低横向重叠比例。
+UNFRAMED_SAME_COL_MAX_RATIO = 2.2  # 竖排同列衔接窄标点或单字断片的最大宽度比上限。
+UNFRAMED_SQUARE_MAX_WIDTH_RATIO = 1.15  # 近正方形单字接入竖列时的最大宽比，防止更宽大字拟声词反吞主列。
+
+# 无框行距与段距测量阈值（跨领域样本统计：兼顾振假名抗扰与双峰段距分离）。
+SPACING_RUBY_MAX_RATIO = 0.65  # 相对紧邻宿主行厚的窄小旁注上限比例（测距与拆区共用）。
+SPACING_RUBY_MAX_PITCH = 1.15  # 旁注紧贴宿主主列的中心距上限（以宿主厚度为单位，测距与拆区共用）。
+SPACING_SAME_BAND_RATIO = 0.60  # 同行/同列碎片归并为一条逻辑行带的最大中心距比例。
+SPACING_VALID_PITCH_RATIO = 0.85  # 有效相邻行中心距下限（相对中位行厚），滤除重叠残片。
+SPACING_BIMODAL_RATIO = 1.40  # 显著段间留白相对段内基准行距的最低倍数（段距测量、标题与色差拆区共用）。
+SPACING_DEFAULT_LINE_HEIGHT = 1.1  # 默认行距倍率，与绘字引擎默认值保持一致。
+SPACING_MIN_LINE_HEIGHT = 1.12  # 不高于该值时省略 `lineHeight`，回退默认行距。
+SPACING_MAX_LINE_HEIGHT = 2.05  # 测算行距倍率上限，拦截稀疏零散布局过度撑宽。
+SPACING_MIN_PARAGRAPH_GAP = 0.25  # 有效段间额外留距下限（单位 em）。
+SPACING_MAX_PARAGRAPH_GAP = 1.30  # 有效段间额外留距上限（单位 em）。
+
+# 无框大标题与多说话人描边色拆分阈值（在空间粗分组后按阅读序切分语义边界）。
+SPLIT_TITLE_SIZE_RATIO = 1.40  # 标题相对正文最小行厚比（配宽间距）。
+SPLIT_TITLE_SMALL_PITCH = 2.0  # 标题与正文中心距相对较细行的最低倍数，远离常规折行上界。
+SPLIT_TITLE_NEXT_RATIO = 1.15  # 多行组领衔大标题相对紧邻下行须显著更粗，防止拆开同字号多行标题。
+SPLIT_COLOR_BG_DE = 18.0  # 相对局部外环背景的最小 Lab 前景色差。
+SPLIT_COLOR_FG_FALLBACK_PCT = 70  # 前景像素不足时的色差分位回退阈值。
+SPLIT_COLOR_CHROMA_HIGH_PCT = 90  # 判定是否存在彩色描边的前景高彩度尾段分位。
+SPLIT_COLOR_CHROMA_TAIL_PCT = 80  # 剥离低彩度白字芯后的高彩度像素分位门槛。
+SPLIT_COLOR_CHROMA_MIN = 24.0  # 判定存在彩色描边或彩字的前景高彩度尾段下限。
+SPLIT_COLOR_CHROMA_FLOOR = 18.0  # 剔除低彩度白字芯后的彩色描边最低彩度门禁。
+SPLIT_COLOR_MIN_DAB = 30.0  # 触发说话人拆分的 Lab 色度平面（a*, b*）最小距离。
+SPLIT_COLOR_RING_RADIUS = 5  # 描边色采样的局部裁剪外扩与外环背景膨胀半径（像素）。
+SPLIT_COLOR_MIN_PIXELS = 10  # 前景与彩度统计所需的最低有效采样像素数。
+INHERIT_ALIGN_MAX_GAP_MULTIPLIER = 2.0  # 相邻独立单行横排无框配对判左对齐的最大纵向间距倍数。
 
 # 页边出版长栏暂移阈值，防止纵贯多格的杂志边栏打断 XY-cut 分镜排序。
 MARGIN_STRIP_EDGE_RATIO = 1 / 8  # 左/右页边带相对单页宽度的占比。
@@ -224,8 +258,129 @@ def _left_aligned(rows):
     )
 
 
-def text_layout(lines):
-    """按旋正后的行带原地排列 OCR 片段，用同一组行带判断横排左对齐。"""
+def _project_reading_items(lines, vertical, rad):
+    """按旋正后的换行轴投影 OCR 框并沿阅读顺序排列（竖排右向左，横排上到下）。"""
+    items = []
+    for line in lines:
+        x0, y0, x1, y1 = _rotate_bounds(np.asarray(line["box"], np.float64), rad)
+        width, height = box_size(line["box"])
+        if vertical:
+            items.append(
+                {
+                    "line": line,
+                    "c": (x0 + x1) * 0.5,
+                    "lo": y0,
+                    "hi": y1,
+                    "s": width,
+                }
+            )
+        else:
+            items.append(
+                {
+                    "line": line,
+                    "c": (y0 + y1) * 0.5,
+                    "lo": x0,
+                    "hi": x1,
+                    "s": height,
+                }
+            )
+    items.sort(key=lambda item: -item["c"] if vertical else item["c"])
+    return items
+
+
+def _filter_non_ruby(items):
+    """滤除紧贴相邻更粗主行的窄小旁注，避免振假名拉偏正文代表行厚与段内行距。"""
+    return [
+        item
+        for i, item in enumerate(items)
+        if not any(
+            0 <= j < len(items)
+            and item["s"] < items[j]["s"] * SPACING_RUBY_MAX_RATIO
+            and abs(items[j]["c"] - item["c"]) <= items[j]["s"] * SPACING_RUBY_MAX_PITCH
+            for j in (i - 1, i + 1)
+        )
+    ]
+
+
+def _merge_reading_bands(items, med_s):
+    """沿换行轴合并同行/同列碎片，保留该带全部原始 OCR 记录与最长代表行。"""
+    bands = []  # 合并后的逻辑行带列表，按阅读序排列。
+    for item in items:
+        if bands and abs(item["c"] - bands[-1]["c"]) < med_s * SPACING_SAME_BAND_RATIO:
+            band = bands[-1]
+            band["lines"].append(item["line"])
+            w1 = max(1.0, band["hi"] - band["lo"])  # 已有行带累计长度权重。
+            w2 = max(1.0, item["hi"] - item["lo"])  # 新并入碎片长度权重。
+            band["c"] = (band["c"] * w1 + item["c"] * w2) / (w1 + w2)
+            band["s"] = (band["s"] * w1 + item["s"] * w2) / (w1 + w2)
+            band["lo"] = min(band["lo"], item["lo"])
+            band["hi"] = max(band["hi"], item["hi"])
+            if w2 > band["main_len"]:
+                band["main_line"] = item["line"]
+                band["main_len"] = w2
+        else:
+            bands.append(
+                {
+                    "c": item["c"],
+                    "lo": item["lo"],
+                    "hi": item["hi"],
+                    "s": item["s"],
+                    "lines": [item["line"]],
+                    "main_line": item["line"],
+                    "main_len": max(1.0, item["hi"] - item["lo"]),
+                }
+            )
+    return bands
+
+
+def _estimate_intra_pitch(bands, med_s):
+    """计算相邻逻辑行带中心距及段内基准行距（跳过旁注贴靠产生的极窄间距）。"""
+    pitches = [
+        abs(bands[i + 1]["c"] - bands[i]["c"]) for i in range(len(bands) - 1)
+    ]  # 相邻逻辑行带的换行轴中心距序列。
+    valid = [d for d in pitches if d >= med_s * SPACING_VALID_PITCH_RATIO] or pitches
+    min_p = min(valid)  # 最小有效行距，用于圈定紧凑的段内折行簇。
+    tight = [d for d in valid if d <= min_p * SPACING_BIMODAL_RATIO]
+    return pitches, float(np.median(tight))
+
+
+def _measure_unframed_spacing(lines, direction, rad):
+    """滤除贴靠窄小振假名后提取无框多行文本的 `lineHeight` 与 `paragraphGap`。"""
+    items = _project_reading_items(lines, direction == "vertical-rl", rad)
+    body = _filter_non_ruby(items)  # 剔除振假名后的正文行列表。
+    if len(body) < 2:
+        return {}
+
+    med_s = float(np.median([item["s"] for item in body]))  # 正文中位行厚（字号尺度）。
+    bands = _merge_reading_bands(body, med_s)
+    if len(bands) < 2:
+        return {}
+
+    pitches, intra = _estimate_intra_pitch(bands, med_s)
+    spacing = {}  # 待写入候选区的可选行段距字段。
+    raw_lh = intra / max(1.0, med_s)  # 实测段内行距倍率。
+    if raw_lh > SPACING_MIN_LINE_HEIGHT:
+        spacing["lineHeight"] = round(min(SPACING_MAX_LINE_HEIGHT, raw_lh), 2)
+
+    gaps = [d for d in pitches if d > intra * SPACING_BIMODAL_RATIO]  # 显著大于段内行距的段间空隙。
+    if gaps:
+        effective_lh = spacing.get("lineHeight", SPACING_DEFAULT_LINE_HEIGHT)
+        extra_ratio = float(np.median(gaps) / max(1.0, intra) - 1.0)
+        spacing["paragraphGap"] = round(
+            float(
+                np.clip(
+                    extra_ratio * effective_lh,
+                    SPACING_MIN_PARAGRAPH_GAP,
+                    SPACING_MAX_PARAGRAPH_GAP,
+                )
+            ),
+            2,
+        )
+    return spacing
+
+
+def text_layout(lines, *, kind="bubble"):
+    """按旋正后的行带原地排列 OCR 片段，用同一组行带判断横排左对齐与无框行段距。"""
     direction = text_direction(lines)
     angle = estimate_text_angle(lines, direction)
     layout = {"direction": direction}
@@ -265,20 +420,24 @@ def text_layout(lines):
         and _left_aligned([bounds for bounds, _ in bands])
     ):
         layout["align"] = "start"
+    if kind == "unframed":
+        layout.update(_measure_unframed_spacing(lines, direction, rad))
     return layout
 
 
 def layout_fields(region):
     """扫描、封包和绘字共用原稿版式，试排字号由写回任务单独决定。"""
     return {
-        key: region[key] for key in ("direction", "angle", "align") if key in region
+        key: region[key]
+        for key in ("direction", "angle", "align", "lineHeight", "paragraphGap")
+        if key in region
     }
 
 
 def build_candidate(region_id, group, kind, lines):
     """组织区域几何版式与全部检测框，原文由后续视觉批量识字填充。"""
     ordered = list(lines)
-    layout = text_layout(ordered)
+    layout = text_layout(ordered, kind=kind)
     return {
         "regionId": region_id,
         "group": group,
@@ -293,6 +452,61 @@ def build_candidate(region_id, group, kind, lines):
             for line in ordered
         ],
     }
+
+
+def inherit_unframed_align(candidates):
+    """拆出单行横排无框标题或独立左对齐条目时，按同页正立左对齐基线继承 `align: "start"`。"""
+    horizontal = []  # 同页正立横排无框候选区及其外接框、行高与视觉单行标记。
+    for candidate in candidates:
+        if (
+            candidate["kind"] != "unframed"
+            or candidate.get("direction") != "horizontal-tb"
+            or candidate.get("angle")
+            or not candidate.get("lines")
+        ):
+            continue
+        bounds = box_bounds([line["coreBox"] for line in candidate["lines"]])
+        row_height = max(
+            ALIGN_MIN_HEIGHT,
+            float(np.median([box_size(line["box"])[1] for line in candidate["lines"]])),
+        )
+        # 兼容单行被 OCR 切成多个同行碎片的情况，按总纵跨度判定视觉单行。
+        is_single_row = (bounds[3] - bounds[1]) <= row_height * ALIGN_SINGLE_ROW_MAX_RATIO
+        horizontal.append((candidate, bounds, row_height, is_single_row))
+
+    anchored = [
+        bounds[0]
+        for candidate, bounds, _, _ in horizontal
+        if candidate.get("align") == "start"
+    ]  # 页内已确认左对齐正文的左缘横坐标锚点。
+    if anchored:
+        for candidate, bounds, height, is_single_row in horizontal:
+            if candidate.get("align") or not is_single_row:
+                continue
+            if any(abs(bounds[0] - left) < height for left in anchored):
+                candidate["align"] = "start"
+        return
+
+    # 页内无多行左对齐正文时（例如整页仅剩拆开后的大标题与单行正文），复用 `_left_aligned` 核验同栏相邻单行对。
+    singles = [
+        (candidate, bounds, height)
+        for candidate, bounds, height, is_single_row in horizontal
+        if is_single_row
+    ]  # 此处已无锚定左对齐正文，仅收集视觉单行两两核验对齐关系。
+    singles.sort(key=lambda item: item[1][1])
+    for i, (cand_a, box_a, h_a) in enumerate(singles):
+        for cand_b, box_b, h_b in singles[i + 1 :]:
+            v_gap = box_b[1] - box_a[3]
+            if v_gap < 0:
+                continue
+            if v_gap > max(h_a, h_b) * UNFRAMED_STACKED_GAP * INHERIT_ALIGN_MAX_GAP_MULTIPLIER:
+                break
+            if _overlap_ratio(box_a[0], box_a[2], box_b[0], box_b[2]) < ROW_OVERLAP:
+                continue
+            if _left_aligned([box_a, box_b]):
+                cand_a["align"] = "start"
+                cand_b["align"] = "start"
+            break
 
 
 def line_group_order(groups, direction):
@@ -439,12 +653,61 @@ def _is_vertical_ruby_pair(a, b, gray):
     return False
 
 
+def _shared_axis_rad(a, b):
+    """按长边加权计算两框共同阅读轴旋正角；倾角差超限时返回 `None`。"""
+    delta = math.remainder(b.tilt - a.tilt, math.pi)
+    if abs(delta) > UNFRAMED_MAX_TILT:
+        return None
+    return -(a.tilt + delta * b.long / (a.long + b.long))
+
+
+def _is_vertical_same_col(a, b, gray):
+    """竖排同列被 OCR 纵切时（含窄标点串与近正方形单字），沿主列阅读轴衔接上下断片。"""
+    if not (a.vertical or b.vertical):
+        return False
+    # 明确横排长行（长宽比超过 VERTICAL_RATIO 且非竖排）不参与竖排同列续接。
+    if (not a.vertical and a.long > a.short * VERTICAL_RATIO) or (
+        not b.vertical and b.long > b.short * VERTICAL_RATIO
+    ):
+        return False
+
+    if a.vertical and b.vertical:
+        base, sub = (a, b) if a.short >= b.short else (b, a)  # 较粗竖列作主列，较细列作待衔接断片。
+        if base.short > sub.short * UNFRAMED_SAME_COL_MAX_RATIO:
+            return False
+        rad = _shared_axis_rad(a, b)
+        if rad is None:
+            return False
+    else:
+        # 近正方形单字/短符倾角噪声大，直接沿用明确竖排主列轴，并禁止更宽大字反向吞并。
+        base, sub = (a, b) if a.vertical else (b, a)  # 明确竖列作主列，近正方形框作待接入断片。
+        if (
+            sub.short > base.short * UNFRAMED_SQUARE_MAX_WIDTH_RATIO
+            or base.short > sub.short * UNFRAMED_SAME_COL_MAX_RATIO
+        ):
+            return False
+        rad = -base.tilt
+
+    left = _rotate_bounds(base.core, rad)
+    right = _rotate_bounds(sub.core, rad)
+    ax, ay, ar, ab = left
+    bx, by, br, bb = right
+    if (
+        _overlap_ratio(ax, ar, bx, br) < UNFRAMED_SAME_COL_OVERLAP
+        or max(ay, by) - min(ab, bb) > base.short * UNFRAMED_SAME_COL_GAP
+    ):
+        return False
+    return not _separated_by_divider(
+        gray, rad, left, right, max(a.background, b.background)
+    )
+
+
 def _adjacent_text(a, b, gray):
-    """先合并重叠手绘字与紧贴竖排旁注，再按共同阅读轴判断相邻行。"""
+    """先合并重叠手绘字、竖排右侧旁注与竖排同列断片，再按共同阅读轴判断相邻行。"""
     overlap, _ = cv2.intersectConvexConvex(a.core, b.core)
     if overlap >= min(a.area, b.area) * OVERLAP_MERGE_RATIO:
         return True
-    if _is_vertical_ruby_pair(a, b, gray):
+    if _is_vertical_ruby_pair(a, b, gray) or _is_vertical_same_col(a, b, gray):
         return True
     scale = max(a.short, b.short)
     if (
@@ -452,11 +715,9 @@ def _adjacent_text(a, b, gray):
         or scale > min(a.short, b.short) * UNFRAMED_MAX_SHORT_RATIO
     ):
         return False
-    # 阅读轴无正反，按长边加权减少短框角度噪声。
-    delta = math.remainder(b.tilt - a.tilt, math.pi)
-    if abs(delta) > UNFRAMED_MAX_TILT:
+    rad = _shared_axis_rad(a, b)
+    if rad is None:
         return False
-    rad = -(a.tilt + delta * b.long / (a.long + b.long))
     left = _rotate_bounds(a.core, rad)
     right = _rotate_bounds(b.core, rad)
     ax, ay, ar, ab = left
@@ -475,15 +736,142 @@ def _adjacent_text(a, b, gray):
     )
 
 
+def _sample_outline_ab(image_bgr, line):
+    """剔除局部外环背景与低彩度白字芯后，返回前景高彩度描边的 Lab `(a*, b*)` 色度；无彩色描边返回 `(0, 0)`。"""
+    height, width = image_bgr.shape[:2]
+    box = np.asarray(line["box"], np.int32)
+    x, y, bw, bh = cv2.boundingRect(box)
+    pad = SPLIT_COLOR_RING_RADIUS  # 裁剪外扩与背景环半径保持一致。
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1, y1 = min(width, x + bw + pad), min(height, y + bh + pad)
+    crop = image_bgr[y0:y1, x0:x1]
+    if crop.size == 0:
+        return 0.0, 0.0
+
+    m_box = np.zeros(crop.shape[:2], np.uint8)
+    cv2.fillConvexPoly(m_box, box - [x0, y0], 255)
+    ring = cv2.dilate(m_box, fill.ellipse(pad)) > m_box
+    bg_mask = ring if np.any(ring) else (m_box == 0)  # 优先用外环采样局部背景，退化时取框外像素。
+    if not np.any(bg_mask):
+        return 0.0, 0.0
+
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+    l_ch = lab[:, :, 0] * (100.0 / 255.0)
+    a_ch = lab[:, :, 1] - 128.0
+    b_ch = lab[:, :, 2] - 128.0
+    de = np.sqrt(
+        (l_ch - float(np.median(l_ch[bg_mask]))) ** 2
+        + (a_ch - float(np.median(a_ch[bg_mask]))) ** 2
+        + (b_ch - float(np.median(b_ch[bg_mask]))) ** 2
+    )  # 框内各像素相对局部背景的 CIE Lab 色差。
+    inside = m_box > 0
+    fg = inside & (de >= SPLIT_COLOR_BG_DE)  # 显著偏离局部背景的文字与描边前景像素。
+    if int(np.count_nonzero(fg)) < SPLIT_COLOR_MIN_PIXELS:
+        fg = inside & (
+            de >= float(np.percentile(de[inside], SPLIT_COLOR_FG_FALLBACK_PCT))
+        )
+
+    a_fg = a_ch[fg]  # 前景像素 Lab a* 分量。
+    b_fg = b_ch[fg]  # 前景像素 Lab b* 分量。
+    c_fg = np.hypot(a_fg, b_fg)  # 仅对前景像素计算彩度，跳过背景区域。
+    if (
+        c_fg.size < SPLIT_COLOR_MIN_PIXELS
+        or float(np.percentile(c_fg, SPLIT_COLOR_CHROMA_HIGH_PCT)) < SPLIT_COLOR_CHROMA_MIN
+    ):
+        return 0.0, 0.0
+    thr_c = max(
+        SPLIT_COLOR_CHROMA_FLOOR,
+        float(np.percentile(c_fg, SPLIT_COLOR_CHROMA_TAIL_PCT)),
+    )  # 过滤低彩度白字芯后的彩色描边彩度门槛。
+    # 通过上行门禁即保证 max(c_fg) >= p90 >= max(FLOOR, p80) = thr_c，高彩度尾段掩码必非空。
+    tail = c_fg >= thr_c
+    return float(np.median(a_fg[tail])), float(np.median(b_fg[tail]))
+
+
+def _split_unframed_group(records, image):
+    """在空间连通的无框粗组内，沿阅读序按大标题跳变与说话人描边色差切分语义边界。"""
+    if len(records) < 2:
+        return [records]
+    direction = text_direction(records)
+    angle = estimate_text_angle(records, direction)
+    items = _project_reading_items(
+        records, direction == "vertical-rl", math.radians(-angle)
+    )
+    body = _filter_non_ruby(items) or items  # 剔除贴靠旁注，避免大标题或振假名拉偏正文代表行厚。
+    med_s = float(np.median([item["s"] for item in body]))  # 组内正文代表行厚。
+    bands = _merge_reading_bands(items, med_s)
+    if len(bands) < 2:
+        return [records]
+
+    pitches, intra = _estimate_intra_pitch(bands, med_s)
+    ab_cache = {}  # 仅在存在显著段距空隙的相邻带对上懒采样描边 Lab 色度，无空隙零开销。
+
+    def get_ab(band_idx):
+        """按逻辑行带下标懒采样并缓存代表行的描边色度 `(a*, b*)`。"""
+        cached = ab_cache.get(band_idx)
+        if cached is None:
+            cached = _sample_outline_ab(image, bands[band_idx]["main_line"])
+            ab_cache[band_idx] = cached
+        return cached
+
+    groups = [list(bands[0]["lines"])]  # 切分后的语义子组列表。
+    ref_idx = 0  # 当前语义段内最后一个非旁注主带下标，避免左注音误触发标题或色差拆区。
+    for i in range(len(bands) - 1):
+        a, b = bands[i], bands[i + 1]
+        is_ruby_adj = (
+            min(a["s"], b["s"]) < max(a["s"], b["s"]) * SPACING_RUBY_MAX_RATIO
+            and pitches[i] <= max(a["s"], b["s"]) * SPACING_RUBY_MAX_PITCH
+        )
+        if is_ruby_adj:
+            groups[-1].extend(b["lines"])
+            if b["s"] >= a["s"]:
+                ref_idx = i + 1
+            continue
+
+        ref = bands[ref_idx]
+        eff_pitch = abs(b["c"] - ref["c"])  # 相对上一个非旁注主带的实际中心距。
+        gr = eff_pitch / max(1.0, intra)  # 相对段内基准行距的留白倍数。
+        sr = max(ref["s"], b["s"]) / max(1.0, min(ref["s"], b["s"]))  # 相邻主带行厚比。
+        p_small = eff_pitch / max(1.0, min(ref["s"], b["s"]))  # 相对较细行的归一化中心距。
+        # 两带组无法测双峰仍凭 `p_small` 判宽间距；三带及以上多带组须同时存在显著空隙，防止等距纯省略号列被反拆。
+        has_title_gap = len(bands) == 2 or gr >= SPACING_BIMODAL_RATIO
+        split_title = (
+            has_title_gap
+            and p_small >= SPLIT_TITLE_SMALL_PITCH
+            and (
+                sr >= SPLIT_TITLE_SIZE_RATIO
+                or (
+                    ref["s"] / max(1.0, med_s) >= SPLIT_TITLE_SIZE_RATIO
+                    and ref["s"] >= b["s"] * SPLIT_TITLE_NEXT_RATIO
+                )
+            )
+        )
+        split_color = False
+        if not split_title and gr >= SPACING_BIMODAL_RATIO:
+            ab_a = get_ab(ref_idx)
+            ab_b = get_ab(i + 1)
+            # 无彩色描边统一归零 `(0, 0)`，两边均无彩度时色差恒为 0 不会误拆。
+            split_color = math.hypot(ab_a[0] - ab_b[0], ab_a[1] - ab_b[1]) >= SPLIT_COLOR_MIN_DAB
+
+        if split_title or split_color:
+            groups.append(list(b["lines"]))
+        else:
+            groups[-1].extend(b["lines"])
+        # 紧贴旁注已在上方短路，其余正常主带一律推进参考下标，避免大标题后正文行距计算停滞。
+        ref_idx = i + 1
+    return groups
+
+
 def group_unframed(records, image):
-    """用并查集合并相邻无框文字，保留各组首次出现的顺序。"""
+    """用并查集合并相邻无框文字，并在返回前按大标题与描边色差完成语义拆区。"""
     if len(records) < 2:
         return [records] if records else []
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     lines = [_measure_line(gray, record) for record in records]
-    return _connected_lines(
+    coarse = _connected_lines(
         records, lambda i, j: _adjacent_text(lines[i], lines[j], gray)
     )
+    return [sub for group in coarse for sub in _split_unframed_group(group, image)]
 
 
 def _infer_wide_spread(rects, image):
