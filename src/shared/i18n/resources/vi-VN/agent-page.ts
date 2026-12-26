@@ -36,6 +36,7 @@ export const vi_vn_agent_page = {
       extract_terminology: "Giúp tôi trích xuất thuật ngữ",
       translate_full_text: "Giúp tôi dịch toàn bộ văn bản",
       review_translation: "Giúp tôi rà soát và sửa bản dịch",
+      auto_translate: "Dịch tự động",
     },
   },
   input: {

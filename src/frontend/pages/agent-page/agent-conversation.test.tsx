@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { format_agent_translation_steps } from "@shared/agent-input-steps";
 import { find_agent_reference_ranges } from "@shared/agent-reference";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
@@ -435,12 +436,16 @@ describe("AgentConversation", () => {
     );
   });
 
-  it("空白临时工程选择素材只预填草稿，草稿非空后拖入图片作为附件", async () => {
+  it("无文件工程在空会话下预填素材指令，已有文件或已开对话按普通文件插入", async () => {
     project_state.active_project = {
-      snapshot: { projectId: "temp", temporary: true, file_count: 0 },
+      snapshot: { projectId: "formal-empty", temporary: false, file_count: 0 },
     };
     const { input } = build_state();
     const view = await render_page({ input, entries: [] });
+
+    expect(view.querySelector(".cm-placeholder")?.textContent).toBe(
+      "agent_page.input.empty_project_placeholder",
+    );
 
     await pick_files(view, "comic.png");
     expect(input.draft.read().text).toContain("app.agent_input.import_sources");
@@ -454,6 +459,26 @@ describe("AgentConversation", () => {
     await act(async () => input.draft.clear());
     await drop_files(get_editor(view).contentDOM, "script.txt");
     expect(input.draft.read().text).toContain("app.agent_input.import_sources");
+
+    // 已有工程文件时（哪怕仍是临时工程）不再提示空工程，也不触发预置翻译指令。
+    project_state.active_project = {
+      snapshot: { projectId: "temp-filled", temporary: true, file_count: 1 },
+    };
+    await act(async () => input.draft.clear());
+    await render_page({ input, entries: [] });
+    expect(view.querySelector(".cm-placeholder")?.textContent).toBe("agent_page.input.placeholder");
+    await drop_files(get_editor(view).contentDOM, "note.txt");
+    expect(input.draft.read().text.trim()).toBe('@file("E:/資料/note.txt")');
+
+    // 已开始对话后，即使工程尚无文件也不再触发预置翻译指令。
+    project_state.active_project = {
+      snapshot: { projectId: "formal-empty", temporary: false, file_count: 0 },
+    };
+    await act(async () => input.draft.clear());
+    await render_page({ input });
+    expect(view.querySelector(".cm-placeholder")?.textContent).toBe("agent_page.input.placeholder");
+    await drop_files(get_editor(view).contentDOM, "ref.txt");
+    expect(input.draft.read().text.trim()).toBe('@file("E:/資料/ref.txt")');
   });
 
   it("选择或拖入单个工程文件交由常驻打开流程且不写入草稿", async () => {
@@ -507,10 +532,18 @@ describe("AgentConversation", () => {
   });
 
   it("空会话建议仅写入草稿；导出换轮关闭旧点星弹窗", async () => {
-    // 1. 空会话建议写入草稿而不直接发送
+    // 1. 空会话建议写入草稿而不直接发送，全自动翻译建议填入四步流程
     const send = vi.fn(async () => undefined);
-    const view = await render_page({ entries: [], send });
-    const suggestion = view.querySelector<HTMLButtonElement>(".agent-page__suggestion")!;
+    const { input } = build_state();
+    const view = await render_page({ input, entries: [], send });
+    const suggestions = [...view.querySelectorAll<HTMLButtonElement>(".agent-page__suggestion")];
+    const auto_translate = suggestions.at(-1)!;
+    await act(async () => auto_translate.click());
+    expect(send).not.toHaveBeenCalled();
+    expect(input.draft.read().text).toBe(format_agent_translation_steps(translate_fn));
+
+    await act(async () => input.draft.clear());
+    const suggestion = suggestions[0]!;
     const text = suggestion.textContent!.trim();
     await act(async () => suggestion.click());
     expect(send).not.toHaveBeenCalled();

@@ -14,6 +14,7 @@ import { find_agent_reference_ranges, format_agent_reference } from "@shared/age
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
 import {
+  Fragment,
   type JSX,
   type RefObject,
   useCallback,
@@ -35,6 +36,7 @@ import {
   Shrink,
   Sparkles,
   Type,
+  WandSparkles,
 } from "lucide-react";
 
 import type { ModelSelectionInput } from "@shared/model-selection";
@@ -46,6 +48,7 @@ import {
   type AgentMessageInput,
   type AgentQueuedInput,
 } from "@shared/agent";
+import type { TextResolver } from "@shared/i18n";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
   read_selected_model,
@@ -60,6 +63,7 @@ import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import {
   format_agent_path_request,
   format_agent_translation_request,
+  format_agent_translation_steps,
 } from "@shared/agent-input-steps";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -100,29 +104,47 @@ import {
 } from "./agent-timeline-window";
 import "./agent-page.css";
 
+/** 空态任务建议配置。未提供 `build_draft` 时按标题与 `skill_names` 拼接草稿。 */
+type AgentEmptySuggestion = Readonly<{
+  label_key: LocaleKey;
+  Icon: typeof Sparkles;
+  skill_names?: readonly string[];
+  build_draft?: (t: TextResolver) => string;
+}>;
+
 /** 空会话任务入口按配置顺序展示，预置指令不依赖已加载技能。 */
-const AGENT_TASK_SUGGESTIONS = [
+const AGENT_EMPTY_SUGGESTIONS: readonly AgentEmptySuggestion[] = [
   {
-    skillName: "roleplay",
-    suggestionKey: "agent_page.empty.suggestions.roleplay",
+    label_key: "agent_page.empty.suggestions.capabilities",
+    Icon: Sparkles,
+  },
+  {
+    label_key: "agent_page.empty.suggestions.roleplay",
     Icon: Drama,
+    skill_names: ["roleplay"],
   },
   {
-    skillName: "glossary",
-    suggestionKey: "agent_page.empty.suggestions.extract_terminology",
+    label_key: "agent_page.empty.suggestions.extract_terminology",
     Icon: BookA,
+    skill_names: ["glossary"],
   },
   {
-    skillName: "translation",
-    suggestionKey: "agent_page.empty.suggestions.translate_full_text",
+    label_key: "agent_page.empty.suggestions.translate_full_text",
     Icon: BookOpenText,
+    skill_names: ["translation"],
   },
   {
-    skillName: "translation",
-    suggestionKey: "agent_page.empty.suggestions.review_translation",
+    label_key: "agent_page.empty.suggestions.review_translation",
     Icon: BookOpenCheck,
+    skill_names: ["translation"],
   },
-] as const;
+  {
+    label_key: "agent_page.empty.suggestions.auto_translate",
+    Icon: WandSparkles,
+    skill_names: ["glossary", "translation"],
+    build_draft: format_agent_translation_steps,
+  },
+];
 /** 同一个系统确认框承接首条发送与已有对话关闭思考两个用户动作。 */
 type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
@@ -130,7 +152,7 @@ type PendingThinkingOffAction =
 
 /** 压缩直接执行会话命令，其余指令在空态与会话态都可预置草稿。 */
 function useAgentInstructions(options: {
-  t: ReturnType<typeof useI18n>["t"];
+  t: TextResolver;
   compactable: boolean | null; // 没有空闲会话时为 null，无法判断是否需要压缩。
   composer_ref: RefObject<AgentComposerHandle | null>;
   on_compact: () => void;
@@ -272,6 +294,16 @@ function read_project_file(files: readonly File[]): string | null {
     : null;
 }
 
+/** 按建议配置生成待填入草稿，未自定义时沿用标题并追加对应技能引用。 */
+function format_empty_suggestion_draft(suggestion: AgentEmptySuggestion, t: TextResolver): string {
+  if (suggestion.build_draft) return suggestion.build_draft(t);
+  if (!suggestion.skill_names?.length) return t(suggestion.label_key);
+  const refs = suggestion.skill_names
+    .map((name) => format_agent_reference({ kind: "skill", name }))
+    .join(" ");
+  return `${t(suggestion.label_key)} ${refs}`;
+}
+
 /** 空白对话使用统一工程会话中的任务建议。 */
 function AgentEmptySuggestions({
   append_draft,
@@ -286,39 +318,39 @@ function AgentEmptySuggestions({
         <p className="agent-page__empty-message">{t("agent_page.empty.message")}</p>
       </div>
       <div className="agent-page__suggestions">
-        <button
-          type="button"
-          className="agent-page__suggestion"
-          onClick={() => append_draft(t("agent_page.empty.suggestions.capabilities"))}
-        >
-          <Sparkles className="agent-page__suggestion-icon" aria-hidden="true" />
-          <span className="agent-page__suggestion-label">
-            {t("agent_page.empty.suggestions.capabilities")}
-          </span>
-        </button>
-        {AGENT_TASK_SUGGESTIONS.map(({ skillName, suggestionKey, Icon }) => (
-          <button
-            key={suggestionKey}
-            type="button"
-            className="agent-page__suggestion"
-            onClick={() =>
-              append_draft(
-                `${t(suggestionKey)} ${format_agent_reference({ kind: "skill", name: skillName })}`,
-              )
-            }
-          >
-            <Icon className="agent-page__suggestion-icon" aria-hidden="true" />
-            <span className="agent-page__suggestion-label">
-              {t(suggestionKey)}{" "}
-              <span className="agent-mention-token">
-                <AgentReferenceLabel
-                  reference={{ kind: "skill", name: skillName }}
-                  label={skillName}
-                />
+        {AGENT_EMPTY_SUGGESTIONS.map((suggestion) => {
+          const { label_key, Icon, skill_names } = suggestion;
+          return (
+            <button
+              key={label_key}
+              type="button"
+              className="agent-page__suggestion"
+              onClick={() => append_draft(format_empty_suggestion_draft(suggestion, t))}
+            >
+              <Icon className="agent-page__suggestion-icon" aria-hidden="true" />
+              <span className="agent-page__suggestion-label">
+                {t(label_key)}
+                {skill_names?.map((skill_name, index) => (
+                  <Fragment key={skill_name}>
+                    {index === 0 ? (
+                      " "
+                    ) : (
+                      <span className="agent-page__suggestion-separator" aria-hidden="true">
+                        {" → "}
+                      </span>
+                    )}
+                    <span className="agent-mention-token">
+                      <AgentReferenceLabel
+                        reference={{ kind: "skill", name: skill_name }}
+                        label={skill_name}
+                      />
+                    </span>
+                  </Fragment>
+                ))}
               </span>
-            </span>
-          </button>
-        ))}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -381,6 +413,7 @@ export function AgentConversation({
     activate_subagent_follow(null);
   }, [active_subagent_id, activate_subagent_follow, viewing_subagent]);
 
+  /** 将当前会话的阅读位置随工程打开周期保存，切回页面时恢复。 */
   const persist_reading = useCallback(
     (reading: AgentConversationReadingPosition): void => {
       if (!chat_id) return;
@@ -484,10 +517,8 @@ export function AgentConversation({
     [search_model_unconfigured, media_model_unconfigured],
   ); // 聚合桌宠小 Tip 适用条件并稳定引用，避免无关重渲染触发 effect
   const conversation_started = timeline.entryIds.length > 0; // 公开时间线出现条目才表示用户已开始对话
-  const show_empty_project_placeholder =
-    active_project?.snapshot.temporary === true &&
-    active_project.snapshot.file_count === 0 &&
-    !conversation_started; // 空工程首条消息优先提示拖入翻译素材。
+  const awaiting_initial_project_files =
+    active_project?.snapshot.file_count === 0 && !conversation_started; // 工程尚无文件且未开始对话时，优先引导并预置翻译素材指令。
   const thinking_off_confirmation_required =
     !can_continue_queue &&
     !conversation_started &&
@@ -830,7 +861,7 @@ export function AgentConversation({
       lifecycle.request_open(project);
       return;
     }
-    if (active_project?.snapshot.temporary && !conversation_started && input.draft.is_empty()) {
+    if (awaiting_initial_project_files && input.draft.is_empty()) {
       // 混入无路径的截图时整批交给编辑器，避免预填时丢失附件。重复路径只导入一次。
       const { paths, skipped } = read_file_paths(files);
       const source_paths = normalize_source_paths(paths);
@@ -1004,7 +1035,7 @@ export function AgentConversation({
             >
               <AgentComposer
                 placeholder={t(
-                  show_empty_project_placeholder
+                  awaiting_initial_project_files
                     ? "agent_page.input.empty_project_placeholder"
                     : "agent_page.input.placeholder",
                 )}

@@ -36,6 +36,7 @@ export const zh_cn_agent_page = {
       extract_terminology: "帮我提取术语",
       translate_full_text: "帮我翻译全文",
       review_translation: "帮我审校译文",
+      auto_translate: "全自动翻译",
     },
   },
   input: {

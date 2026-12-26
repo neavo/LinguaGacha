@@ -36,6 +36,7 @@ export const de_de_agent_page = {
       extract_terminology: "Hilf mir, Begriffe zu extrahieren",
       translate_full_text: "Hilf mir, den gesamten Text zu übersetzen",
       review_translation: "Übersetzung prüfen und korrigieren",
+      auto_translate: "Auto-Übersetzung",
     },
   },
   input: {

@@ -7,8 +7,9 @@ export type AgentInputRequest = Readonly<{
   selection?: Readonly<{ from: number; to: number }>;
 }>;
 
-type AgentInputStep = Readonly<{ label_key: LocaleKey; skill: string }>;
+type AgentInputStep = Readonly<{ label_key: LocaleKey; skill: string }>; // 单条步骤的文案键与绑定技能名。
 
+// 默认全自动翻译四步流程，空态建议、拖入素材与 CLI 无人值守共用。
 const TRANSLATION_STEPS = [
   { label_key: "app.agent_input.steps.glossary", skill: "glossary" },
   { label_key: "app.agent_input.steps.translate", skill: "translation" },
@@ -45,7 +46,12 @@ export function format_agent_path_request(
   };
 }
 
-/** 拖入素材、侧栏新建与 CLI 无人值守共用翻译指令，路径为空时交给编辑器选中占位行。 */
+/** 按默认翻译流程生成编号步骤，供空态建议与默认翻译请求共用。 */
+export function format_agent_translation_steps(t: TextResolver): string {
+  return format_agent_input_steps(t, TRANSLATION_STEPS);
+}
+
+/** 拖入素材与 CLI 无人值守共用翻译指令，路径为空时交给编辑器选中占位行。 */
 export function format_agent_translation_request(
   t: TextResolver,
   paths: readonly string[],
@@ -54,6 +60,6 @@ export function format_agent_translation_request(
     t,
     t("app.agent_input.import_sources"),
     paths,
-    format_agent_input_steps(t, TRANSLATION_STEPS),
+    format_agent_translation_steps(t),
   );
 }
