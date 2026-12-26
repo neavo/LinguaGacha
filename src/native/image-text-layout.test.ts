@@ -132,3 +132,27 @@ it("旋正距离场收缩斜矩形包围盒、还原占比并保持逆映射保�
     }
   }
 });
+
+it("自定义行距生效，顺排多行按首缘起排且 probe 复用安全行带", () => {
+  const { region, distance } = fixture(240, 200, true, "unframed");
+  const slots = image_text_slots({ ...region, lineHeight: 1.6 }, distance);
+  const size = 20;
+  const leading = [...slots.stacks(size, false, 2, 2, true)];
+  const centered = [...slots.stacks(size, false, 2, 2, false)];
+  expect(leading.length).toBe(1);
+  expect(centered.length).toBe(1);
+
+  const [first, second] = leading[0]!;
+  expect(second!.blockStart - first!.blockStart).toBe(Math.round(size * 1.6));
+  expect(first!.blockStart).toBeLessThan(centered[0]![0]!.blockStart);
+
+  const probe = slots.probe(size);
+  expect(probe.bandAt(probe.firstValid)).toEqual(first);
+  expect(probe.bandAt(-1)).toBeUndefined();
+  expect(probe.bandAt(probe.block - size + 1)).toBeUndefined();
+
+  // 顺排首缘偏移搜索应跳过已试的首缘与无安全像素的外边界，在有缺口时仍能找到合法偏移行带。
+  const searched = [...slots.stacks(size, true, 2, 2, true)];
+  expect(searched.length).toBeGreaterThan(0);
+  expect(searched.every((stack) => stack[0]!.blockStart > first!.blockStart)).toBe(true);
+});

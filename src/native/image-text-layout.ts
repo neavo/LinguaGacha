@@ -99,14 +99,22 @@ export type TextSlot = {
   anchor: number; // 气泡重心沿阅读方向的对齐锚点。
 };
 
+/** 按指定字号懒采样容器内任意位置的安全行带，供逐段流式排布复用 `safe_spans` 缓存。 */
+export type TextSlotProbe = {
+  block: number; // 沿换行方向的容器总跨度。
+  firstValid: number; // 容器内首个存在安全区间的换行方向坐标。
+  bandAt: (start: number) => TextSlot | undefined; // 取起始坐标 `start` 处的单条安全行带。
+};
+
 /** 只在掩码内生成安全行带，竖排从右向左。 */
 export function image_text_slots(
-  region: Pick<ImageTextRegion, "size" | "direction" | "kind">,
+  region: Pick<ImageTextRegion, "size" | "direction" | "kind" | "lineHeight">,
   distance: Float32Array,
 ) {
   const [width, height] = region.size;
   const vertical = region.direction === "vertical-rl";
   const paddingEm = region.kind === "unframed" ? UNFRAMED_PADDING_EM : BUBBLE_PADDING_EM; // 按区域类型选用阅读留白。
+  const lineHeight = region.lineHeight ?? RULES.lineHeight; // 优先沿用原图测算行距，缺省回退默认行距。
   const inline = vertical ? height : width; // 沿阅读方向的容器跨度。
   const block = vertical ? width : height; // 沿换行方向的容器跨度。
   const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * paddingEm))); // 单行含上下留白时的字号几何上界。
@@ -128,8 +136,8 @@ export function image_text_slots(
     y += (Math.floor(i / width) + 0.5) * mass;
   }
   const fillRatio = width * height ? containerArea / (width * height) : 0; // 掩码占外接框面积比，区分椭圆气泡与矩形框。
-  const inlineCenter = weight ? (vertical ? y : x) / weight : inline / 2;
-  const blockCenter = weight ? (vertical ? width - x / weight : y / weight) : block / 2;
+  const inlineCenter = weight ? (vertical ? y : x) / weight : inline / 2; // 掩码主体沿阅读方向的加权重心。
+  const blockCenter = weight ? (vertical ? width - x / weight : y / weight) : block / 2; // 掩码主体沿换行方向的加权重心。
 
   const spansByMargin = new Map<number, Span[][]>(); // 留边取整，多个字号可以复用同一组区间。
   /** 逐行提取满足留边的连续区间。 */
@@ -163,6 +171,13 @@ export function image_text_slots(
     );
   }
 
+  /** 查找当前留边下首个非空安全行的换行方向起点。 */
+  function first_valid_block(rows: Span[][]): number {
+    let v = 0;
+    while (v < block && rows[v]!.length === 0) v++;
+    return v;
+  }
+
   /** 取整条行带都能容纳的区间，优先靠近文字的对齐点。 */
   function band(rows: Span[][], size: number, start: number): TextSlot | undefined {
     let low = 0;
@@ -186,28 +201,52 @@ export function image_text_slots(
     return { inlineLow: low, inlineHigh: high, blockStart: start, anchor: inlineCenter };
   }
 
-  /** 居中已试尽时，只生成偏移后的位置。 */
+  /** 构造指定字号的轻量行带探针，供流式逐段排布共享 `safe_spans` 缓存。 */
+  function probe(size: number): TextSlotProbe {
+    const rows = safe_spans(size);
+    return {
+      block,
+      firstValid: first_valid_block(rows),
+      bandAt(start: number): TextSlot | undefined {
+        if (start < 0 || start + size > block) return undefined;
+        return band(rows, size, start);
+      },
+    };
+  }
+
+  /** 居中或首缘已试尽时，再生成偏移后的位置；顺排无框多行默认贴首缘（横排贴顶 / 竖排贴右）。 */
   function* stacks(
     size: number,
     search: boolean,
     maximumLines: number,
+    minimumLines = 1,
+    leadingAnchor = false,
   ): IterableIterator<TextSlot[]> {
     const rows = safe_spans(size);
-    const pitch = size * RULES.lineHeight;
-    for (let count = 1; count <= maximumLines; count++) {
-      const extent = (count - 1) * pitch + size;
+    const pitch = size * lineHeight; // 相邻行带起点沿换行方向的步进像素。
+    const firstValid = first_valid_block(rows); // 当前留边下首个存在安全区间的换行方向起点。
+    for (let count = Math.max(1, minimumLines); count <= maximumLines; count++) {
+      const extent = (count - 1) * pitch + size; // 整组行带沿换行方向占用的总像素跨度。
       const limit = Math.floor(block - extent); // 从这个范围取起点，最后一条行带仍在掩码尺寸内。
-      if (limit < 0) break;
-      const middle = Math.max(0, Math.min(limit, Math.round(blockCenter - extent / 2)));
-      const step = Math.max(1, Math.round(size / 3));
-      const starts = search ? [] : [middle];
-      if (search) {
-        for (let delta = step; delta < Math.max(middle, limit - middle); delta += step) {
-          if (middle - delta > 0) starts.push(middle - delta);
-          if (middle + delta < limit) starts.push(middle + delta);
+      if (limit < firstValid) break;
+      const middle = Math.max(firstValid, Math.min(limit, Math.round(blockCenter - extent / 2))); // 贴近主体中心的参考起点。
+      const primary = leadingAnchor && count > 1 ? firstValid : middle; // 首轮首选起点：顺排无框多行贴首缘，其余居中。
+      let starts: number[];
+      if (!search) {
+        starts = [primary];
+      } else {
+        const step = Math.max(1, Math.round(size / 3)); // 偏移搜索步长，兼顾精度与候选数。
+        const candidates = [middle];
+        for (
+          let delta = step;
+          delta < Math.max(middle - firstValid, limit - middle);
+          delta += step
+        ) {
+          if (middle - delta > firstValid) candidates.push(middle - delta);
+          if (middle + delta < limit) candidates.push(middle + delta);
         }
-        if (middle > 0) starts.push(0);
-        if (middle < limit) starts.push(limit);
+        if (firstValid < limit) candidates.push(firstValid, limit);
+        starts = [...new Set(candidates)].filter((value) => value !== primary);
       }
       for (const start of starts) {
         const slots: TextSlot[] = [];
@@ -226,5 +265,5 @@ export function image_text_slots(
     return containerArea ? area / containerArea : 0;
   }
 
-  return { maximumFontSize, fillRatio, coverage, stacks };
+  return { maximumFontSize, fillRatio, coverage, stacks, probe };
 }

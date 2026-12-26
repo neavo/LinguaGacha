@@ -50,7 +50,7 @@ DEFAULT_LUMA = 200.0  # 无保留像素时的默认亮度回退值。
 DARK_MASK_FILL = 35  # 暗底非保留区纯色遮蔽灰度。
 LIGHT_MASK_FILL = 225  # 亮底非保留区纯色遮蔽灰度。
 
-DENSE_MIN_LINES = 18  # 达到该行数的长段正文标记为高密块，独占切片并保留段落换行。
+DENSE_MIN_LINES = 18  # 达到该行数的长段正文标记为高密块，独占切片防缩小变糊。
 DENSE_AREA_RATIO = 0.25  # 占页面积超过该比例且行数达到下限时也视为高密块。
 DENSE_AREA_MIN_LINES = 10  # 配合面积占比判定高密块的最低行数。
 
@@ -70,7 +70,7 @@ WHITE_BGR = (255, 255, 255)  # 角标与页眉前景白字。
 
 
 def _is_dense_candidate(candidate, page_w, page_h):
-    """大面积或多行正文标记为高密块，保留段落换行并独占切片。"""
+    """大面积或多行正文标记为高密块，独占切片以维持清晰度。"""
     n_lines = len(candidate["lines"])
     _, _, aw, ah = candidate["area"]
     area_ratio = (aw * ah) / max(1, page_w * page_h)
@@ -443,6 +443,7 @@ def build_page_preview(root: Path, page, image, bubble_masks):
             "regionId": candidate["regionId"],
             "kind": candidate["kind"],
             "direction": candidate["direction"],
+            "lineCount": len(candidate["lines"]),
             "dense": dense,
         }
         entry["regions"].append(region)
