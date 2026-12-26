@@ -90,8 +90,8 @@ export function create_agent_workspace_run_tool(
       "|`@lg/uv`|随附 uv，管理共享 Python 工程与运行 Python 程序|",
       "|`@lg/npm`|随附 npm，管理共享 npm 工程与调用包 CLI|",
       restricted
-        ? "|`@lg/project`|来源识别、条目邻近语境与交付目录计算|"
-        : "|`@lg/project`|来源识别、条目邻近语境、原生产物暂存生成与交付目录计算|",
+        ? "|`@lg/project`|来源识别、条目结构概览、条目邻近语境与交付目录计算|"
+        : "|`@lg/project`|来源识别、条目结构概览、条目邻近语境、原生产物暂存生成与交付目录计算|",
       "|`@lg/utils/downloader`|`download({ target_path, urls, sha256?, on_progress? })` 镜像测速、断点续传与摘要校验下载|",
       "|`@lg/utils/fs`|`rename(source, destination, options?)` / `remove(target, options?)` 异步重命名与删除，支持 Windows 占用重试和长路径。发布新产物时给 `rename` 传 `{ overwrite: false }` 防止脚本间同名覆盖|",
       "|`@lg/utils/literal-matcher`|`compileLiteralPatterns` / `normalizeLiteralText` 多字面量批量匹配|",

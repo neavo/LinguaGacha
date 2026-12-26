@@ -1,7 +1,10 @@
 import { compileLiteralPatterns } from "@lg/utils/literal-matcher";
 
 /** 单次扫描正文与姓名。证据上限只限制收集量，完整计数和原文 UTF-16 范围仍按正式匹配器计算。 */
-export async function matchLiterals(items, { patterns, max_matches_per_pattern }) {
+export async function matchLiterals(
+  items,
+  { patterns, max_matches_per_pattern, include_text = false },
+) {
   if (
     max_matches_per_pattern !== undefined &&
     (!Number.isSafeInteger(max_matches_per_pattern) || max_matches_per_pattern < 0)
@@ -37,7 +40,7 @@ export async function matchLiterals(items, { patterns, max_matches_per_pattern }
     const matched_results = new Set(); // 正文与姓名共同命中只计一个 item。
     for (const [field, text] of [
       ["src", src],
-      ["name_src", name_src],
+      ["name_src", name_src ?? ""],
     ]) {
       const evidence_keys = new Set();
       matcher.scanKeys(text, (key) => {
@@ -49,7 +52,10 @@ export async function matchLiterals(items, { patterns, max_matches_per_pattern }
       // 纯计数、无命中和证据已收齐的字段均无需原文坐标。
       if (evidence_keys.size > 0) {
         for (const { key, ranges } of matcher.match(text, evidence_keys)) {
-          results.get(key).matches.push({ item_id, field, ranges });
+          // 合并时仅随样本保留命中字段，避免为回查上下文缓存整个工程。
+          results
+            .get(key)
+            .matches.push({ item_id, field, ranges, ...(include_text ? { text } : {}) });
         }
       }
     }

@@ -8,6 +8,7 @@ import type { SourceInspection } from "../../../shared/project-file-changes";
 export type { SourceInspection } from "../../../shared/project-file-changes";
 export type { GenerateFilesOptions } from "../../../shared/translation-generation";
 export { queryItemContexts } from "./item-contexts";
+export { inspectItemLayout } from "./item-layout";
 
 /** 通过宿主识别来源，返回与输入顺序一致的识别结果。 */
 export async function inspectSources(source_paths: string[]): Promise<SourceInspection[]> {
