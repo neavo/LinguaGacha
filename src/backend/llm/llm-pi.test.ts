@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { is_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
 import { build_model_request_url } from "../../domain/model-endpoint";
 import { providers } from "../../test/model-provider-fixture";
-import { resolve_one_shot_pi_request } from "./llm-pi";
+import { apply_request_overrides } from "./llm-payload";
+import { resolve_one_shot_pi_request, resolve_pi_model } from "./llm-pi";
 import { read_model_request_snapshot } from "./llm-request";
 import { resolve_connection_capability } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
@@ -367,7 +368,7 @@ describe("pi-ai 请求适配", () => {
   });
 
   it.each(["openai-responses", "anthropic-messages"] as const)(
-    "%s 会话内 effort 按配置与自定义 reasoning 决定历史标记与顶层思考字段",
+    "%s 会话内 effort 仅在多轮模型按配置与自定义 reasoning 生效，单次请求直接写入顶层并上报真实档位",
     async (protocol) => {
       const record: PiCatalogModel = {
         id: "fixture-model",
@@ -376,12 +377,52 @@ describe("pi-ai 请求适配", () => {
         reasoning: true,
         contextWindow: 128_000,
         maxTokens: 8_000,
-        ...(protocol === "anthropic-messages" ? { thinkingLevelMap: { off: null } } : {}),
+        ...(protocol === "anthropic-messages" ? { thinkingLevelMap: { off: null } } : {}), // 保留 DEFAULT 仍可能开启思考的场景，确保验证靠剥离 supportsMidConvoEffort 关闭标记
         compat: {
           supportsMidConvoEffort: true,
           ...(protocol === "anthropic-messages" ? { forceAdaptiveThinking: true } : {}),
         },
       };
+      const record_catalog = create_pi_model_index([record]);
+      /** 从 Responses `input` 或 Anthropic `messages` 提取会话内 effort 标记序列。 */
+      const read_efforts = (payload: Record<string, unknown>) => {
+        const list = payload[protocol === "anthropic-messages" ? "messages" : "input"] as unknown[];
+        return list.filter(is_json_record).flatMap((m) => {
+          const cfg =
+            protocol === "anthropic-messages"
+              ? m["output_config"]
+              : m["type"] === "configuration_update"
+                ? m["reasoning"]
+                : undefined;
+          return is_json_record(cfg) ? [cfg["effort"]] : [];
+        });
+      };
+      /** 复用指定目录模型执行一次 OneShot 载荷捕获与生效思考等级观测。 */
+      const capture_one_shot = async (
+        target_catalog: ReturnType<typeof create_pi_model_index>,
+        overrides: JsonRecord,
+        prompt: string,
+      ) => {
+        const snapshot = read_snapshot(
+          create_model({
+            protocol,
+            provider: record.provider,
+            api_url: "https://relay.example/v1",
+            ...overrides,
+          }),
+        );
+        const report = vi.fn();
+        const req = resolve_one_shot_pi_request(
+          snapshot,
+          [{ role: "user", content: prompt }],
+          new AbortController().signal,
+          resolve_connection_capability(snapshot, undefined, target_catalog, providers.overrides),
+          report,
+        );
+        return { payload: await capture_payload(req), report };
+      };
+
+      // 1. 多轮会话模型（resolve_pi_model）保留会话内 effort，DEFAULT 与 Responses 自定义 reasoning 时关闭
       for (const [level, extra_body, markers] of [
         ["HIGH", {}, true],
         ["DEFAULT", {}, false],
@@ -395,49 +436,98 @@ describe("pi-ai 请求适配", () => {
           request: { extra_body_custom_enable: true, extra_body },
         });
         const snapshot = read_snapshot(configured);
-        const req = resolve_one_shot_pi_request(
+        const capability = resolve_connection_capability(
           snapshot,
-          [{ role: "user", content: "继续" }],
-          new AbortController().signal,
-          resolve_connection_capability(
-            snapshot,
-            undefined,
-            create_pi_model_index([record]),
-            providers.overrides,
-          ),
+          undefined,
+          record_catalog,
+          providers.overrides,
         );
-        const payload = await capture_payload(
-          req,
-          normalizeContext({
-            messages: [
-              { role: "user", content: "上一轮", timestamp: 0 },
-              {
-                ...fauxAssistantMessage("上一轮回答"),
-                api: protocol,
-                provider: req.model.provider,
-                model: record.id,
-                thinkingLevel: "low",
-                providerThinkingLevel: "low",
-              },
-              { role: "user", content: "继续", timestamp: 1 },
-            ],
-          }),
-        );
-        const list = payload[protocol === "anthropic-messages" ? "messages" : "input"] as unknown[];
-        const efforts = list.filter(is_json_record).flatMap((m) => {
-          const cfg =
-            protocol === "anthropic-messages"
-              ? m["output_config"]
-              : m["type"] === "configuration_update"
-                ? m["reasoning"]
-                : undefined;
-          return is_json_record(cfg) ? [cfg["effort"]] : [];
+        const pi = resolve_pi_model(snapshot, capability, {
+          name: snapshot.model_id,
+          input: ["text", "image"],
         });
-        expect(efforts).toEqual(markers ? ["low", "high"] : []);
+        let captured: unknown;
+        await pi
+          .streamSimple(
+            pi.model,
+            normalizeContext({
+              messages: [
+                { role: "user", content: "上一轮", timestamp: 0 },
+                {
+                  ...fauxAssistantMessage("上一轮回答"),
+                  api: protocol,
+                  provider: pi.model.provider,
+                  model: record.id,
+                  thinkingLevel: "low",
+                  providerThinkingLevel: "low",
+                },
+                { role: "user", content: "继续", timestamp: 1 },
+              ],
+            }),
+            {
+              apiKey: snapshot.api_key,
+              ...(pi.thinkingLevel === "off" ? {} : { reasoning: pi.thinkingLevel }),
+              onPayload: (payload, active_model) => {
+                captured = apply_request_overrides(snapshot, payload, {
+                  compat: active_model.compat,
+                  request: capability.request,
+                });
+                throw new Error("capture-payload");
+              },
+            },
+          )
+          .result();
+        if (!is_json_record(captured)) throw new Error("未捕获多轮 Pi payload");
+        expect(read_efforts(captured)).toEqual(markers ? ["low", "high"] : []);
         if (level === "DEFAULT") {
-          expect(payload).not.toHaveProperty("reasoning");
-          expect(payload).not.toHaveProperty("output_config.effort");
-        } else if (!markers) expect(payload).toHaveProperty("reasoning.effort", "low");
+          expect(captured).not.toHaveProperty("reasoning");
+          expect(captured).not.toHaveProperty("output_config.effort");
+        } else if (!markers) expect(captured).toHaveProperty("reasoning.effort", "low");
+      }
+
+      // 2. OneShot 单次请求剥离 supportsMidConvoEffort，直接写入顶层档位且 on_effective_model 准确上报
+      const one_shot_level = protocol === "anthropic-messages" ? "HIGH" : "LOW"; // 避开 Pi 顶层基线（Anthropic low / OpenAI medium）以验证生效档位
+      const one_shot_effort = one_shot_level.toLowerCase();
+      const { payload: one_shot_payload, report } = await capture_one_shot(
+        record_catalog,
+        { thinking: { level: one_shot_level } },
+        "单次请求",
+      );
+      expect(read_efforts(one_shot_payload)).toEqual([]);
+      if (protocol === "anthropic-messages") {
+        expect(one_shot_payload).toHaveProperty("output_config.effort", one_shot_effort);
+        expect(one_shot_payload).not.toHaveProperty("betas");
+      } else {
+        expect(one_shot_payload).toHaveProperty("reasoning.effort", one_shot_effort);
+      }
+      expect(report).toHaveBeenCalledExactlyOnceWith({
+        model_id: record.id,
+        thinking_level: one_shot_level,
+      });
+
+      // 3. Anthropic 单次请求关闭思考时不再因 supportsMidConvoEffort 吞掉自定义 temperature
+      if (protocol === "anthropic-messages") {
+        const off_catalog = create_pi_model_index([
+          {
+            ...record,
+            thinkingLevelMap: { off: "off" }, // 覆盖上面的 off: null 以测试可关闭思考的模型
+            compat: { ...record.compat, supportsTemperature: true },
+          },
+        ]);
+        const { payload: off_payload, report: off_report } = await capture_one_shot(
+          off_catalog,
+          {
+            thinking: { level: "OFF" },
+            generation: { temperature: 0.4, temperature_custom_enable: true },
+          },
+          "关闭思考",
+        );
+        expect(off_payload).toHaveProperty("temperature", 0.4);
+        expect(off_payload).not.toHaveProperty("betas");
+        expect(off_report).toHaveBeenCalledExactlyOnceWith({
+          model_id: record.id,
+          thinking_level: "OFF",
+        });
       }
     },
   );
