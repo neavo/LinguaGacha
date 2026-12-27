@@ -1,5 +1,7 @@
-"""用 LGTextMask 分割笔画，用 LaMa 修复背景。"""
+"""用三通道 LGTextMask 分割消字、字芯与描边掩码，用 LaMa 修复背景。"""
 
+import math
+from dataclasses import dataclass
 from itertools import combinations
 
 import cv2
@@ -7,19 +9,35 @@ import fill
 import layout
 import numpy as np
 
-# LGTextMask 按 OCR 框短边确定上下文和保护范围。半径参数依次为比例、下限和上限。
-SEG_EDGE, SEG_STRIDE = 768, 32  # 推理长边上限与步长。
+# LGTextMask 按像素面积预算缩放，避免长竖排被过度压缩糊掉 1–2px 细描边。
+SEG_MAX_PIXELS = 768 * 768  # 单窗最大推理像素预算，兼顾长竖排原尺度锐度与纯 CPU 耗时。
+SEG_MAX_EDGE, SEG_STRIDE = 1280, 32  # 单边缩放上限与步长对齐值。
 SEG_THRESHOLD = 0.42  # 兼顾低对比文字与柔光边缘的召回率。
 SEG_MAX_PAD = 80  # 组窗口需为每个子格预留的最大上下文。
-SEG_PAD = (0.8, 48, SEG_MAX_PAD)
+SEG_PAD = (0.8, 48, SEG_MAX_PAD)  # 按框短边计算上下文留边比例与像素上下限。
 SEG_ENVELOPE = (0.6, 20, 44)  # 忽略远离目标框的响应。
 SEG_LARGE_SHORT = 48.0  # 短边达到该尺寸时按大字处理。
 SEG_DILATE_SMALL, SEG_DILATE_LARGE = 1, 2  # 覆盖抗锯齿过渡带。
-BUBBLE_OVERFLOW_RADIUS = 4  # 框外探测半径，只有触及泡外才需要分割。
 
 CONTEXT_RATIO, CONTEXT_MIN = 0.35, 64  # 裁窗留边占目标长边的比例与最小像素数。
 INPUT_EDGE = 768  # 限制 LaMa 裁窗长边，兼顾大块网点清晰度与 CPU 耗时。
 STRIDE = 64  # 避免大质数因子拖慢二维 FFT。
+
+
+@dataclass(frozen=True, slots=True)
+class TextMask:
+    """三通道 LGTextMask 的紧凑裁窗输出：消字掩码与原尺度字芯/描边概率图（不膨胀，专供取色）。"""
+
+    window: tuple[slice, slice]  # 在输入图像坐标系下的精确夹紧裁窗切片。
+    erase: np.ndarray  # uint8 (h, w)，0/255 局部消字笔画掩码。
+    core: np.ndarray  # float32 (h, w)，[0, 1] 局部纯净字芯概率图。
+    stroke: np.ndarray  # float32 (h, w)，[0, 1] 局部实色主描边概率图。
+
+    def erase_in(self, shape):
+        """按需将局部消字掩码放回输入图像尺寸的完整二值画布。"""
+        full = np.zeros(shape, np.uint8)
+        full[self.window] = self.erase
+        return full
 
 
 def _scale_radius(size, spec):
@@ -28,16 +46,21 @@ def _scale_radius(size, spec):
     return min(high, max(low, round(size * ratio)))
 
 
-def _model_input(image, mask, edge, stride, *, min_side=1):
+def _model_input(image, mask, edge, stride, *, min_side=1, max_pixels=None):
     """两种模型共用 RGB 与二值掩码输入，返回补边后的张量和有效尺寸。"""
     h, w = mask.shape
-    scale = min(1.0, edge / max(h, w))
+    scale = min(1.0, edge / max(h, w))  # 受单边上限约束的缩放比例。
+    if max_pixels is not None:
+        scale = min(scale, math.sqrt(max_pixels / max(1, h * w)))  # 叠加像素面积预算上限。
     sh, sw = max(min_side, round(h * scale)), max(min_side, round(w * scale))
     # 右侧和底侧补齐步长。图像镜像延拓，提示掩码补零，避免生成额外目标。
     bottom, right = -sh % stride, -sw % stride
-    resized = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
+    if (sh, sw) == (h, w):
+        resized, scaled = image, mask  # 原尺度推理跳过无意义缩放拷贝。
+    else:
+        resized = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
+        scaled = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA)
     rgb = cv2.copyMakeBorder(resized, 0, bottom, 0, right, cv2.BORDER_REFLECT)
-    scaled = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA)
     # 直接生成通道所需的连续 NCHW 数据，避免拼接后再复制整张量。
     tensor = np.zeros((1, 4, sh + bottom, sw + right), np.float32)
     tensor[0, :3] = rgb[:, :, ::-1].transpose(2, 0, 1)
@@ -46,57 +69,71 @@ def _model_input(image, mask, edge, stride, *, min_side=1):
     return tensor, (sh, sw)
 
 
-def text_mask(image, boxes, forward, *, bubbles=None):
-    """按 OCR 框裁窗分割笔画。传入 `bubbles` 时跳过不会越界的字框，调用方负责裁掉泡内部分。"""
-    short = max(min(cv2.minAreaRect(box)[1]) for box in boxes)
+def text_mask(image, boxes, forward, *, large_dilate=True):
+    """按 OCR 框裁窗分割三通道笔画。气泡传 `large_dilate=False`，保护邻近线稿并跳过无框破折号补码。"""
+    height, width = image.shape[:2]
+    short = max(min(cv2.minAreaRect(box)[1]) for box in boxes)  # 组内最大文字行短边，决定留边与膨胀尺度。
     pad = _scale_radius(short, SEG_PAD)
     x, y, w, h = cv2.boundingRect(boxes.reshape(-1, 2))
     left, top = max(0, x - pad), max(0, y - pad)
-    window = np.s_[top : y + h + pad, left : x + w + pad]
+    right, bottom = min(width, x + w + pad), min(height, y + h + pad)
+    window = np.s_[top:bottom, left:right]  # 精确夹紧到输入图边界的紧凑裁窗。
     crop = image[window]
     local_boxes = boxes - np.array([left, top], np.int32)
-    prompt = np.zeros(crop.shape[:2], np.uint8)
+    prompt = np.zeros(crop.shape[:2], np.uint8)  # 第 4 通道 OCR 提示掩码。
     for box in local_boxes:
         cv2.fillConvexPoly(prompt, box, 255)
     # 同列间隙可提示模型找回漏检的标点，强制补擦则须有和扫描桥接相同的笔画证据。
     dashes = []
-    if bubbles is None and len(local_boxes) > 1:
+    if large_dilate and len(local_boxes) > 1:
         bounds = [layout.box_bounds(box) for box in local_boxes]
         for i, j in combinations(range(len(bounds)), 2):
             gap = layout.vertical_gap(bounds, i, j)
             if gap is None:
                 continue
-            gx, gy, right, bottom, _ = gap
-            cv2.rectangle(prompt, (gx, gy), (right, bottom), 255, -1)
+            gx, gy, gx_right, gy_bottom, _ = gap
+            cv2.rectangle(prompt, (gx, gy), (gx_right, gy_bottom), 255, -1)
             dash = layout.vertical_dash(crop, gap)
             if dash is not None:
                 dashes.append(dash)
-    if bubbles is not None:
-        edge = cv2.dilate(prompt, fill.ellipse(BUBBLE_OVERFLOW_RADIUS))
-        if not np.any((edge > 0) & ~bubbles[window]):
-            return None
 
     tensor, (sh, sw) = _model_input(
-        crop, prompt, SEG_EDGE, SEG_STRIDE, min_side=SEG_STRIDE
+        crop,
+        prompt,
+        SEG_MAX_EDGE,
+        SEG_STRIDE,
+        min_side=SEG_STRIDE,
+        max_pixels=SEG_MAX_PIXELS,
     )
     output = forward(tensor)
-    # 去掉补边并恢复原图尺度，再按字号膨胀。泡外补擦只扩一像素，保护邻近线稿。
-    prob = cv2.resize(
-        output[0, 0, :sh, :sw], prompt.shape[::-1], interpolation=cv2.INTER_LINEAR
-    )
+    channels = output[0, :, :sh, :sw]  # 去除步长补边后的三通道概率图 `[erase, core, stroke]`。
+    if (sh, sw) != prompt.shape:
+        size = prompt.shape[::-1]
+        erase_prob, core_prob, stroke_prob = (
+            cv2.resize(channel, size, interpolation=cv2.INTER_LINEAR)
+            for channel in channels
+        )
+    else:
+        erase_prob, core_prob, stroke_prob = channels
+
     radius = (
         SEG_DILATE_LARGE
-        if bubbles is None and short >= SEG_LARGE_SHORT
+        if large_dilate and short >= SEG_LARGE_SHORT
         else SEG_DILATE_SMALL
-    )
-    mask = (prob >= SEG_THRESHOLD).astype(np.uint8)
+    )  # 仅消字通道按字号外扩覆盖抗锯齿过渡带；泡外补擦保持 1px 保护邻近线稿。
+    mask = (erase_prob >= SEG_THRESHOLD).astype(np.uint8)
     for area, ink in dashes:
         mask[area] |= ink
     mask = cv2.dilate(mask, fill.ellipse(radius))
     envelope = cv2.dilate(prompt, fill.ellipse(_scale_radius(short, SEG_ENVELOPE)))
-    result = np.zeros(image.shape[:2], np.uint8)
-    result[window] = np.where(mask, envelope, 0)
-    return result
+    inside = envelope > 0  # 裁掉远离目标框的偶发响应；字芯与描边保持原概率图不膨胀、不补码。
+
+    return TextMask(
+        window=window,
+        erase=np.where(mask, envelope, 0),
+        core=np.where(inside, core_prob, 0.0),
+        stroke=np.where(inside, stroke_prob, 0.0),
+    )
 
 
 class InvalidInpaintOutput(ValueError):

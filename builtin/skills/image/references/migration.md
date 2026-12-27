@@ -40,7 +40,7 @@ if ((await stat(source)).isDirectory()) {
 |---|---|
 |原区补消字|`{ pageId, regionId, erase }`；常规 `'auto'`，复杂网点失真试 `'contour'`（整泡自动展开至子格）|
 |多边形调掩码|`{ pageId, regionId, mode, polygons }`；指定物理子格或独立区，`mode` 优先 `'add'`（另 `'remove'` / `'replace'`），可附 `erase`；`target` 默认 `'both'`（仅补擦 `'erase'`；仅调排版 `'layout'` 时省略 `erase`，传 `erase` 会顺带重擦）|
-|手工补录漏检|`{ pageId, create: { kind, direction, message, polygons } }`；`kind` 取 `'bubble'` / `'unframed'`，`direction` 取 `'vertical-rl'` / `'horizontal-tb'`，`message` 非空，可选 `erase` / `textColor` / `angle`，新区域编号见返回的 `created`|
+|手工补录漏检|`{ pageId, create: { kind, direction, message, polygons } }`；`kind` 取 `'bubble'` / `'unframed'`，`direction` 取 `'vertical-rl'` / `'horizontal-tb'`，`message` 非空，可选 `erase` / `textColor` / `strokeColor` / `angle`，新区域编号见返回的 `created`|
 
 3. **提交与核对**：按 `project-operation` 提交 `files.replaces`（`inheritance_mode: 'inherit'`）；若包含新建区域，重读 `items` 后按 `created` 对应新条目提交译文并显式带 `status: 'PROCESSED'`；随后仅重渲受影响页面核对成图。
 
