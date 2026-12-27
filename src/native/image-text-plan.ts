@@ -19,6 +19,7 @@ const BROKEN_WORD_PENALTY = 0.2; // 跨字号择优时避免为微弱字号增�
 const BREAK_WORD_COST = 0.25; // 普通词界换行相对标点/空格断点的轻代价（单位 em²）。
 const BREAK_MID_WORD_COST = 3.0; // 切断词内部的 DP 代价（单位 em²），约等价于容忍约 1.7em 长度差以保全词语。
 const OFFSET_COVERAGE_THRESHOLD = 0.2; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
+const UNFRAMED_SOURCE_FONT_CAP_RATIO = 1.15; // 无框自动字号相对原图估算字号的软上限倍率，防止单行外扩留白导致字号暴涨。
 const PARAGRAPH_GAP_SHRINK = 0.65; // 窄框弹性微缩段距倍率，允许轻度收紧段间呼吸距换取更舒展字号。
 const PARAGRAPH_GAP_SHRINK_PENALTY = 0.05; // 弹性缩段距时的轻微评分偏好，优先维持原图段间留白。
 const RAGGED_STACK_EXTRA_LINES = 2; // 顺排多空行组从首个可行行数起最多多试的富裕行数，剪除无效拉空组合。
@@ -908,10 +909,16 @@ export function plan_image_text(
     }
   }
   const inline = vertical ? workSize[1] : workSize[0];
-  // 自动字号按最大单原子宽收缩几何上界，超限时 upper < minimum 直接跳过搜索；固定字号保持指定值。
-  const upper =
-    region.fontSize ??
-    (maxAtomEm > 1 ? Math.min(maximum, Math.floor(inline / maxAtomEm)) : maximum);
+  // 自动字号按最大单原子宽收缩几何上界，无框区再按原图估算字号封顶防单行暴涨；固定字号保持指定值。
+  let autoUpper = maxAtomEm > 1 ? Math.min(maximum, Math.floor(inline / maxAtomEm)) : maximum;
+  if (region.kind === "unframed" && region.sourceFontSize !== undefined) {
+    const sourceCap = Math.max(
+      RULES.minimumFontSize,
+      Math.round(region.sourceFontSize * UNFRAMED_SOURCE_FONT_CAP_RATIO),
+    );
+    autoUpper = Math.min(autoUpper, sourceCap);
+  }
+  const upper = region.fontSize ?? autoUpper;
 
   let best:
     | {

@@ -127,7 +127,9 @@ export function mount_sheet(sheetIndex: number): void {
     const vertical = planned.direction === "vertical-rl";
     const [r, g, b] = region.textColor;
     const ink = `rgb(${r} ${g} ${b})`;
-    const stroke = image_text_stroke_color(region.textColor);
+    const stroke = region.strokeColor
+      ? `rgb(${region.strokeColor[0]} ${region.strokeColor[1]} ${region.strokeColor[2]})`
+      : image_text_stroke_color(region.textColor); // 优先沿用原图实测描边，缺省按字色亮度自动反色。
     const strokeWidth = image_text_stroke_width(planned.fontSize);
 
     const [canvasWidth, canvasHeight] = planned.canvasSize; // 排版画布尺寸（旋转时为紧凑旋正尺寸）。

@@ -55,7 +55,9 @@ it("图片包接受带倾角、左对齐与行段距的区域，拒绝越界参�
     align: "start",
     lineHeight: 1.65,
     paragraphGap: 0.9,
-  } as const;
+    strokeColor: [24, 160, 88] as [number, number, number],
+    sourceFontSize: 28,
+  };
   Object.assign(region, layout);
   expect(read_image_book(book, records).pages[0]!.regions[0]).toMatchObject(layout);
   region.angle = 180;
@@ -68,6 +70,8 @@ it("图片包接受带倾角、左对齐与行段距的区域，拒绝越界参�
     { lineHeight: 2.6 },
     { paragraphGap: -0.1 },
     { paragraphGap: 2.1 },
+    { strokeColor: [0, 0, 256] },
+    { sourceFontSize: 3 },
   ]) {
     const page = { ...book.pages[0], regions: [{ ...region, ...invalid }] };
     expect(() => read_image_book({ ...book, pages: [page] }, records)).toThrow(

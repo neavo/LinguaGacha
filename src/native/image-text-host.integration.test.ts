@@ -53,9 +53,10 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           const samples = [
             region('horizontal-tb','中文「你好！」'),
             region('horizontal-tb','New York\\n\\ncafé', [255,255,255]),
-            // 彩色字按原 RGB 绘制，并按自身亮度匹配反色描边（橙黄配黑边、鲜红配白边）。
+            // 彩色字按原 RGB 绘制，并按自身亮度匹配反色描边（橙黄配黑边、鲜红配白边）；指定 strokeColor 时优先按实测描边绘制。
             region('horizontal-tb','指令', [255,162,0]),
             region('horizontal-tb','警告', [214,65,87]),
+            {...region('horizontal-tb','角色台词', [255,255,255]), strokeColor: [24,160,88]},
             // 内置 COLR 彩色 Emoji 与中英文混排须稳定通过最终像素门禁。
             region('horizontal-tb','A😀中文'),
             // 无框薄条横幅零阅读留白仍须稳定通过真实 Chromium 描边像素门禁。
@@ -109,6 +110,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             ['rgb(255, 255, 255)', 'rgb(0, 0, 0)'],
             ['rgb(255, 162, 0)', 'rgb(0, 0, 0)'],
             ['rgb(214, 65, 87)', 'rgb(255, 255, 255)'],
+            ['rgb(255, 255, 255)', 'rgb(24, 160, 88)'],
           ];
           for (const [index, [color, strokeColor]] of expectedStyles.entries()) {
             assert.deepEqual([layouts[index][0].color, layouts[index][0].strokeColor], [color, strokeColor]);

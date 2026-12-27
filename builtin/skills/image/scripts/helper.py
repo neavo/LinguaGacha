@@ -475,6 +475,21 @@ def scan_page(spec, root, runtime):
     groups.sort(
         key=lambda group: min(detected_order[id(record)] for record in group[1])
     )
+    # 扫描期即按页内主流阅读方向重排候选区，让参考图与切片编号顺着漫画语流递增，从源头降低识图串框。
+    if len(groups) > 1:
+        v_count = sum(
+            1 for _, members, _, _ in groups if layout.text_direction(members) == "vertical-rl"
+        )  # 页内竖排候选组数。
+        scan_direction = "rtl" if v_count * 2 >= len(groups) else "ltr"  # 依主流排版方向推断初始阅读序。
+        wrapped = []  # 适配 `order_page_groups` 结构的临时单组列表。
+        for group in groups:
+            kind, members, (gx, gy), sel = group
+            sh_g, sw_g = sel.shape[:2]
+            wrapped.append([({"kind": kind, "box": [gx, gy, sw_g, sh_g]}, group)])
+        groups = [
+            entries[0][1]
+            for entries in layout.order_page_groups(wrapped, image, scan_direction, False)
+        ]
 
     candidates = []  # 分格后的最终候选区清单。
     preview_masks = {}  # 按 `regionId` 缓存内存紧裁气泡掩码，避免预览阶段回读磁盘。
@@ -1038,9 +1053,9 @@ def _plan_group(ctx, candidates, available):
     )
     entries = []  # 按组内阅读顺序返回区域清单、原文和裁好的排版区。
 
-    def text_color(area, lines):
-        """子格与整泡共享背景判定，各自在自己的排版区内取字色。"""
-        return fill.sample_text_color(
+    def text_style(area, lines, strokes=None):
+        """子格与整泡共享背景判定，各自在自己的排版区内提取字芯色与可选实测描边色。"""
+        return fill.sample_text_style(
             image,
             area,
             lines,
@@ -1049,6 +1064,7 @@ def _plan_group(ctx, candidates, available):
             mode=mode,
             target=target,
             opaque_only=opaque_only,
+            strokes=strokes,
         )
 
     for candidate, pick, area in blocks:
@@ -1058,11 +1074,13 @@ def _plan_group(ctx, candidates, available):
         if not np.any(local):
             raise ValueError(f"No writable text pixels in {rid}")
         bx, by, bw, bh = cv2.boundingRect(area)
+        text_color, stroke_color = text_style(area, lines, masks.get(index))
         region = {
             "regionId": rid,
             "kind": candidate["kind"],
             **layout.layout_fields(candidate),
-            "textColor": text_color(area, lines),
+            "textColor": text_color,
+            **({"strokeColor": stroke_color} if stroke_color is not None else {}),
             "box": [left + bx, top + by, bw, bh],
             "patch": None,
         }
@@ -1133,10 +1151,10 @@ def _plan_group(ctx, candidates, available):
     if bubble and len(blocks) == len(candidates) > 1:
         # 整泡复用子格的物理补丁与排版区，只补充合并后的文字和版式。
         lines = [line for candidate in candidates for line in candidate["lines"]]
-        color = text_color(selection, lines)
+        color, stroke = text_style(selection, lines, group_strokes)
         regions, records, _ = zip(*entries)
         whole, record = _whole_bubble(
-            ctx.page_id, candidates[0]["group"], regions, records, lines, color
+            ctx.page_id, candidates[0]["group"], regions, records, lines, color, stroke
         )
         plan.whole = (whole, regions)
         entries.append((whole, record, None))
@@ -1144,13 +1162,14 @@ def _plan_group(ctx, candidates, available):
     return entries, plan if plan.patches else None
 
 
-def _whole_bubble(page_id, group_id, regions, records, lines, color):
+def _whole_bubble(page_id, group_id, regions, records, lines, color, stroke=None):
     """整泡按物理顺序引用子格补丁，按阅读顺序拼接已裁决的原文。"""
     whole = {
         "regionId": group_id,
         "kind": "bubble",
         **layout.text_layout(lines),
         "textColor": color,
+        **({"strokeColor": stroke} if stroke is not None else {}),
         "box": layout.box_union([region["box"] for region in regions]),
         "patch": None,
         "parts": [region["regionId"] for region in regions],
@@ -1368,7 +1387,7 @@ def _sample_split_text_color(original, origin, layout_mask, lines):
     boxes = [np.asarray(line["box"], np.int32) - [ux0, uy0] for line in lines]
     occupied = partition.box_mask((uh, uw), boxes)
     bg = fill.analyze_background(crop, layout_mask, occupied, bubble=True)
-    return fill.sample_text_color(
+    return fill.sample_text_style(
         crop,
         layout_mask,
         lines,
@@ -1377,7 +1396,7 @@ def _sample_split_text_color(original, origin, layout_mask, lines):
         mode=bg.mode,
         target=bg.target,
         opaque_only=bg.opaque_only,
-    )
+    )[0]
 
 
 def _split_region(previous, output, page_id, original, region, children):
@@ -1415,6 +1434,11 @@ def _split_region(previous, output, page_id, original, region, children):
             **layout.layout_fields(child),
             "textColor": _sample_split_text_color(
                 original, origin, child_area, child["lines"]
+            ),
+            **(
+                {"strokeColor": region["strokeColor"]}
+                if "strokeColor" in region
+                else {}
             ),
             "box": [x + bx, y + by, bw, bh],
             "patch": _write_patch(
@@ -1495,8 +1519,9 @@ def _repartition_page(page, args, root, output, previous):
     if len(records) > 1:
         lines = [line for c in candidates for line in c["lines"]]
         color = regions[group_id]["textColor"]
+        stroke = regions[group_id].get("strokeColor")
         whole, record = _whole_bubble(
-            page_id, group_id, page["regions"], records, lines, color
+            page_id, group_id, page["regions"], records, lines, color, stroke
         )
         page["regions"].append(whole)
         records.append(record)
@@ -1812,6 +1837,11 @@ def _write_text_layout(root, job, maximum_bytes):
                 "kind": region["kind"],
                 "size": [w, h],
                 "textColor": region["textColor"],
+                **(
+                    {"strokeColor": region["strokeColor"]}
+                    if "strokeColor" in region
+                    else {}
+                ),
                 "distance": _distance_field(crop),
             }
         )
@@ -2054,7 +2084,7 @@ def _sample_manual_text_color(original, mask):
         _crop_mask_context(original, mask)
     )
     rect_pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
-    return fill.sample_text_color(
+    return fill.sample_text_style(
         image,
         local_mask | ring,
         [{"box": rect_pts, "coreBox": rect_pts}],
@@ -2063,7 +2093,7 @@ def _sample_manual_text_color(original, mask):
         mode=mode,
         target=target,
         opaque_only=opaque_only,
-    )
+    )[0]
 
 
 def _apply_mask_edit(mask, poly_mask, mode, label, region_id):

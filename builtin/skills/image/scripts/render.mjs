@@ -152,7 +152,7 @@ export async function render({
       originals: 0, // 保持原图的区域数（主动保留加失败回退）。
       failures: 0, // 带失败 `reason` 的区域数。
       smallFontCount: 0, // 实绘字号不大于低字号门槛（12）的区域数。
-      extremeSmallFontCount: 0, // 命中极低字号硬门槛（<= 8 或相对中位数骤降）的区域数。
+      extremeSmallFontCount: 0, // 命中极低字号硬门槛（<= 8、相对同页上四分位或原图字号骤降）的区域数。
     };
     for (const { entries } of files) {
       const extremeIds = find_extreme_small_font_ids(entries);
@@ -217,6 +217,8 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch, previews },
       regionId,
       row: rows.get(page.pageId + "/" + regionId),
       kind: region.kind,
+      box: region.box,
+      ...(region.sourceFontSize !== undefined && { sourceFontSize: region.sourceFontSize }),
       output: "original",
     };
     entries.push(entry);

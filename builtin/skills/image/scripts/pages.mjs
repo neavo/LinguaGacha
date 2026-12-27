@@ -15,6 +15,13 @@ import {
 } from "@lg/image";
 import { pixels, run_with_webgpu_fallback } from "./inference.mjs";
 
+const BUBBLE_PART_PATTERN = /^(.+)-(?:\d+|qa-[a-f0-9]{12})$/u; // 连体气泡子格编号格式（兼容扫描分格与 QA 重分格，与 `helper.py` 命名一致）。
+
+/** 从连体气泡子格编号提取所属气泡组前缀，非子格返回 `null`。 */
+export function bubble_part_group(regionId) {
+  return typeof regionId === "string" ? (BUBBLE_PART_PATTERN.exec(regionId)?.[1] ?? null) : null;
+}
+
 /** 回填与 QA 都按资产路径和包内行号关联工程快照，行号只在所属资产内唯一。 */
 export function index_project_items(items, assets) {
   if (!Array.isArray(items))
@@ -355,11 +362,18 @@ function update_image_regions(directory, updates, label, apply) {
   return { directory: resolved, updated: updates.length };
 }
 
-/** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单。 */
+/** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单；未指定新描边色时清除旧实测描边回退自动反色。 */
 export function set_image_text_colors(directory, textColors) {
-  return update_image_regions(directory, textColors, "text colors", (region, { textColor }) => {
-    region.textColor = textColor;
-  });
+  return update_image_regions(
+    directory,
+    textColors,
+    "text colors",
+    (region, { textColor, strokeColor }) => {
+      region.textColor = textColor;
+      if (strokeColor === undefined || strokeColor === null) delete region.strokeColor;
+      else region.strokeColor = strokeColor;
+    },
+  );
 }
 
 /** 先核对整批旋转角目标与范围契约，再一次保存清单。传 0 或 null 清除旋转归正。 */

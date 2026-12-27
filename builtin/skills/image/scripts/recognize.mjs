@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { index_project_items, publish_directory } from "./pages.mjs";
+import { bubble_part_group, index_project_items, publish_directory } from "./pages.mjs";
 
 import {
   read_image_package_manifest,
@@ -13,6 +13,12 @@ import { JsonTool } from "@lg/utils/json";
 const SESSION_FILE = "session.json"; // 单页并发识图会话元数据。
 const PROBE_MIN_REQUESTS = 5; // 候选页数超过 4 页时拆分 1 页探针清单，提前拦截纯文本模型或拒图通道。
 const DETAIL_MAX_CHARS = 200; // 异常详情最大摘要长度。
+// 双向字数密度守门常量：拦截误检微型假框被幻觉塞入长文，以及多行无框大区串框/整段漏字。
+const OVERCROWD_MIN_UNITS = 12; // 触发过挤拦截的最低等效全角字数，放过单字标点与短拟声词。
+const OVERCROWD_MAX_RATIO = 3.0; // 等效字数相对几何估算字数的上限倍率。
+const SPARSE_MIN_ESTIMATED = 30; // 触发无框过空拦截的最低几何估算字数。
+const SPARSE_MIN_RATIO = 0.2; // 无框大区等效字数相对估算字数的下限比例。
+const WHITESPACE_CHAR_UNIT = 0.4; // 连续词间空白按间距计入等效字数，防英文大字标题触发过空误报。
 
 /** 判断值是否为普通键值对象（排除 null 与数组）。 */
 const is_record = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -68,6 +74,80 @@ function preserves_paragraphs(region) {
   return Boolean(region.dense) || (region.kind === "unframed" && (region.lineCount ?? 0) >= 2);
 }
 
+/** 估算文本等效全角字符数（中日韩全角计 1，半角/拉丁计 0.5，连续词间空白计 0.4，忽略换行），用于跨语种密度守门。 */
+function effective_char_units(text) {
+  let units = 0; // 累计等效全角字数。
+  let inSpace = false; // 折叠连续词间空白，避免多空格虚增密度。
+  for (const ch of text.trim()) {
+    if (ch === "\n" || ch === "\r") {
+      inSpace = false;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (!inSpace) {
+        units += WHITESPACE_CHAR_UNIT;
+        inSpace = true;
+      }
+      continue;
+    }
+    inSpace = false;
+    const code = ch.codePointAt(0); // 韩文音节跨行需补空格故不在 is_cjk_join_char 中，但排版仍占全角宽。
+    units += is_cjk_join_char(ch) || (code >= 0xac00 && code <= 0xd7af) ? 1 : 0.5;
+  }
+  return units;
+}
+
+/** 检查同组连体气泡子格是否出现部分有字、部分判空（典型为模型违规跨格合并）。 */
+function find_partial_empty_bubbles(page, kept) {
+  const groups = new Map(); // 气泡组前缀 -> `{ keptNums, emptyNums }`。
+  for (const region of page.regions) {
+    if (region.kind !== "bubble") continue;
+    const groupId = bubble_part_group(region.regionId);
+    if (!groupId) continue;
+    let state = groups.get(groupId);
+    if (!state) {
+      state = { keptNums: [], emptyNums: [] };
+      groups.set(groupId, state);
+    }
+    if (kept.has(region.regionId)) state.keptNums.push(`#${region.num}`);
+    else state.emptyNums.push(`#${region.num}`);
+  }
+  const anomalies = []; // 触发部分判空的连体气泡组摘要。
+  for (const [groupId, { keptNums, emptyNums }] of groups) {
+    if (keptNums.length > 0 && emptyNums.length > 0) {
+      anomalies.push(`${groupId} (${keptNums.join(",")} kept, ${emptyNums.join(",")} empty)`);
+    }
+  }
+  return anomalies;
+}
+
+/** 检查单页识字结果是否存在明显物理失衡（微型框塞入长段或无框大区整段漏字/串框）。 */
+function find_density_anomalies(page, kept) {
+  const anomalies = []; // 命中过挤或过空守门的区域摘要。
+  for (const region of page.regions) {
+    const estimated = region.estimatedChars; // 扫描期按文字核长宽比估算的等效全角字数。
+    if (typeof estimated !== "number" || estimated <= 0) continue;
+    const picked = kept.get(region.regionId);
+    if (!picked) continue;
+    const units = effective_char_units(picked.src); // 识得原文的等效全角字数。
+    const ratio = units / estimated; // 实识字数相对几何估算字数的密度比。
+    if (units >= OVERCROWD_MIN_UNITS && ratio > OVERCROWD_MAX_RATIO) {
+      anomalies.push(
+        `#${region.num} overcrowded (${Math.round(units)} chars in ~${estimated}-char box)`,
+      );
+    } else if (
+      region.kind === "unframed" &&
+      estimated >= SPARSE_MIN_ESTIMATED &&
+      ratio < SPARSE_MIN_RATIO
+    ) {
+      anomalies.push(
+        `#${region.num} sparse (${Math.round(units)} chars in ~${estimated}-char box)`,
+      );
+    }
+  }
+  return anomalies;
+}
+
 /** 压缩空白并截断原始文本，便于主代理定位单页失败原因。 */
 function summarize_detail(text) {
   if (typeof text !== "string") return null;
@@ -106,7 +186,7 @@ function build_system_prompt({ targetLanguage, context }) {
     "1. **有字全翻**：不区分蓝橙栏、不判断是否需要翻译；只要切片内存在清晰可读文字（对白、旁白、独白、拟声词、招牌、标题、短信、页码、边栏等），一律输出 `src` 与 `dst`。",
     '2. **无字标空**：仅当切片内全是画稿线条、草丛、手部/人物图案、阴影、网点或孤立噪点、**没有明确字符**时输出 `{"id":编号,"empty":true}`；严禁把线条或图案臆想为假名、字母、拟声词或标点。',
     "3. **连体独立**：连体气泡已拆为多个相邻编号时，各编号仅转写并翻译本切片内可见文字，严禁抄入相邻切片或跨框合并。",
-    "4. **转写（`src`）**：按阅读顺序转写，保留原文字体系、浊点/小假名、标点与星号；省去常规振假名，仅词义不同的创意注音写为 `主体(读音)`。",
+    "4. **转写（`src`）**：按阅读顺序转写，保留原文字体系、浊点/小假名、标点与星号；一律省去振假名，不改写为括号注音（创意注音表意不同时在 `dst` 按实际语义自然翻出）。",
     `5. **预译（\`dst\`）**：忠实原意与口吻，含粗俗、露骨或过激描写亦如实直译，不回避或淡化；拟声词与短标识给出简明自然的${target}对应词；只写最终译文，不加括号注释或自我修正；省略号统一 \`……\`，句末无句逗号不补。`,
     "6. **换行约定**：同一段内连续输出，不按原图视觉折行插入换行；仅当切片内存在明显段落空隙、换人说话或独立条目换行时，在 `src` 与 `dst` 对应处用空行 `\\n\\n` 分隔。",
     "",
@@ -131,11 +211,14 @@ function format_page_prompt(page) {
 }
 
 /** 按会话目录布局生成 `batch_llm_request` 清单 JSON。 */
-function format_manifest(ids) {
+function format_manifest(ids, inputFiles = null) {
   return JSON.stringify(
     {
       format: "messages",
-      requests: ids.map((id) => ({ id, input_file: `../inputs/${id}.json` })),
+      requests: ids.map((id) => ({
+        id,
+        input_file: inputFiles?.get(id) ?? `../inputs/${id}.json`,
+      })),
     },
     null,
     2,
@@ -357,7 +440,41 @@ async function parse_page_jsonl(text, page) {
       detail: `missing ${missing.slice(0, 8).join(", ")}`,
     };
   }
+  const partialBubbles = find_partial_empty_bubbles(page, kept);
+  if (partialBubbles.length > 0) {
+    return {
+      ok: false,
+      reason: "partial_empty_bubble",
+      detail: partialBubbles.slice(0, 4).join("; "),
+    };
+  }
+  const anomalies = find_density_anomalies(page, kept);
+  if (anomalies.length > 0) {
+    return {
+      ok: false,
+      reason: "density_anomaly",
+      detail: anomalies.slice(0, 4).join("; "),
+    };
+  }
   return { ok: true, kept };
+}
+
+/** 为可自纠的识图拦截生成定向复核提示，减少同页重复踩坑。 */
+function build_retry_notice(failed) {
+  if (!failed.detail) return null;
+  if (failed.reason === "partial_empty_bubble") {
+    return [
+      `[复核警告] 连体气泡子格出现部分判空：${failed.detail}。`,
+      "同一连体气泡的相邻编号切片须各自独立转写并翻译本切片内可见文字，严禁将多格合写进其中一格而把其余子格标为 empty；请逐格核对对应 CROPS 高清切片并补全。",
+    ].join("\n");
+  }
+  if (failed.reason === "density_anomaly") {
+    return [
+      `[复核警告] 上次识别存在严重字数与框体尺寸失衡：${failed.detail}。`,
+      '请严格对照每个编号对应的 CROPS 高清切片独立逐框重新核对：无字画稿/衣物/背景误检小框务必输出 {"id":编号,"empty":true}，长段正文须如实完整转写至对应大框，严禁跨框串文或将相邻段落硬塞入小框。',
+    ].join("\n");
+  }
+  return null;
 }
 
 /** 按索引读取一页。损坏的结果只影响本页，保留可用于排查的错误摘要。 */
@@ -392,10 +509,20 @@ export async function collectRecognize(sessionDir, resultFiles) {
   const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
   if (!Array.isArray(files)) throw new Error("Expected result file path or array of paths");
 
+  // 合并会话已记录的历史结果文件（仅保留仍存在的路径），避免跨步调用漏传探针或前序结果导致重跑已过页。
+  const savedFiles = Array.isArray(session.resultFiles) ? session.resultFiles : []; // 会话已持久化的原始路径清单。
+  const priorFiles = savedFiles.filter((file) => typeof file === "string" && existsSync(file)); // 仍存在的历史结果文件。
+  const mergedFiles = []; // 去重后的全量待聚合结果索引路径。
+  const seenFiles = new Set(); // 按绝对路径去重。
+  for (const file of [...priorFiles, ...files.map((item) => path.resolve(item))]) {
+    if (seenFiles.has(file)) continue;
+    seenFiles.add(file);
+    mergedFiles.push(file);
+  }
+
   const pageById = new Map(pages.map((page) => [page.requestId, page])); // `requestId` 到页元数据的索引。
   const states = new Map(); // 已校验成功的页面不再被旧失败覆盖。
-  for (const file of files) {
-    const indexPath = path.resolve(file);
+  for (const indexPath of mergedFiles) {
     const index = JSON.parse(readFileSync(indexPath, "utf8"));
     const indexDir = path.dirname(indexPath);
     if (!Array.isArray(index?.requests)) {
@@ -406,6 +533,14 @@ export async function collectRecognize(sessionDir, resultFiles) {
       if (!page || states.get(item.id)?.ok) continue;
       states.set(item.id, await read_page_result(page, item, indexDir));
     }
+  }
+  // 全部结果索引合法读取后才持久化累积列表，避免非法路径污染会话元数据，同时清理已失效旧路径。
+  if (
+    mergedFiles.length !== savedFiles.length ||
+    mergedFiles.some((file, index) => file !== savedFiles[index])
+  ) {
+    session.resultFiles = mergedFiles;
+    writeFileSync(sessionPath, JSON.stringify(session, null, 2));
   }
 
   const noImage = [...states.values()].some((state) => state.noImage); // 任一页声明拒图即中止。
@@ -456,8 +591,33 @@ export async function collectRecognize(sessionDir, resultFiles) {
 
   let retryFile = null;
   if (!noImage && failedPages.length > 0) {
-    retryFile = path.join(dir, "manifests", `retry-${randomUUID()}.json`);
-    writeFileSync(retryFile, format_manifest(failedPages.map((page) => page.requestId)));
+    const retryTag = randomUUID();
+    const retryInputs = new Map(); // 可自纠异常页附带定向复核提示的新请求文件相对路径。
+    for (const failed of failedPages) {
+      const notice = build_retry_notice(failed);
+      if (!notice) continue;
+      const basePath = path.join(dir, "inputs", `${failed.requestId}.json`);
+      if (!existsSync(basePath)) continue;
+      const payload = JSON.parse(readFileSync(basePath, "utf8"));
+      const userMsg = payload?.messages?.find((msg) => msg?.role === "user");
+      if (Array.isArray(userMsg?.content)) {
+        userMsg.content.push({ type: "text", text: notice });
+        const rel = `../inputs/${failed.requestId}.retry-${retryTag}.json`;
+        writeFileSync(
+          path.join(dir, "inputs", `${failed.requestId}.retry-${retryTag}.json`),
+          JSON.stringify(payload),
+        );
+        retryInputs.set(failed.requestId, rel);
+      }
+    }
+    retryFile = path.join(dir, "manifests", `retry-${retryTag}.json`);
+    writeFileSync(
+      retryFile,
+      format_manifest(
+        failedPages.map((page) => page.requestId),
+        retryInputs,
+      ),
+    );
   }
 
   return {
