@@ -104,10 +104,10 @@ export const IMAGE_RESOURCES = Object.freeze({
     ],
   },
   text_mask: {
-    file: "lg_text_mask_onnx/model.onnx",
+    file: "lg_text_mask_20261227_onnx/model.onnx",
     urls: [
-      "https://modelscope.cn/models/neavo7/LGTextMask-ONNX/resolve/master/model.onnx",
-      "https://huggingface.co/neavo/LGTextMask-ONNX/resolve/main/model.onnx",
+      "https://modelscope.cn/models/neavo7/LGTextMask-20261227-ONNX/resolve/master/model.onnx",
+      "https://huggingface.co/neavo/LGTextMask-20261227-ONNX/resolve/main/model.onnx",
     ],
   },
 });

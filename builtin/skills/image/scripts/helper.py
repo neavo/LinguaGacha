@@ -43,6 +43,7 @@ INSPECT_PREVIEW_EDGE = 1600  # inspect_bubble_group 与 inspect_page 的默认�
 QA_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
 PAGE_MAX_PIXELS = 100_000_000  # 与 src/shared/image-package.ts 的单页像素预算一致。
 Image.MAX_IMAGE_PIXELS = PAGE_MAX_PIXELS
+# 支持解码与写出的静态光栅扩展名及对应 Pillow 格式名。
 SOURCE_FORMATS = {
     ".png": "PNG",
     ".jpg": "JPEG",
@@ -52,6 +53,7 @@ SOURCE_FORMATS = {
     ".avif": "AVIF",
     ".gif": "GIF",
 }
+# EXIF Orientation 标签到 Pillow 旋正变换的映射。
 EXIF_ORIENTATION_TRANSPOSE = {
     2: Image.Transpose.FLIP_LEFT_RIGHT,
     3: Image.Transpose.ROTATE_180,
@@ -67,6 +69,7 @@ INSPECT_NORM_SCALE = 1000  # 刻度定位参考图与手工多边形共用的归
 INSPECT_GRID_MAJOR = 100  # 刻度参考图主网格间距（归一化单位）。
 INSPECT_GRID_MINOR = 50  # 刻度参考图辅助网格间距（归一化单位）。
 STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
+BUBBLE_OVERFLOW_RADIUS = 4  # 气泡字框外探半径，触及泡外才交由 LaMa 补擦越界笔画。
 BUBBLE_OVERMASK_RATIO = 0.85  # 笔画占比过高时，模型可能误选了泡底或光晕。
 PARTIAL_BUBBLE_CONTAIN_RATIO = (
     0.90  # 早到小框几乎完全落入后续大框的面积占比门槛，用于识别半截重复残框。
@@ -790,14 +793,15 @@ def _protect_riding_unframed(
         boxes = np.asarray(
             [line["box"] for line in candidate["lines"]], np.int32
         ) - np.asarray(origin, np.int32)
-        strokes = repair.text_mask(
+        segmented = repair.text_mask(
             inference[window],
             boxes,
             lambda tensor: runtime.submit("text_mask", tensor).result(),
         )
+        strokes = segmented.erase_in(inference[window].shape[:2])
         if reserved_ids is None:
-            candidate["strokes"] = (
-                strokes  # 缓存原始分割结果，供常规路径自身 _plan_group 复用。
+            candidate["segmented"] = (
+                segmented  # 缓存紧凑三通道分割结果，供常规路径自身 _plan_group 复用。
             )
 
         # 先清气泡 OCR 框阻断笔画沿黑框桥接到气泡内文字，再仅保留与自身文字核连通分量。
@@ -968,8 +972,8 @@ def _plan_group(ctx, candidates, available):
 
     bubbles = ctx.bubbles[window]
 
-    def segment(candidate, *, overflow_only=False):
-        """整面填色的气泡只需分割可能越界的笔画。"""
+    def segment(candidate):
+        """统一走三通道 LGTextMask，一次推理同时拿齐消字、字芯与描边概率图。"""
         boxes = np.asarray(
             [line["box"] for line in candidate["lines"]], np.int32
         ) - np.asarray(origin, np.int32)
@@ -977,21 +981,22 @@ def _plan_group(ctx, candidates, available):
             ctx.inference[window],
             boxes,
             lambda tensor: ctx.runtime.submit("text_mask", tensor).result(),
-            bubbles=bubbles if overflow_only else None,
+            large_dilate=not bubble,
         )
 
     def protected(index):
         """泡外补擦和无框消字都要避开气泡与其他区域的文字核。"""
         return bubbles | ((owners != 0) & (owners != index))
 
-    masks = {}  # 按物理区域保存参与背景判定的笔画，生成补丁时复用。
+    segmented_map = {}  # 按物理区域保存三通道分割结果，供消字与取色共享。
+    masks = {}  # 按物理区域保存已扣让保护区的消字笔画掩码。
     bg_selection = selection
     # 只有气泡会拆成子格。无框背景采样仅取紧贴 OCR 框外环，避免大外扩排版区带入远端画稿。
     if not bubble:
         index = candidates[0]["index"]
-        strokes = candidates[0].pop("strokes", None)
-        if strokes is None:
-            strokes = segment(candidates[0])
+        segmented = candidates[0].pop("segmented", None) or segment(candidates[0])
+        segmented_map[index] = segmented
+        strokes = segmented.erase_in(selection.shape)
         foreign = protected(index)
         strokes[foreign] = 0
         occupied = occupied | strokes  # 保留整页占位图供邻组使用。
@@ -1013,27 +1018,31 @@ def _plan_group(ctx, candidates, available):
 
     bg = fill.analyze_background(image, bg_selection, occupied, bubble=bubble)
     group_strokes = None
-    if bubble and bg.mode == "complex":
-        # 只统计已选子格的可写区，避免重分格中的未选子格稀释笔画占比。
-        selected = np.zeros_like(selection, bool)
-        group_strokes = np.zeros_like(selection)
-        for candidate, _, area in blocks:
-            index = candidate["index"]
-            strokes = segment(candidate)
-            strokes[(area == 0) & protected(index)] = 0
-            masks[index] = strokes
-            group_strokes |= strokes
-            selected |= area > 0
-        if bg.opaque_only:
-            selected &= image[:, :, 3] == 255
-        inside = group_strokes[selected]
-        if inside.size and np.mean(inside > 0) >= BUBBLE_OVERMASK_RATIO:
-            # 模型误选整泡时不再信任泡外响应，仅允许在本子格内交由 LaMa 修复。
+    if bubble:
+        # 全气泡统一跑三通道 LGTextMask，既供每格像素级取色，也供复杂底复判与泡外补擦复用。
+        for candidate, _, _ in blocks:
+            segmented_map[candidate["index"]] = segment(candidate)
+        if bg.mode == "complex":
+            # 只统计已选子格的可写区，避免重分格中的未选子格稀释笔画占比。
+            selected = np.zeros_like(selection, bool)
+            group_strokes = np.zeros_like(selection)
             for candidate, _, area in blocks:
-                masks[candidate["index"]] &= area
-        elif inside.size:
-            # 满字气泡的 OCR 框可能遮住全部底色，改用笔画间隙复判。
-            bg = fill.analyze_background(image, selected, group_strokes, bubble=True)
+                index = candidate["index"]
+                strokes = segmented_map[index].erase_in(selection.shape)
+                strokes[(area == 0) & protected(index)] = 0
+                masks[index] = strokes
+                group_strokes |= strokes
+                selected |= area > 0
+            if bg.opaque_only:
+                selected &= image[:, :, 3] == 255
+            inside = group_strokes[selected]
+            if inside.size and np.mean(inside > 0) >= BUBBLE_OVERMASK_RATIO:
+                # 模型误选整泡时不再信任泡外响应，仅允许在本子格内交由 LaMa 修复。
+                for candidate, _, area in blocks:
+                    masks[candidate["index"]] &= area
+            elif inside.size:
+                # 满字气泡的 OCR 框可能遮住全部底色，改用笔画间隙复判。
+                bg = fill.analyze_background(image, selected, group_strokes, bubble=True)
 
     mode, target, opaque_only = bg.mode, bg.target, bg.opaque_only
     opaque = image[:, :, 3] == 255 if opaque_only else None
@@ -1051,18 +1060,15 @@ def _plan_group(ctx, candidates, available):
     )
     entries = []  # 按组内阅读顺序返回区域清单、原文和裁好的排版区。
 
-    def text_style(area, lines, strokes):
-        """子格与整泡共享背景判定，各自在排版区内复用消字笔画取色。"""
+    def text_style(core_prob, stroke_prob, sample_region, sub_window=None):
+        """子格与整泡统一由三通道 LGTextMask 概率图提取字芯与实色描边。"""
         text, stroke = fill.sample_text_style(
-            image,
-            area,
-            lines,
-            origin,
-            occupied,
-            mode=mode,
+            image if sub_window is None else image[sub_window],
+            core_prob,
+            stroke_prob,
+            region=sample_region,
             target=target,
             opaque_only=opaque_only,
-            strokes=strokes,
         )
         return _text_colors(text, stroke)
 
@@ -1073,12 +1079,17 @@ def _plan_group(ctx, candidates, available):
         if not np.any(local):
             raise ValueError(f"No writable text pixels in {rid}")
         bx, by, bw, bh = cv2.boundingRect(area)
+        segmented = segmented_map[index]
+        sw = segmented.window  # 仅在子格紧凑裁窗内取色与越界探测，避免扫描整组空白像素。
         strokes = masks.get(index)
+        # 避开其他区域文字核，同时不裁伤气泡内缩边或骑泡越界笔画的描边。
+        sub_owners = owners[sw]
+        sample_region = ~((sub_owners != 0) & (sub_owners != index))
         region = {
             "regionId": rid,
             "kind": candidate["kind"],
             **layout.layout_fields(candidate),
-            **text_style(area, lines, strokes),
+            **text_style(segmented.core, segmented.stroke, sample_region, sw),
             "box": [left + bx, top + by, bw, bh],
             "patch": None,
         }
@@ -1108,7 +1119,15 @@ def _plan_group(ctx, candidates, available):
 
         if plan.whole_fill:
             if strokes is None:
-                strokes = segment(candidate, overflow_only=True)
+                # 仅当 OCR 框外扩 BUBBLE_OVERFLOW_RADIUS 触及泡外才补擦，防止误擦邻近线稿。
+                box_offset = np.array([left + sw[1].start, top + sw[0].start], np.int32)
+                own_boxes = partition.box_mask(
+                    segmented.erase.shape,
+                    [np.asarray(line["box"], np.int32) - box_offset for line in lines],
+                )
+                edge = cv2.dilate(own_boxes, fill.ellipse(BUBBLE_OVERFLOW_RADIUS))
+                if np.any((edge > 0) & ~bubbles[sw]):
+                    strokes = segmented.erase_in(selection.shape)
             if strokes is not None:
                 strokes[protected(index)] = 0  # 泡内直接填充，LaMa 只补越界笔画。
         elif not bubble and mode == "solid":
@@ -1146,9 +1165,20 @@ def _plan_group(ctx, candidates, available):
                 plan.add(region, index, lines, lama=strokes)
 
     if bubble and len(blocks) == len(candidates) > 1:
-        # 整泡复用子格的物理补丁与排版区，只补充合并后的文字和版式。
+        # 整泡复用子格的物理补丁与紧凑三通道概率图，只补充合并后的文字和版式。
         lines = [line for candidate in candidates for line in candidate["lines"]]
-        colors = text_style(selection, lines, group_strokes)
+        group_core = np.zeros(selection.shape, np.float32)  # 合并全部子格字芯概率图。
+        group_stroke = np.zeros(selection.shape, np.float32)  # 合并全部子格描边概率图。
+        for c, _, _ in blocks:
+            seg = segmented_map[c["index"]]
+            np.maximum(group_core[seg.window], seg.core, out=group_core[seg.window])
+            np.maximum(
+                group_stroke[seg.window], seg.stroke, out=group_stroke[seg.window]
+            )
+        group_indices = [c["index"] for c, _, _ in blocks]
+        # 与子格保持同一口径：仅避让非本组文字核，不按内缩 selection 裁伤贴边描边。
+        whole_region = ~((owners != 0) & ~np.isin(owners, group_indices))
+        colors = text_style(group_core, group_stroke, whole_region)
         regions, records, _ = zip(*entries)
         whole, record = _whole_bubble(
             ctx.page_id, candidates[0]["group"], regions, records, lines, colors
@@ -1375,27 +1405,42 @@ def _split_owners(origin, groups, mask):
     return owners
 
 
-def _sample_split_text_color(original, origin, layout_mask, lines):
-    """在纯拆分所得局部窗口上采样新子格的原文文字颜色。"""
+def _sample_split_text_style(
+    original, inference, origin, layout_mask, lines, sibling_lines, runtime
+):
+    """在纯拆分所得子格上复用三通道 LGTextMask 提取字芯与实色描边，并避让兄弟子格文字核。"""
     ux0, uy0 = origin
     uh, uw = layout_mask.shape
     crop = original[uy0 : uy0 + uh, ux0 : ux0 + uw]
-    boxes = [np.asarray(line["box"], np.int32) - [ux0, uy0] for line in lines]
-    occupied = partition.box_mask((uh, uw), boxes)
-    bg = fill.analyze_background(crop, layout_mask, occupied, bubble=True)
+    boxes = np.asarray([line["box"] for line in lines], np.int32)
+    occupied = partition.box_mask((uh, uw), boxes - [ux0, uy0])
+    # 仅取代表底色亮度（空字芯兜底）与实底透明判定，跳过昂贵的腹地与 1D 渐变拟合。
+    bg = fill.analyze_background(crop, layout_mask, occupied, bubble=False)
+    segmented = repair.text_mask(
+        inference,
+        boxes,
+        lambda tensor: runtime.submit("text_mask", tensor).result(),
+        large_dilate=False,
+    )
+    sample_region = None
+    if sibling_lines:
+        sw = segmented.window
+        # 避开同旧泡拆出的兄弟子格文字核，防止异色紧邻子格互相串色。
+        sibling_core = partition.core_mask(
+            segmented.core.shape, sibling_lines, (sw[1].start, sw[0].start)
+        )
+        sample_region = sibling_core == 0
     return fill.sample_text_style(
-        crop,
-        layout_mask,
-        lines,
-        origin,
-        occupied,
-        mode=bg.mode,
+        original[segmented.window],
+        segmented.core,
+        segmented.stroke,
+        region=sample_region,
         target=bg.target,
         opaque_only=bg.opaque_only,
-    )[0]
+    )
 
 
-def _split_region(previous, output, page_id, original, region, children):
+def _split_region(previous, output, page_id, original, inference, region, children, runtime):
     """在排版区与补丁的联合窗口内只分配一次像素，保留排版区外的补擦。"""
     patch = region["patch"]
     x, y, w, h = layout.box_union([region["box"], patch["box"]])
@@ -1424,13 +1469,26 @@ def _split_region(previous, output, page_id, original, region, children):
             child_area[by : by + bh, bx : bx + bw],
             parameters=_MASK_PNG_PARAMS,
         )
-        # 纯拆分不重跑笔画模型，子格重采字色并继承原区域已确认的描边。
-        color = _sample_split_text_color(original, origin, child_area, child["lines"])
+        sibling_lines = [
+            line
+            for other in children
+            if other is not child
+            for line in other["lines"]
+        ]  # 同旧泡内其余新子格的 OCR 行，供取色避让。
+        color, stroke = _sample_split_text_style(
+            original,
+            inference,
+            origin,
+            child_area,
+            child["lines"],
+            sibling_lines,
+            runtime,
+        )
         yield {
             "regionId": rid,
             "kind": "bubble",
             **layout.layout_fields(child),
-            **_text_colors(color, region.get("strokeColor")),
+            **_text_colors(color, stroke),
             "box": [x + bx, y + by, bw, bh],
             "patch": _write_patch(
                 output, page_id, rid, pixels, mine & (mask > 0), origin, child_area
@@ -1438,7 +1496,7 @@ def _split_region(previous, output, page_id, original, region, children):
         }
 
 
-def _repartition_page(page, args, root, output, previous):
+def _repartition_page(page, args, root, output, previous, runtime):
     """纯拆分只切现有材料。跨格重组、选区变化或待拆区域缺补丁时交给整组消字。"""
     target = args["repartition"]
     group_id = target["group"]
@@ -1477,7 +1535,7 @@ def _repartition_page(page, args, root, output, previous):
         return selected, None
 
     # 按旧物理顺序写入临时目录。任一子格失败时由调用方整体丢弃。
-    original = None
+    original = inference = None
     physical = []
     for rid, region in regions.items():
         if "parts" in region:
@@ -1499,8 +1557,11 @@ def _repartition_page(page, args, root, output, previous):
                 original, _ = load_source_image(
                     root / page["original"], orientation=page["orientation"]
                 )
+                inference, _ = _inference_view(original)
             physical.extend(
-                _split_region(previous, output, page_id, original, region, parts)
+                _split_region(
+                    previous, output, page_id, original, inference, region, parts, runtime
+                )
             )
 
     page["regions"] = physical
@@ -1587,7 +1648,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
     repairing = target is not None and target["pageId"] == page_id
     if repairing:
         previous = Path(args["previous"])
-        selected, records = _repartition_page(page, args, root, output, previous)
+        selected, records = _repartition_page(page, args, root, output, previous, runtime)
         if records is not None:
             page.pop("candidates")
             return records
@@ -2028,16 +2089,7 @@ def _crop_mask_context(original, mask):
     local_mask = mask[crop_slice]
     ring = cv2.dilate(local_mask, fill.ellipse(EDIT_RING_RADIUS)) & (local_mask == 0)
     bg = fill.analyze_background(image, local_mask | ring, local_mask)
-    return (
-        (x, y, w, h),
-        (left, top),
-        image,
-        local_mask,
-        ring,
-        bg.mode,
-        bg.target,
-        bg.opaque_only,
-    )
+    return (left, top), image, local_mask, bg
 
 
 def _erase_region_mask(
@@ -2046,51 +2098,55 @@ def _erase_region_mask(
     """在原图上按整块消字掩码生成无接缝补丁，自动分流纯色填充、透明清零、轮廓填补与 LaMa。"""
     if erase_mode not in ("auto", "contour"):
         raise ValueError(f"Unsupported erase mode: {erase_mode}")
-    _, origin, image, local_mask, _, mode, target, opaque_only = _crop_mask_context(
-        original, erase_mask
-    )
+    origin, image, local_mask, bg = _crop_mask_context(original, erase_mask)
     effective_mask = local_mask
-    if opaque_only:
+    if bg.opaque_only:
         effective_mask = np.where(image[:, :, 3] == 255, local_mask, 0)
         if not np.any(effective_mask):
             raise ValueError("No opaque pixels available to erase")
-    if erase_mode == "contour" and mode != "transparent":
+    if erase_mode == "contour" and bg.mode != "transparent":
         repaired = image.copy()
         sampled = fill.sample_ring_color(
-            image, effective_mask, local_mask, target, opaque_only=opaque_only
+            image, effective_mask, local_mask, bg.target, opaque_only=bg.opaque_only
         )
         repaired[effective_mask > 0] = sampled
-    elif mode == "complex":
+    elif bg.mode == "complex":
         repaired = _inpaint(
             image,
             inference,
             origin,
             effective_mask,
-            target,
+            bg.target,
             runtime,
             matte_bg=matte_bg,
         )
     else:
-        repaired = fill.render_fill(image, effective_mask, target)
-    return image, repaired, effective_mask, origin
+        repaired = fill.render_fill(image, effective_mask, bg.target)
+    return image, repaired, effective_mask, origin, bg
 
 
-def _sample_manual_text_color(original, mask):
-    """为手工新建区域采样原文文字主色，复用既有背景分析与描边剥离逻辑。"""
-    (x, y, w, h), origin, image, local_mask, ring, mode, target, opaque_only = (
-        _crop_mask_context(original, mask)
+def _sample_manual_text_style(original, inference, mask, bg, runtime):
+    """为手工新建区域复用三通道 LGTextMask 提取字芯与实色描边。"""
+    img_h, img_w = original.shape[:2]
+    # 用最小旋转外接矩形构造提示框，比轴对齐外接框更贴合倾斜多边形，避免框入周边无关文字。
+    box = np.rint(cv2.boxPoints(cv2.minAreaRect(cv2.findNonZero(mask)))).astype(
+        np.int32
     )
-    rect_pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+    box[:, 0] = np.clip(box[:, 0], 0, img_w - 1)
+    box[:, 1] = np.clip(box[:, 1], 0, img_h - 1)
+    segmented = repair.text_mask(
+        inference,
+        box[None],
+        lambda tensor: runtime.submit("text_mask", tensor).result(),
+    )
     return fill.sample_text_style(
-        image,
-        local_mask | ring,
-        [{"box": rect_pts, "coreBox": rect_pts}],
-        origin,
-        local_mask,
-        mode=mode,
-        target=target,
-        opaque_only=opaque_only,
-    )[0]
+        original[segmented.window],
+        segmented.core,
+        segmented.stroke,
+        region=mask[segmented.window],
+        target=bg.target,
+        opaque_only=bg.opaque_only,
+    )
 
 
 def _apply_mask_edit(mask, poly_mask, mode, label, region_id):
@@ -2290,7 +2346,7 @@ def edit_regions(args, runtime):
                     parameters=_MASK_PNG_PARAMS,
                 )
                 erase_mode = spec.get("erase", "auto")
-                crop_orig, repaired, eff_mask, origin = _erase_region_mask(
+                crop_orig, repaired, eff_mask, origin, bg = _erase_region_mask(
                     original, inference, mask, erase_mode, runtime, matte_bg=matte_bg
                 )
                 patch = _save_patch(
@@ -2304,8 +2360,14 @@ def edit_regions(args, runtime):
                     omit_unchanged=False,
                 )
                 text_color = spec.get("textColor")
+                stroke_color = spec.get("strokeColor")
+                # 仅未手动指定字色时自动采样；调用方显式传 `strokeColor` 时优先保留。
                 if text_color is None:
-                    text_color = _sample_manual_text_color(original, mask)
+                    text_color, auto_stroke = _sample_manual_text_style(
+                        original, inference, mask, bg, runtime
+                    )
+                    if stroke_color is None:
+                        stroke_color = auto_stroke
                 # 仅省略数值 0 / None，其余类型与 (-180, 180] 范围统一交由包契约校验。
                 angle = spec.get("angle")
                 if type(angle) in (int, float) and angle == 0:
@@ -2314,7 +2376,7 @@ def edit_regions(args, runtime):
                     "regionId": rid,
                     "kind": kind,
                     "direction": direction,
-                    "textColor": text_color,
+                    **_text_colors(text_color, stroke_color),
                     "box": [x, y, w, h],
                     "patch": patch,
                     **({"angle": angle} if angle is not None else {}),
@@ -2398,7 +2460,7 @@ def edit_regions(args, runtime):
                     )
 
                 if touched_erase or erase_mode is not None:
-                    crop_orig, repaired, eff_mask, origin = _erase_region_mask(
+                    crop_orig, repaired, eff_mask, origin, _ = _erase_region_mask(
                         original,
                         inference,
                         erase_mask,
@@ -2605,6 +2667,7 @@ def text_output(args, _runtime):
     _run_pages(pages, lambda job: _write_text_output(root, job, sheets))
 
 
+# 供 Node inference.mjs 经 stdin 分发的图像命令表。
 COMMANDS = {
     "scan": scan,
     "inspect_bubble_group": inspect_bubble_group,

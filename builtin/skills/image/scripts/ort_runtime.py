@@ -387,9 +387,9 @@ def _bubble(session, data):
 
 
 def _mask(session, data):
-    """分割模型直接接收 RGB 和提示掩码四通道。"""
+    """分割模型接收 RGB 与提示掩码四通道，输出消字、字芯与实色描边三通道概率图。"""
     mask = session.run(None, {session.get_inputs()[0].name: data})[0]
-    _check(mask, (1, 1, *data.shape[2:]), probability=True)
+    _check(mask, (1, 3, *data.shape[2:]), probability=True)
     return mask
 
 
@@ -408,4 +408,8 @@ INPUTS = {
     "text_mask": (4, 32),
     "inpaint": (4, 64),
 }
-PRIMARY = {"bubble": _bubble, "detection": _detect, "inpaint": _inpaint}
+PRIMARY = {
+    "bubble": _bubble,
+    "detection": _detect,
+    "inpaint": _inpaint,
+}  # 主通道（GPU 与多路 CPU 池）各模型键对应的推理函数。

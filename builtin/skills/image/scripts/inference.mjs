@@ -26,7 +26,7 @@ function python() {
  * 图片与媒体共用宿主 GPU 租约。只有进程退出或主动放弃 GPU 后才能归还租约。
  * 调整探测信号、降级条件或租约收尾时，须同步修改 `media/scripts/inference.mjs`。
  */
-const CLOSE_TIMEOUT_MS = 30_000;
+const CLOSE_TIMEOUT_MS = 30_000; // 关闭常驻 Python 推理进程的等待超时。
 const MAX_SHORT_EXIT_CODE = 0xffff; // 短退出码保留十进制，便于与 Python 的退出码对照。
 const GIB = 1024 ** 3; // 整机 RAM 分档门槛的字节换算单位。
 /**
@@ -41,7 +41,7 @@ const CPU_WORKER_TIERS = Object.freeze([
 const MODEL_REQUIREMENTS = Object.freeze({
   scan: ["bubble", "detection"],
   prepare: ["text_mask", "inpaint"],
-  edit_regions: ["inpaint"],
+  edit_regions: ["text_mask", "inpaint"],
 });
 
 let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
