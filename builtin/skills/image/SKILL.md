@@ -69,7 +69,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 
 本步不筛选译或不译：有字区域全部转写并预译，仅滤除无字画稿误检。调用 `batch_llm_request({ model_usage: 'batch_translation', thinking_downgrade: true, request_file })`：
 
-1. **探针与并发**：`session.probeFile !== null` 时先跑探针并调 `await image.collectRecognize('work/image/recognize', probeResultFile)` 预检；通过后再跑 `session.requestFile`，汇总全部 `result_file` 调 `collectRecognize`。
+1. **探针与并发**：`session.probeFile !== null` 时先跑探针并调 `await image.collectRecognize('work/image/recognize', probeResultFile)` 预检；通过后再跑 `session.requestFile`，将新 `result_file` 传入 `collectRecognize` 汇总（会话自动合并历史结果，传单个路径或路径数组均兼容）。
 2. **结果处置**：
    - `noImage === true`（纯文本模型或通道拒图）或用户停止：立即中止并如实报告。
    - `retryFile !== null`：用 `retryFile` 仅重跑失败页并追加重收（最多续跑 2 次）；仍失败的个别页按 `failedPages[].refFile` 与 `sheetFiles` 局部看图补齐或记因，不重跑成功页。
@@ -90,8 +90,8 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 
 |处置|文本职能与典型范围|
 |---|---|
-|应译（`PROCESSED`）|对白、独白、心声、旁白、导语、回忆、后记、低语与手写吐槽；章节/话数标题、时间地点说明、人物/设定简介、剧情梗概、卷间作者专栏；推进剧情或笑点的画面内可读文字（传单、信件、纸条、手机短信、屏幕新闻、关键名牌与告示）|
-|保留原图（`EXCLUDED`）|拟声/拟态/特效氛围字；与剧情无关的背景环境字（店招、包装、服饰、车身字等）；分镜外出版杂项（页边广告长栏、页码、整页制作人员/版权声明、水印、刊名）；画稿误检，以及消字明显损画的非核心字|
+|应译（`PROCESSED`）|对白、独白、心声、旁白、导语、回忆、后记、低语与手写吐槽；纯底或清晰印刷的章节/话数/作品标题、时间地点说明、人物/设定简介、剧情梗概、卷间作者专栏；推进剧情或笑点的画面内可读文字（传单、信件、纸条、手机短信、屏幕新闻、关键名牌与告示）|
+|保留原图（`EXCLUDED`）|拟声/拟态/特效氛围字，视觉主导的超大艺术字与手绘装饰字（尤其压复杂画稿或拆碎大字）；与剧情无关的背景环境字（店招、包装、服饰、车身字等）；分镜外出版杂项（页边广告长栏、页码、整页制作人员/版权声明、水印、刊名）；画稿误检，以及消字明显损画的非核心字|
 
 - **边界与阶段**：连贯成句、多行或成段正文（非出版广告/版权声明）均按应译处理；零星孤立短词难辨用途时留原图。纯文本审校不看原图、仅改文本证据确凿项，疑似 OCR 错读与无框最终启禁统一在「写回与验证」看图确认。
 - **换行与空格**：段内默认自动折行；多段无框正文用单 `\n` 分段（排版按原图段距留白），框内标题、宣传框或气泡需强制分列/空行拆组时可用 `\n` 或 `\n\n`；保留有效空格，不用空格代标点或换行；`PROCESSED` 空译文仅消字。
@@ -201,8 +201,8 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
 
 |检查项 / 画面观察|判定与一步解法|
 |---|---|
-|青细框（`EXCLUDED` 原图保留）|对照左图与预译 `src => dst`：属应译正文直接启用（预译准确只改 `status: "PROCESSED"`，有误再附完整 `dst`）；不译项直接省略|
-|连体气泡文本分布（必查）|① 已拆子格（`rXXXX-1/-2`）失衡、跨格串句或逆序 → **纯改 `itemUpdates`** 重分或对调各格 `dst`；<br>② 单泡误拆断句 → `mergeBubble`（附 `postTranslations`）；<br>③ 未拆连体泡多泡合排（全挤一泡、副泡留空）或格界有误 → 记 `unresolved` 重划格界（`splitBubble` 仅用于撤回已合整泡）|
+|青细框（`EXCLUDED` 原图保留）|按方位与 `srcFs` 对照左图确认内容与职能：仅当符合「内容取舍」的应译标准时启用（预译准确只改 `status: "PROCESSED"`，有误再附完整 `dst`）；看不清左图原字、属拟声/艺术装饰字或压复杂画稿的拆碎大字保持原图，**严禁仅凭 `compactText` 盲目启用**|
+|连体气泡文本分布（必查）|① 已拆子格（`rXXXX-1/-2`）失衡、跨格串句或逆序 → **纯改 `itemUpdates`** 重分或对调各格 `dst`；<br>② 单泡误拆断句 → `mergeBubble`（附 `postTranslations`）；<br>③ 未拆连体泡多泡合排（全挤一泡、副泡留空）、格界有误或标有 `ORPHAN_SPLIT` 且左图确缺子格 → 记 `unresolved` 重划格界（`splitBubble` 仅用于撤回已合整泡）|
 |已译区与相邻无框|对照左图修正明显 OCR 误读（专名、词义、引号偏差，直接经 `itemUpdates` 改 `dst`）；属不译项或消嵌明显损画的非核心无框设 `EXCLUDED` 还原原图；拆碎的相邻无框由主区填完整译文，被吸收邻区设 `PROCESSED` + `dst: ""`（仅消字）|
 |黄粗框 `translation_incomplete` / `EXTREME_SMALL`|缺译文补译或设 `EXCLUDED`；`EXTREME_SMALL` 删硬换行 `\n`、精简译文、查串框或设 `EXCLUDED`，**禁锁高字号试排**|
 |红粗框 `erase_failed` / `layout_no_fit`|`erase_failed` 非核心设 `EXCLUDED`，必译项用 `editRegions` 切 `erase: 'contour' \| 'auto'`；`layout_no_fit` 删硬换行、精简译文或排除误框（**禁锁字号试排**），仍不足再拆泡|
@@ -231,12 +231,12 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
 
 ### 修复资产（仅主代理）
 
-同资产按「分格 → 重擦 → 属性」依次用新目录与归档路径（成功更新 `preparedDir`）；末尾为 `repartitionAndPack` / `editRegions` 直接取其 `package`，其余调 `image.pack(preparedDir, archivePath)`，只提交最终归档。
+一律通过下列脚本入口修改，**禁止手改包内 JSON 或掩码文件**。同资产按「分格 → 重擦 → 属性」依次用新目录与归档路径（成功更新 `preparedDir`）；末尾为 `repartitionAndPack` / `editRegions` 直接取其 `package`，其余调 `image.pack(preparedDir, archivePath)`，只提交最终归档。
 
 - **分格切换与重划**：
   1. **合泡 / 撤回合泡**：单泡误拆调 `mergeBubble(preparedDir, { pageId, regionId })`，撤回已合整泡调 `splitBubble`（仅对含备用整泡的组返回 `status: 'prepared'`）。
   2. **未拆连体泡或格界重划**：用同次 `scanDir` 调 `inspectGroup(scanDir, { pageId, group }, previewPath)`；返回的 `lines[]` 含 `{ textBoxId, boxNorm }`（`0~1000` 归一化 `[x1, y1, x2, y2]`）。**左右/上下清晰分离的双联泡直接按 `boxNorm` 坐标簇分格，无需看图**；仅框交错难分时再 `ws.emitImage(previewPath)`。
-  3. 按阅读序构造 `parts`（`{ textBoxIds, translate?: true, message? }`；每格非空、每 `textBoxId` 恰出现一次、注音随正文、新/重组子格填非空 `message`），调 `repartitionAndPack(scanDir, { pageId, group, parts }, preparedDir, outDir, archivePath)`（缺 `scanDir` 见 [维护、精修与迁移指南](references/migration.md)）。
+  3. 按阅读序构造 `parts`（`{ textBoxIds, translate?: true, message? }`；每格非空、每 `textBoxId` 恰出现一次、注音随正文、新/重组子格填非空 `message`），调 `repartitionAndPack(scanDir, { pageId, group, parts }, preparedDir, outDir, archivePath)`（仅适用于 `bubble` 组；缺 `scanDir` 见 [维护、精修与迁移指南](references/migration.md)）。
 
 |动作|调用与约束|
 |---|---|
@@ -253,7 +253,10 @@ JSONL 每行对象字段（`reviewedPages` 必填，无记录的可选字段整�
    - `totalPages === 0`：直接核对最终 `report.json` 并交付。
    - `totalPages > 0`：仅对 `diff.pagesByAsset` 调 `render({ mode: 'qa', pageIds })` + `image.planQa`（保存至新计划路径如 `work/image/qa-recheck-plan.json`，不覆盖首轮计划），按「全册视觉 QA」派发子代理做 1 次定点复核并收拢。
 2. 定点复核无碍时直接复用 `deliverTargets`；需收口修正的完成合批提交（难修项设 `EXCLUDED` 止损），重取 `generateFiles()` 后**仅重渲受影响资产的整册 `deliver`**。
-3. 交付前确认成果来自最新快照的整册 `deliver`（非选页预览）、单双语与来源页一一对应，并核对最终 `report.json` 统计与各 `reason`（失败回退勿报成功）；中断按 `project-operation` 补齐，失败残留不作终稿。
+3. 交付前须逐项确认（中断按 `project-operation` 补齐，失败残留不作终稿）：
+   - 客观 `warnings` 已复核处置（误报留说明，不捏造译文迎合规则）；
+   - 成果来自最新快照的整册 `deliver`（非选页预览），单双语与来源页一一对应；
+   - 核对最终 `report.json` 统计与各 `reason`（失败回退勿报成功）。
 
 # 交付说明
 

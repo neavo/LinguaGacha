@@ -411,6 +411,16 @@ def _pack_page_sheets(tiles):
         yield items
 
 
+def _estimate_chars(candidate):
+    """按各 OCR 行文字核长短边比估算等效全角字数，供识字阶段拦截跨框串文与假框塞长文。"""
+    total = 0.0  # 累计等效全角字数估计。
+    for line in candidate["lines"]:
+        width, height = layout.box_size(line["coreBox"])
+        short = max(4.0, min(width, height))  # 行短边字高下限，防极细噪点放大比值。
+        total += max(1.0, max(width, height) / short)
+    return max(1, int(round(total)))
+
+
 def build_page_preview(root: Path, page, image, bubble_masks):
     """为单页写出参考大图与高清切片图集，返回写入 `annotated/index.json` 的页条目。"""
     page_id = page["pageId"]
@@ -444,6 +454,7 @@ def build_page_preview(root: Path, page, image, bubble_masks):
             "kind": candidate["kind"],
             "direction": candidate["direction"],
             "lineCount": len(candidate["lines"]),
+            "estimatedChars": _estimate_chars(candidate),
             "dense": dense,
         }
         entry["regions"].append(region)

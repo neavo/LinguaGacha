@@ -15,7 +15,9 @@ export const IMAGE_TEXT_FIELDS = {
   kind: Type.Union([Type.Literal("bubble"), Type.Literal("unframed")]),
   direction: Type.Union([Type.Literal("horizontal-tb"), Type.Literal("vertical-rl")]),
   textColor: Type.Tuple([COLOR_CHANNEL, COLOR_CHANNEL, COLOR_CHANNEL]),
+  strokeColor: Type.Optional(Type.Tuple([COLOR_CHANNEL, COLOR_CHANNEL, COLOR_CHANNEL])), // 原图实测外描边 RGB，缺省按字色亮度自动反色。
   fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA),
+  sourceFontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA), // 原图正文估算字号（像素），供无框自动字号封顶防单行暴涨。
   angle: Type.Optional(Type.Number({ exclusiveMinimum: -180, maximum: 180 })), // 相对正立方向的顺时针度数。
   align: Type.Optional(Type.Literal("start")), // 横排默认居中，指定 `start` 时左对齐。竖排仍按列齐顶。
   lineHeight: Type.Optional(Type.Number({ minimum: 1.0, maximum: 2.5 })), // 原图段内行距倍率，缺省回退默认行距。

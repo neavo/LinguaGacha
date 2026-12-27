@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { index_project_items } from "./pages.mjs";
+import { bubble_part_group, index_project_items } from "./pages.mjs";
 
 const SHARD_TARGET_PAGES = 10; // 每组目标页数。
 const SHARD_MAX_PAGES = 15; // 单组页数上限；超出时资产内均分，相邻合并也不超过该值。
@@ -12,9 +12,16 @@ const BATCH_TEXT_MAX_BYTES = 14 * 1024; // 留足余量低于 `workspace_run` 16
 
 const SMALL_FONT_THRESHOLD = 12; // 渲染报告统计与新增低字号对比门槛。
 const EXTREME_SMALL_FONT_THRESHOLD = 8; // 绝对极低字号硬门槛，无论首轮是否存在都触发客观复核。
-const RELATIVE_SMALL_FONT_RATIO = 0.45; // 相对同页已译字号中位数的骤降比例门槛。
-const RELATIVE_SMALL_FONT_MAX = 14; // 相对骤降同时满足字号不高于该值，过滤大标题旁正常正文。
-const RELATIVE_SMALL_FONT_MIN_PEERS = 3; // 同页至少具备该数量已译绘字区时才计算中位数。
+const RELATIVE_SMALL_FONT_RATIO = 0.45; // 相对同页常规字号上四分位或原图字号的骤降比例门槛。
+const RELATIVE_SMALL_FONT_MAX = 14; // 相对同页常规字号骤降的字号上限，过滤大标题旁正常正文。
+const SOURCE_SMALL_FONT_MAX = 16; // 相对原图估算字号骤降时的实绘字号上限，拦截假框硬塞长文缩成蚂蚁字。
+const RELATIVE_SMALL_FONT_MIN_PEERS = 3; // 同页至少具备该数量已译绘字区时才计算同页基准。
+const LARGE_SOURCE_FONT_RATIO = 3.0; // 无框原字号达到同页常规基准 3 倍及以上时附注倍率，提醒核对超大艺术字且不误伤 2x 常规标题。
+const GRID_POSITIONS = [
+  ["左上", "中上", "右上"],
+  ["左中", "中央", "右中"],
+  ["左下", "中下", "右下"],
+]; // 九宫格中文方位标签，以极低字节为视觉 QA 提供定位锚点。
 
 const QA_SINGLE_REPAIR_ACTIONS = new Set(["splitBubble", "mergeBubble"]); // 参数为单对象的轻量改包动作。
 const QA_REPAIR_ACTIONS = new Set([
@@ -109,25 +116,28 @@ export function is_small_font_entry(entry) {
   );
 }
 
-/** 找出单页内命中极低字号硬门槛的区域编号集合（绝对 `<= 8` 或相对同页中位数骤降）。 */
+/** 找出单页内命中极低字号硬门槛的区域编号集合（绝对 `<= 8`、相对同页上四分位骤降，或相对原图字号骤降）。 */
 export function find_extreme_small_font_ids(entries) {
   const painted = (entries ?? []).filter(
     (entry) => entry?.output === "translated" && typeof entry.fontSize === "number",
-  ); // 同页实际绘字的条目，用于估算常规字号中位数。
-  let median = null; // 同页实绘字号中位数（样本不足时为 `null`）。
+  ); // 同页实际绘字的条目，用于估算常规字号上四分位基准（抵抗半页同时翻车污染中位数）。
+  let reference = null; // 同页实绘字号上四分位基准（样本不足时为 `null`）。
   if (painted.length >= RELATIVE_SMALL_FONT_MIN_PEERS) {
     const sorted = painted.map((entry) => entry.fontSize).sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    const p75Index = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.75));
+    reference = sorted[p75Index];
   }
   const flagged = new Set(); // 命中极低字号门槛的区域编号集合。
   for (const entry of painted) {
-    if (
-      entry.fontSize <= EXTREME_SMALL_FONT_THRESHOLD ||
-      (median !== null &&
-        entry.fontSize <= RELATIVE_SMALL_FONT_MAX &&
-        entry.fontSize < median * RELATIVE_SMALL_FONT_RATIO)
-    ) {
+    const dropFromPeers =
+      reference !== null &&
+      entry.fontSize <= RELATIVE_SMALL_FONT_MAX &&
+      entry.fontSize < reference * RELATIVE_SMALL_FONT_RATIO; // 相对同页 p75 基准骤降。
+    const dropFromSource =
+      typeof entry.sourceFontSize === "number" &&
+      entry.fontSize <= SOURCE_SMALL_FONT_MAX &&
+      entry.fontSize < entry.sourceFontSize * RELATIVE_SMALL_FONT_RATIO; // 相对原图估算字号骤降。
+    if (entry.fontSize <= EXTREME_SMALL_FONT_THRESHOLD || dropFromPeers || dropFromSource) {
       flagged.add(entry.regionId);
     }
   }
@@ -186,17 +196,74 @@ export function planQa(targets) {
   };
 }
 
-/** 单行保留完整页号、状态与极低字号告警，便于对照图片定位。 */
+/** 将区域外接框中心映射为九宫格中文方位，便于对照左图定位。 */
+function box_grid_position(box, width, height) {
+  if (!Array.isArray(box) || box.length !== 4 || !(width > 0) || !(height > 0)) return null;
+  const cx = (box[0] + box[2] * 0.5) / width; // 区域中心水平归一化坐标。
+  const cy = (box[1] + box[3] * 0.5) / height; // 区域中心垂直归一化坐标。
+  const col = cx < 1 / 3 ? 0 : cx < 2 / 3 ? 1 : 2;
+  const row = cy < 1 / 3 ? 0 : cy < 2 / 3 ? 1 : 2;
+  return GRID_POSITIONS[row][col];
+}
+
+/** 计算单页常规字号中位基准（采用中位数而非 p75 以免少数大标题抬高分母；无已译区时回退原图字号）。 */
+function page_reference_font_size(entries) {
+  const painted = (entries ?? [])
+    .filter((entry) => entry?.output === "translated" && typeof entry.fontSize === "number")
+    .map((entry) => entry.fontSize); // 同页已译实绘字号样本。
+  const samples =
+    painted.length > 0
+      ? painted
+      : (entries ?? [])
+          .filter((entry) => typeof entry?.sourceFontSize === "number")
+          .map((entry) => entry.sourceFontSize);
+  if (samples.length < (painted.length > 0 ? 1 : 2)) return null;
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor((samples.length - 1) / 2)];
+}
+
+/** 找出单页内仅存 1 个 `-<n>` 子格的孤立连体气泡，提醒核查是否漏拆或跨格合排。 */
+function find_orphan_bubble_split_ids(entries) {
+  const groups = new Map(); // 气泡组前缀 -> 现存子格 `regionId` 列表。
+  for (const entry of entries ?? []) {
+    if (entry?.kind !== "bubble") continue;
+    const groupId = bubble_part_group(entry.regionId);
+    if (!groupId) continue;
+    const list = groups.get(groupId) ?? [];
+    list.push(entry.regionId);
+    groups.set(groupId, list);
+  }
+  const orphans = new Set(); // 仅剩单个子格的孤立气泡编号集合。
+  for (const ids of groups.values()) {
+    if (ids.length === 1) orphans.add(ids[0]);
+  }
+  return orphans;
+}
+
+/** 单行保留页号、状态、方位、无框原字号与硬告警，便于对照图片精准定位。 */
 function page_text(page, index, total) {
   const extremeIds = find_extreme_small_font_ids(page.entries);
+  const orphanSplitIds = find_orphan_bubble_split_ids(page.entries);
+  const refFs = page_reference_font_size(page.entries);
   const sliceNote = page.qaFiles.length > 1 ? ` | slices=${page.qaFiles.length}` : "";
   const lines = [
     `=== [${index + 1}/${total}] ${page.path} | asset=${page.asset_path} | pageId=${page.pageId}${sliceNote} ===`,
   ];
   for (const entry of page.entries) {
     const flags = [entry.kind, entry.status ?? "UNBOUND", entry.output];
+    const pos = box_grid_position(entry.box, page.width, page.height);
+    if (pos) flags.push(pos);
     if (entry.fontSize !== undefined) flags.push(`fs=${entry.fontSize}`);
+    if (entry.kind === "unframed" && typeof entry.sourceFontSize === "number") {
+      const ratio = refFs ? entry.sourceFontSize / refFs : 0;
+      flags.push(
+        ratio >= LARGE_SOURCE_FONT_RATIO
+          ? `srcFs=${entry.sourceFontSize}(${ratio.toFixed(1)}x)`
+          : `srcFs=${entry.sourceFontSize}`,
+      );
+    }
     if (extremeIds.has(entry.regionId)) flags.push("EXTREME_SMALL");
+    if (orphanSplitIds.has(entry.regionId)) flags.push("ORPHAN_SPLIT");
     if (entry.reason) flags.push(`ERR=${entry.reason}`);
     lines.push(
       `  #${entry.item_id ?? "?"} ${entry.regionId} [${flags.join("|")}] src=${JSON.stringify(entry.src)} => dst=${JSON.stringify(entry.dst)}`,
@@ -610,7 +677,7 @@ export function mergeQa(planInput, resultFiles) {
 
 /**
  * 对比首轮基线与最新渲染报告，结合改包页清单客观筛出须定点复核的异常页。
- * 命中口径：`repaired` ∪ `failure` ∪ `new_small_font`（新落入 `<= 12`）∪ `extreme_small_font`（`<= 8` 或相对同页中位数骤降）。
+ * 命中口径：`repaired` ∪ `failure` ∪ `new_small_font`（新落入 `<= 12`）∪ `extreme_small_font`（`<= 8`、相对同页上四分位或原图字号骤降）。
  */
 export function diffQaReports(baselineInput, currentTargets, repairedPages) {
   const baselinePages = read_report_pages(baselineInput); // 首轮基线页面列表。
