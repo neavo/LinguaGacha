@@ -72,12 +72,12 @@ function plan(
   width: number,
   height: number,
   distance: Float32Array,
-  options: Pick<
-    ImageTextRegion,
-    "fontSize" | "sourceFontSize" | "angle" | "align" | "lineHeight" | "paragraphGap"
-  > & {
-    kind?: ImageTextRegion["kind"];
-  } = {},
+  options: Partial<
+    Pick<
+      ImageTextRegion,
+      "kind" | "fontSize" | "sourceFontSize" | "angle" | "align" | "lineHeight" | "paragraphGap"
+    >
+  > = {},
 ) {
   return plan_image_text(
     {
@@ -451,26 +451,13 @@ it("异形首列削窄、英文折叠空格多空行与竖转横方向切换均�
   expect(step).toBeLessThan(24);
 });
 
-it("无框自动字号受 sourceFontSize 封顶防止单行暴涨，固定字号与气泡不受约束", () => {
+it("短译文只在无框自动排版时受原稿字号限制", () => {
   const distance = rect_distance(120, 420);
-  const uncapped = plan("vertical-rl", "短句", 120, 420, distance, { kind: "unframed" })!;
-  const capped = plan("vertical-rl", "短句", 120, 420, distance, {
-    kind: "unframed",
-    sourceFontSize: 24,
-  })!;
-  expect(uncapped.fontSize).toBeGreaterThan(40);
-  expect(capped.fontSize).toBeLessThanOrEqual(Math.round(24 * 1.15));
-
-  const fixed = plan("vertical-rl", "短句", 120, 420, distance, {
-    kind: "unframed",
-    sourceFontSize: 24,
-    fontSize: 44,
-  })!;
-  expect(fixed.fontSize).toBe(44);
-
-  const bubble = plan("vertical-rl", "短句", 120, 420, distance, {
-    kind: "bubble",
-    sourceFontSize: 24,
-  })!;
-  expect(bubble.fontSize).toBeGreaterThan(Math.round(24 * 1.15));
+  const args = ["vertical-rl", "短句", 120, 420, distance] as const;
+  const unframed = { kind: "unframed", sourceFontSize: 24 } as const;
+  const capped = plan(...args, unframed)!.fontSize;
+  expect(capped).toBe(28); // 留白充足时可略微放大，仍须服从原稿字号上限。
+  expect(plan(...args, { kind: "unframed" })!.fontSize).toBeGreaterThan(capped);
+  expect(plan(...args, { ...unframed, fontSize: 44 })!.fontSize).toBe(44);
+  expect(plan(...args, { ...unframed, kind: "bubble" })!.fontSize).toBe(plan(...args)!.fontSize);
 });

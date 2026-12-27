@@ -53,7 +53,6 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           const samples = [
             region('horizontal-tb','中文「你好！」'),
             region('horizontal-tb','New York\\n\\ncafé', [255,255,255]),
-            // 彩色字按原 RGB 绘制，并按自身亮度匹配反色描边（橙黄配黑边、鲜红配白边）；指定 strokeColor 时优先按实测描边绘制。
             region('horizontal-tb','指令', [255,162,0]),
             region('horizontal-tb','警告', [214,65,87]),
             {...region('horizontal-tb','角色台词', [255,255,255]), strokeColor: [24,160,88]},
@@ -105,21 +104,19 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           };
           const sampleResult = await host(sampleBatch);
           assert.equal(sampleResult.sheets.length, 1);
-          const expectedStyles = [
-            ['rgb(0, 0, 0)', 'rgb(255, 255, 255)'],
-            ['rgb(255, 255, 255)', 'rgb(0, 0, 0)'],
-            ['rgb(255, 162, 0)', 'rgb(0, 0, 0)'],
-            ['rgb(214, 65, 87)', 'rgb(255, 255, 255)'],
-            ['rgb(255, 255, 255)', 'rgb(24, 160, 88)'],
-          ];
-          for (const [index, [color, strokeColor]] of expectedStyles.entries()) {
-            assert.deepEqual([layouts[index][0].color, layouts[index][0].strokeColor], [color, strokeColor]);
-          }
-          layouts = undefined;
+          // 检查 Chromium 的实际计算样式，反色亮度边界由共享规则单测覆盖。
+          const [dark, light] = layouts;
+          assert.equal(dark[0].strokeColor, light[0].color);
+          assert.equal(light[0].strokeColor, dark[0].color);
           for (const [index,paint] of sampleResult.pages[0].entries()) {
             assert.notEqual(paint.sheet, null, 'No raster for sample '+index);
+            const { textColor, strokeColor } = samples[index];
+            const [line] = layouts[index];
+            assert.equal(line.color, 'rgb('+textColor.join(', ')+')');
+            if (strokeColor) assert.equal(line.strokeColor, 'rgb('+strokeColor.join(', ')+')');
             if(report) await fs.writeFile(report+'/sample-'+index+'.png', crop_paint(sampleResult, paint));
           }
+          layouts = undefined;
           // 多批与多页共用同一个常驻热窗口，且跨页同名 regionId 互不干扰。
           const windowsBeforeBatch = createdWindows;
           const multiPage = await host({

@@ -1,5 +1,7 @@
 """用 LGTextMask 分割笔画，用 LaMa 修复背景。"""
 
+from itertools import combinations
+
 import cv2
 import fill
 import layout
@@ -44,19 +46,6 @@ def _model_input(image, mask, edge, stride, *, min_side=1):
     return tensor, (sh, sw)
 
 
-def _complete_dash_mask(crop, mask, gaps, dilate_radius):
-    """复用 `layout.vertical_dash_diff` 在同列桥接间隙中轴补齐细长竖破折号笔画，防消字残留灰线。"""
-    for gx0, gy0, gx1, gy1, col_w in gaps:
-        sampled = layout.vertical_dash_diff(crop, gx0, gy0, gx1, gy1, col_w, pad_y=2)
-        if sampled is None:
-            continue
-        y0, y1, xc0, xc1, diff, _, _ = sampled
-        dash = (diff >= layout.DASH_BRIDGE_MIN_DIFF).astype(np.uint8)  # 中轴显著偏离两侧底色的细笔画掩码。
-        if np.any(dash):
-            dash = cv2.dilate(dash, fill.ellipse(dilate_radius))
-            mask[y0:y1, xc0:xc1] = np.maximum(mask[y0:y1, xc0:xc1], dash)
-
-
 def text_mask(image, boxes, forward, *, bubbles=None):
     """按 OCR 框裁窗分割笔画。传入 `bubbles` 时跳过不会越界的字框，调用方负责裁掉泡内部分。"""
     short = max(min(cv2.minAreaRect(box)[1]) for box in boxes)
@@ -65,22 +54,23 @@ def text_mask(image, boxes, forward, *, bubbles=None):
     left, top = max(0, x - pad), max(0, y - pad)
     window = np.s_[top : y + h + pad, left : x + w + pad]
     crop = image[window]
-    local_boxes = [box - np.array([left, top], np.int32) for box in boxes]  # 裁窗坐标系下的 OCR 框顶点。
+    local_boxes = boxes - np.array([left, top], np.int32)
     prompt = np.zeros(crop.shape[:2], np.uint8)
     for box in local_boxes:
         cv2.fillConvexPoly(prompt, box, 255)
-    gaps = (
-        layout.same_col_vertical_gaps(
-            [
-                (bx, by, bx + bw, by + bh)
-                for bx, by, bw, bh in (cv2.boundingRect(box) for box in local_boxes)
-            ]
-        )
-        if bubbles is None and len(local_boxes) > 1
-        else []
-    )  # 无框竖排同列桥接间隙，供提示掩码连通与中轴补码。
-    for gx0, gy0, gx1, gy1, _ in gaps:
-        cv2.rectangle(prompt, (gx0, gy0), (gx1, gy1), 255, -1)
+    # 同列间隙可提示模型找回漏检的标点，强制补擦则须有和扫描桥接相同的笔画证据。
+    dashes = []
+    if bubbles is None and len(local_boxes) > 1:
+        bounds = [layout.box_bounds(box) for box in local_boxes]
+        for i, j in combinations(range(len(bounds)), 2):
+            gap = layout.vertical_gap(bounds, i, j)
+            if gap is None:
+                continue
+            gx, gy, right, bottom, _ = gap
+            cv2.rectangle(prompt, (gx, gy), (right, bottom), 255, -1)
+            dash = layout.vertical_dash(crop, gap)
+            if dash is not None:
+                dashes.append(dash)
     if bubbles is not None:
         edge = cv2.dilate(prompt, fill.ellipse(BUBBLE_OVERFLOW_RADIUS))
         if not np.any((edge > 0) & ~bubbles[window]):
@@ -99,9 +89,10 @@ def text_mask(image, boxes, forward, *, bubbles=None):
         if bubbles is None and short >= SEG_LARGE_SHORT
         else SEG_DILATE_SMALL
     )
-    mask = cv2.dilate((prob >= SEG_THRESHOLD).astype(np.uint8), fill.ellipse(radius))
-    if gaps:
-        _complete_dash_mask(crop, mask, gaps, radius)
+    mask = (prob >= SEG_THRESHOLD).astype(np.uint8)
+    for area, ink in dashes:
+        mask[area] |= ink
+    mask = cv2.dilate(mask, fill.ellipse(radius))
     envelope = cv2.dilate(prompt, fill.ellipse(_scale_radius(short, SEG_ENVELOPE)))
     result = np.zeros(image.shape[:2], np.uint8)
     result[window] = np.where(mask, envelope, 0)

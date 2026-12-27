@@ -77,18 +77,18 @@ TEXT_THICK_STROKE_DIST, TEXT_CORE_DIST_PCT = (
     50,
 )  # 粗笔画按距离中位去外缘，细笔画按相对背景色差取纯净字芯。
 TEXT_CORE_BIN, TEXT_CORE_DISTANCE = 12, 18  # 字芯主色分箱步长与容差。
-# 基于 LGTextMask 笔画掩码的双层（字芯 + 描边）物理拓扑取色常量。
-STROKE_FRINGE_DIST = 2.5  # 剥离 LGTextMask 外溢背景像素的外缘距离上限（像素）。
+# 在 `LGTextMask` 笔画内区分字芯、外描边与背景。
+STROKE_FRINGE_DIST = 2.5  # 剥离掩码外缘混入背景的最大距离（像素）。
 STROKE_FRINGE_BG_DE = 16.0  # 外缘及连通字缝背景相对局部背景的最小 Lab 前景色差。
-STROKE_MIN_PIXELS = 16  # 笔画掩码双层拓扑分离所需的最低像素数。
-STROKE_MIN_RATIO = 0.08  # 双层聚类次簇最低像素占比。
-STROKE_OUTER_DIST = 1.5  # 判定外缘触碰的距离阈值（像素）。
-STROKE_BOUNDARY_GAP = 0.08  # 外缘接触率差达到该值时按低接触率判字芯，接近时按中位内深度判别。
-STROKE_HOLE_BG_DE = 8.0  # 封闭字孔与局部背景的 Lab 色差上限，区分单色字内孔与真双层字芯。
-STROKE_HOLE_MAX_RATIO = 0.25  # 封闭字孔占前景像素比例上限，远低于真描边字芯面积占比。
+STROKE_MIN_PIXELS = 16  # 笔画取色所需的最少像素数。
+STROKE_ENCLOSURE_GAP = 1 / 3  # 按包围关系区分内外层所需的最小比例差。
+STROKE_BOUNDARY_GAP = 0.08  # 外缘接触率相差更小时，按笔画深度判定字芯。
+STROKE_BG_MATCH_DE = 8.0  # 只把与局部底色近乎相同的实色当作背景，保留暗底上的深色描边。
+STROKE_HOLE_MAX_RATIO = 0.25  # 接近底色的内层占两层像素的比例上限，用于识别封闭字孔。
 STROKE_AA_MAX_DIST = 1.2  # 1px 抗锯齿毛边的中位内深度上限，避免误判为描边。
 STROKE_AA_MIN_BOUNDARY = 0.70  # 1px 抗锯齿毛边的外缘接触率下限。
-STROKE_AA_BLEND_PERP = 12.0  # 候选描边落入字芯-背景 Lab 线性连线段的最大垂直距离。
+STROKE_AA_BLEND_PERP = 12.0  # 抗锯齿混色到字芯与背景间 Lab 线段的最大距离。
+STROKE_AA_ENDPOINT = 0.05  # 线段两端接近纯色的部分不算混色。
 SNAP_BLACK_L, SNAP_BLACK_C = (
     24.0,
     20.0,
@@ -537,46 +537,57 @@ def _min_lab_distance(labs, palette):
     return np.linalg.norm(labs[:, None, :] - palette[None, :, :], axis=-1).min(axis=1)
 
 
-def _pick_line_core(line_bgrs, line_dists, bg_palette):
-    """在单行前景内剥离外环描边/底色晕边，并用 3D Lab 色差避免彩底、反白与细字取色失真。"""
-    count = len(line_bgrs)
-    max_d = max(1.0, float(line_dists.max()))
-    labs = _bgr_to_lab(line_bgrs)
-    core_mask = np.ones(count, bool)
-    if count >= TEXT_SPLIT_MIN_SAMPLES:
-        sample_idx = np.linspace(
-            0, count - 1, min(count, TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
-        )
-        c0, c1 = _deterministic_two_means(labs[sample_idx])
-        if float(np.linalg.norm(c0 - c1)) >= TEXT_SPLIT_MIN_DE:
-            labels = (
-                np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
-            ).astype(np.int32)
-            cnt0, cnt1 = int(np.sum(labels == 0)), int(np.sum(labels == 1))
-            if min(cnt0, cnt1) / count >= TEXT_SPLIT_MIN_RATIO:
-                m0, m1 = labels == 0, labels == 1
-                norm_dists = line_dists / max_d
-                touches = line_dists <= TEXT_EDGE_TOUCH_DIST
-                inner0 = float(np.median(norm_dists[m0])) - float(np.mean(touches[m0]))
-                inner1 = float(np.median(norm_dists[m1])) - float(np.mean(touches[m1]))
-                de0, de1 = _min_lab_distance(np.stack((c0, c1)), bg_palette)
-                # 内外层清晰时按深度去描边。疑似混入底色或深度接近时按色差选字芯。
-                if (
-                    min(de0, de1) < TEXT_BG_CONTAMINATION_DE
-                    or abs(inner0 - inner1) < TEXT_SPLIT_DEPTH_GAP
-                ) and abs(de0 - de1) >= TEXT_SPLIT_CONTRAST_GAP:
-                    core_mask = m0 if de0 > de1 else m1
-                elif abs(inner0 - inner1) >= TEXT_SPLIT_DEPTH_GAP:
-                    core_mask = m0 if inner0 > inner1 else m1
+def _split_text_colors(labs, support=None):
+    """用文字核估算两个主色，再给全部笔画像素分组，保留核外像素供描边判定。"""
+    samples = labs if support is None else labs[support]
+    count = len(samples)
+    if count < TEXT_SPLIT_MIN_SAMPLES:
+        return None
+    indices = np.linspace(
+        0, count - 1, min(count, TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
+    )
+    c0, c1 = _deterministic_two_means(samples[indices])
+    if np.linalg.norm(c0 - c1) < TEXT_SPLIT_MIN_DE:
+        return None
+    second = np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
+    size = np.count_nonzero(second if support is None else second[support])
+    if min(size, count - size) < count * TEXT_SPLIT_MIN_RATIO:
+        return None
+    return c0, c1, second
 
-    core_bgrs = line_bgrs[core_mask]
-    if len(core_bgrs) >= 2 * TEXT_MIN_FG:
-        # 粗笔画取内层，细笔画取与局部背景色差较大的像素，减少边缘混色。
-        scores = line_dists[core_mask]
-        if scores.max() < TEXT_THICK_STROKE_DIST:
-            scores = _min_lab_distance(labs[core_mask], bg_palette)
-        core_bgrs = core_bgrs[scores >= np.percentile(scores, TEXT_CORE_DIST_PCT)]
-    return core_bgrs
+
+def _trim_core_bgrs(bgrs, scores):
+    """样本充足时保留得分较高的一半像素，减少字缘混色。"""
+    if len(bgrs) < 2 * TEXT_MIN_FG:
+        return bgrs
+    return bgrs[scores >= np.percentile(scores, TEXT_CORE_DIST_PCT)]
+
+
+def _pick_line_core(line_bgrs, line_dists, bg_palette):
+    """没有可靠笔画掩码时，按前景深度和背景色差选择字芯。"""
+    labs = _bgr_to_lab(line_bgrs)
+    core = np.ones(len(labs), bool)
+    colors = _split_text_colors(labs)
+    if colors is not None:
+        c0, c1, second = colors
+        depths = line_dists / max(1.0, float(line_dists.max()))
+        touches = line_dists <= TEXT_EDGE_TOUCH_DIST
+        inner0 = np.median(depths[~second]) - np.mean(touches[~second])
+        inner1 = np.median(depths[second]) - np.mean(touches[second])
+        de0, de1 = _min_lab_distance(np.stack((c0, c1)), bg_palette)
+        # 疑似混入底色或深度接近时，优先取与背景色差更大的那一层。
+        distinct = abs(inner0 - inner1) >= TEXT_SPLIT_DEPTH_GAP
+        if (not distinct or min(de0, de1) < TEXT_BG_CONTAMINATION_DE) and abs(
+            de0 - de1
+        ) >= TEXT_SPLIT_CONTRAST_GAP:
+            core = second if de1 > de0 else ~second
+        elif distinct:
+            core = second if inner1 > inner0 else ~second
+
+    scores = line_dists[core]
+    if scores.max() < TEXT_THICK_STROKE_DIST:
+        scores = _min_lab_distance(labs[core], bg_palette)  # 细笔画按色差滤除混色。
+    return _trim_core_bgrs(line_bgrs[core], scores)
 
 
 def _snap_text_rgb(ink_bgr):
@@ -591,23 +602,16 @@ def _snap_text_rgb(ink_bgr):
     return ink_bgr[::-1].tolist()
 
 
-def _trim_core_bgrs(bgrs, dists):
-    """像素数充足时取内深度后半段纯净字芯，减少边缘混色。"""
-    if len(bgrs) >= 2 * TEXT_MIN_FG:
-        return bgrs[dists >= np.percentile(dists, TEXT_CORE_DIST_PCT)]
-    return bgrs
-
-
 def _is_aa_blend(core_lab, stroke_lab, bg_palette):
-    """判定候选描边色是否落入字芯与背景的 Lab 线性插值线段内（即抗锯齿混色而非真实描边）。"""
+    """抗锯齿像素由字芯和背景混合而来，在 Lab 空间接近两色之间的线段。"""
     for bg in bg_palette:
         ab = bg - core_lab  # 字芯指向背景的 Lab 向量。
         denom = float(np.dot(ab, ab))
-        if denom < 1e-4:
+        if denom == 0:
             continue
-        t = float(np.dot(stroke_lab - core_lab, ab) / denom)  # 候选描边在线段上的投影比例。
+        t = np.dot(stroke_lab - core_lab, ab) / denom  # 描边在线段上的投影比例。
         if (
-            0.05 < t < 0.95
+            STROKE_AA_ENDPOINT < t < 1 - STROKE_AA_ENDPOINT
             and float(np.linalg.norm(stroke_lab - (core_lab + t * ab)))
             < STROKE_AA_BLEND_PERP
         ):
@@ -615,127 +619,147 @@ def _is_aa_blend(core_lab, stroke_lab, bg_palette):
     return False
 
 
-def _pick_mask_layers(sub_bgr, fg_raw, core_mask, bg_palette):
-    """在 LGTextMask 笔画掩码内按外缘剥离、外部背景漫水、封闭字孔过滤与抗锯齿滤除分离 `(字芯, 描边或 None)`。"""
-    if np.count_nonzero(fg_raw) < STROKE_MIN_PIXELS:
+def _text_tone(pixels):
+    """字芯和描边共用相同的主色分箱与邻域容差。"""
+    return _dominant_color(pixels, bin_size=TEXT_CORE_BIN, distance=TEXT_CORE_DISTANCE)
+
+
+def _enclosed_colors(image, strokes, core_mask, bg_palette):
+    """从两种实色的包围关系识别字芯，避免粗描边和最外侧的细暗边颠倒内外层。"""
+    support = strokes & core_mask
+    count = np.count_nonzero(support)
+    minimum = max(STROKE_MIN_PIXELS, count * TEXT_SPLIT_MIN_RATIO)
+    if count < 2 * STROKE_MIN_PIXELS:
         return None
 
-    # 先剥离外缘 2.5px 贴近背景的膨胀毛边，再从 ~fg_raw 按 4 连通漫水剥离与外部相连的字缝背景；
-    # 实色外描边在原图分辨率下天然阻断外部漫水，因而可保护亮底白字黑描边内的纯白字芯。
-    h, w = fg_raw.shape
-    roi_labs = _bgr_to_lab(sub_bgr.reshape(-1, 3)).reshape(h, w, 3)  # 整块 ROI 的 Lab 缓存，供后续复用避免重复转换。
-    de_map = _min_lab_distance(roi_labs.reshape(-1, 3), bg_palette).reshape(h, w)  # 各像素相对背景调色板的最小 Lab 色差。
-    raw_dist = cv2.distanceTransform(
-        fg_raw.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-    )  # 原始笔画掩码到外部的欧氏距离场。
-    low_de = de_map < STROKE_FRINGE_BG_DE  # 贴近局部背景的候选像素。
-    fg_clean = fg_raw & ~((raw_dist <= STROKE_FRINGE_DIST) & low_de)  # 剥离外缘毛边后的前景掩码。
-    if np.count_nonzero(fg_clean & core_mask) < STROKE_MIN_PIXELS:
-        fg_clean = fg_raw.copy()
+    def tone_mask(pixels):
+        """在文字核内选主色，在完整笔画内找同色像素，避免裁断描边。"""
+        color = _text_tone(pixels)
+        center = color.astype(np.int16)
+        similar = cv2.inRange(
+            image, center - TEXT_CORE_DISTANCE, center + TEXT_CORE_DISTANCE
+        )
+        return color, strokes & (similar > 0)
 
-    bg_seed = ~fg_raw  # 掩码外的已知背景种子。
-    n_cc, cc = cv2.connectedComponents(
-        (bg_seed | low_de).astype(np.uint8), connectivity=4
+    first, first_mask = tone_mask(image[support])
+    remaining = support & ~first_mask
+    if np.count_nonzero(remaining) < minimum:
+        return None
+    second, second_mask = tone_mask(image[remaining])
+    colors = _bgr_to_lab(np.stack((first, second)))
+    if np.linalg.norm(colors[0] - colors[1]) < TEXT_SPLIT_MIN_DE:
+        return None
+
+    # 封闭轮廓在整行上提取，被包围的像素比例只在文字核内统计。
+    inside, border = first_mask & support, second_mask & support
+    inner_size, outer_size = np.count_nonzero(inside), np.count_nonzero(border)
+    if min(inner_size, outer_size) < minimum:
+        return None
+    first_enclosed = np.count_nonzero(fill_holes(second_mask.astype(np.uint8))[inside])
+    second_enclosed = np.count_nonzero(fill_holes(first_mask.astype(np.uint8))[border])
+    gap = first_enclosed / inner_size - second_enclosed / outer_size
+    if gap < 0:
+        inside, border = border, inside
+        inner_size, outer_size = outer_size, inner_size
+        colors = colors[::-1]
+    enclosed = first_enclosed if gap > 0 else second_enclosed
+    if abs(gap) < STROKE_ENCLOSURE_GAP or enclosed < minimum:
+        return None
+
+    ink_de, stroke_de = _min_lab_distance(colors, bg_palette)
+    if (
+        stroke_de < STROKE_BG_MATCH_DE
+        or (
+            ink_de < STROKE_BG_MATCH_DE
+            and inner_size < (inner_size + outer_size) * STROKE_HOLE_MAX_RATIO
+        )
+        or _is_aa_blend(colors[0], colors[1], bg_palette)
+    ):
+        return None
+    return image[inside], image[border]
+
+
+def _clean_strokes(strokes, core_mask, low_contrast):
+    """从掩码边缘与连通字缝去除背景，保留被深色描边包围的浅色字芯。"""
+    depth = cv2.distanceTransform(
+        strokes.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
     )
-    ext_bg = np.zeros(n_cc, bool)
-    ext_bg[cc[bg_seed]] = True
-    ext_bg[0] = False
-    fg_carved = fg_clean & ~ext_bg[cc]  # 挖除与外部连通的字缝背景后的精确前景掩码。
-    if np.count_nonzero(fg_carved & core_mask) >= STROKE_MIN_PIXELS:
-        fg_clean = fg_carved
+    trimmed = strokes & ~((depth <= STROKE_FRINGE_DIST) & low_contrast)
+    if np.count_nonzero(trimmed & core_mask) < STROKE_MIN_PIXELS:
+        trimmed = strokes
 
-    # 最多两轮聚类：首轮发现贴近背景且更靠外缘的字缝背景簇（如暗墙+粗白边+彩字三色）时剥离后再拆前景双层。
-    for pass_idx in range(2):
-        dist = cv2.distanceTransform(
-            fg_clean.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-        )
-        fg = fg_clean & core_mask
-        if np.count_nonzero(fg) < STROKE_MIN_PIXELS:
-            fg = fg_clean
-        bgrs = sub_bgr[fg]
-        dists = dist[fg]
-        labs = roi_labs[fg]  # 复用整块 ROI Lab 缓存。
-        if len(labs) < TEXT_SPLIT_MIN_SAMPLES:
-            break
+    # 只有与掩码外部连通的近底色像素才算字缝。若剥离后文字核过小，则保留上一步结果。
+    outside = ~strokes
+    count, labels = cv2.connectedComponents(
+        (outside | low_contrast).astype(np.uint8), connectivity=4
+    )
+    background = np.zeros(count, bool)
+    background[labels[outside]] = True
+    clean = trimmed & ~background[labels]
+    return (
+        clean if np.count_nonzero(clean & core_mask) >= STROKE_MIN_PIXELS else trimmed
+    )
 
-        sample_idx = np.linspace(
-            0, len(labs) - 1, min(len(labs), TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
-        )
-        c0, c1 = _deterministic_two_means(labs[sample_idx])  # 双层聚类中心 Lab。
-        c_dist = float(np.linalg.norm(c0 - c1))
-        lbl = np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
-        m0, m1 = ~lbl, lbl
-        if (
-            c_dist < TEXT_SPLIT_MIN_DE
-            or min(int(m0.sum()), int(m1.sum())) / len(labs) < STROKE_MIN_RATIO
-        ):
-            break
 
-        # 用完整 fg_clean 的外缘环统计边界接触率，结合 core_mask 内的中位内深度杜绝亮底白字芯误判。
-        full_labs = roi_labs[fg_clean]
-        full_lbl = np.sum((full_labs - c1) ** 2, axis=1) < np.sum(
-            (full_labs - c0) ** 2, axis=1
-        )
-        full_outer = dist[fg_clean] <= STROKE_OUTER_DIST  # 贴近前景外缘的像素标记。
-        r0 = float(np.mean(full_outer[~full_lbl])) if np.any(~full_lbl) else 0.0  # 簇 0 外缘接触率。
-        r1 = float(np.mean(full_outer[full_lbl])) if np.any(full_lbl) else 0.0  # 簇 1 外缘接触率。
-        d0, d1 = float(np.median(dists[m0])), float(np.median(dists[m1]))  # 两簇在核区内的中位内深度。
-        de0, de1 = _min_lab_distance(np.stack((c0, c1)), bg_palette)  # 两簇相对局部背景的色差。
+def _pick_mask_layers(sub_bgr, strokes, box_area, core_mask, bg_palette):
+    """优先用实色轮廓，断边和渐变字再按笔画深度判定。掩码过小时沿用常规取色。"""
+    # 排版区会裁断贴边的描边。判定包围关系时保留完整笔画，主色样本仍限于区内文字核。
+    layers = _enclosed_colors(sub_bgr, strokes, core_mask, bg_palette)
+    if layers is not None:
+        return layers
 
-        # 真正漏入的外缘背景簇必同时满足：贴近背景色、更靠外缘、且中位内深度低于前景（防止亮底白字芯被误剥）。
-        bg_c0 = (
-            de0 < STROKE_FRINGE_BG_DE
-            and r0 > r1 + STROKE_BOUNDARY_GAP
-            and d0 < d1
-        )
-        bg_c1 = (
-            de1 < STROKE_FRINGE_BG_DE
-            and r1 > r0 + STROKE_BOUNDARY_GAP
-            and d1 < d0
-        )
-        if bg_c0 ^ bg_c1:
-            if pass_idx == 0:
-                ys, xs = np.nonzero(fg_clean)
-                drop_full = ~full_lbl if bg_c0 else full_lbl
-                next_clean = fg_clean.copy()
-                next_clean[ys[drop_full], xs[drop_full]] = False
-                if np.count_nonzero(next_clean & core_mask) >= STROKE_MIN_PIXELS:
-                    fg_clean = next_clean
-                    continue
-            keep = m1 if bg_c0 else m0
-            return _trim_core_bgrs(bgrs[keep], dists[keep]), None
+    strokes = strokes & box_area
+    if np.count_nonzero(strokes) < STROKE_MIN_PIXELS:
+        return None
+    labs = _bgr_to_lab(sub_bgr.reshape(-1, 3))
+    contrast = _min_lab_distance(labs, bg_palette).reshape(strokes.shape)
+    labs = labs.reshape(sub_bgr.shape)
+    clean = _clean_strokes(strokes, core_mask, contrast < STROKE_FRINGE_BG_DE)
 
-        if abs(r0 - r1) >= STROKE_BOUNDARY_GAP:
-            core_m, stroke_m, core_c, stroke_c, s_r, core_de, stroke_de = (
-                (m0, m1, c0, c1, r1, de0, de1)
-                if r0 < r1
-                else (m1, m0, c1, c0, r0, de1, de0)
-            )
-        else:
-            core_m, stroke_m, core_c, stroke_c, s_r, core_de, stroke_de = (
-                (m0, m1, c0, c1, r1, de0, de1)
-                if d0 > d1
-                else (m1, m0, c1, c0, r0, de1, de0)
-            )
+    depth = cv2.distanceTransform(
+        clean.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
+    )[clean]
+    bgrs = sub_bgr[clean]
+    support = core_mask[clean]
+    if np.count_nonzero(support) < STROKE_MIN_PIXELS:
+        support[:] = True
+    colors = _split_text_colors(labs[clean], support)
+    if colors is None:
+        return _trim_core_bgrs(bgrs[support], depth[support]), None
 
-        # 单色字的封闭孔洞（如「口」「O」与点阵间隙）与背景近乎同色且占比较低，剔除后取外围单色笔画为字芯。
-        if (
-            core_de < STROKE_HOLE_BG_DE
-            and stroke_de >= TEXT_SPLIT_MIN_DE
-            and int(core_m.sum()) / len(labs) < STROKE_HOLE_MAX_RATIO
-        ):
-            return _trim_core_bgrs(bgrs[stroke_m], dists[stroke_m]), None
+    # 接触率看整条笔画，深度只看文字核，防止裁切边界把浅色字芯误判成外层。
+    c0, c1, second = colors
+    edge = depth <= TEXT_EDGE_TOUCH_DIST
+    touch0, touch1 = edge[~second].mean(), edge[second].mean()
+    inside, border = ~second & support, second & support
+    depth0, depth1 = np.median(depth[inside]), np.median(depth[border])
+    distinct_edges = abs(touch0 - touch1) >= STROKE_BOUNDARY_GAP
+    first_is_core = touch0 < touch1 if distinct_edges else depth0 > depth1
+    if not first_is_core:
+        inside, border = border, inside
+        c0, c1 = c1, c0
+        touch1 = touch0
+        depth0, depth1 = depth1, depth0
 
-        c_bgrs = _trim_core_bgrs(bgrs[core_m], dists[core_m])
-        s_bgrs, s_dists = bgrs[stroke_m], dists[stroke_m]
-        if (
-            float(np.median(s_dists)) <= STROKE_AA_MAX_DIST
-            and s_r >= STROKE_AA_MIN_BOUNDARY
-        ) or _is_aa_blend(core_c, stroke_c, bg_palette):
-            return c_bgrs, None
-        return c_bgrs, s_bgrs
+    # 两层都接触外缘时，少量字缝底色可能比真笔画更深。此时取与背景有明显色差的多数层。
+    core_de, stroke_de = _min_lab_distance(np.stack((c0, c1)), bg_palette)
+    if (
+        not distinct_edges
+        and core_de < STROKE_FRINGE_BG_DE
+        and stroke_de >= TEXT_SPLIT_MIN_DE
+        and inside.sum() < border.sum()
+    ):
+        return _trim_core_bgrs(bgrs[border], depth[border]), None
 
-    return _trim_core_bgrs(bgrs, dists), None
+    ink = _trim_core_bgrs(bgrs[inside], depth[inside])
+    # 外层若来自字缝背景、单像素毛边或抗锯齿混色，就没有可用的实测描边。
+    if (
+        (stroke_de < STROKE_FRINGE_BG_DE and distinct_edges and depth1 < depth0)
+        or (depth1 <= STROKE_AA_MAX_DIST and touch1 >= STROKE_AA_MIN_BOUNDARY)
+        or _is_aa_blend(c0, c1, bg_palette)
+    ):
+        return ink, None
+    return ink, bgrs[border]
 
 
 def sample_text_style(
@@ -750,12 +774,7 @@ def sample_text_style(
     opaque_only,
     strokes=None,
 ):
-    """提取区域内原文文字的稳态字芯 RGB 与可选实测描边 RGB `(textColor, strokeColor | None)`。
-
-    - 复杂/渐变底且传入 `strokes`（`LGTextMask` 笔画掩码）时优先沿笔画拓扑分离字芯与外描边，
-      兼容亮底白字黑描边与白字彩色描边，零额外模型推理开销。
-    - 纯色底走像素级精确 Otsu，避免下采样笔画掩码包入字间纯底导致色反转；透明与半透明底优先按 Alpha 分离。
-    """
+    """逐行提取字芯和可选描边。透明底优先按 Alpha 分离，纯色底按色差分割，复杂底复用消字掩码。"""
     sh, sw = selection.shape[:2]
     is_rgba = original.shape[2] == 4
     ox, oy = origin
@@ -834,31 +853,28 @@ def sample_text_style(
         ):
             alpha_cut = semi_alpha_cut
 
-        if alpha_cut is None and strokes is not None and needs_ring:
-            line_palette = bg_palette.sample(roi, box_mask, radius)
-            fg_raw = (strokes[roi] > 0) & box_area
-            layers = _pick_mask_layers(sub_bgr, fg_raw, support, line_palette)
-            if layers is not None:
-                c_bgrs, s_bgrs = layers
-                core_chunks.append(c_bgrs)
-                if s_bgrs is not None:
-                    stroke_chunks.append(s_bgrs)
-                continue
-
         if alpha_cut is not None:
             fg_full = box_area & (sub_alpha >= alpha_cut)
             line_palette = bg_palette.default_palette
         else:
-            palette = bg_palette.sample(roi, box_mask, radius)
+            line_palette = bg_palette.sample(roi, box_mask, radius)
+            if strokes is not None and needs_ring:
+                layers = _pick_mask_layers(
+                    sub_bgr, strokes[roi] > 0, box_area, support, line_palette
+                )
+                if layers is not None:
+                    ink, stroke = layers
+                    core_chunks.append(ink)
+                    if stroke is not None:
+                        stroke_chunks.append(stroke)
+                    continue
+
             ys, xs = np.nonzero(box_area)
             de, threshold = _delta_e_otsu(
-                _bgr_to_lab(sub_bgr[ys, xs]),
-                palette,
-                support[ys, xs],
+                _bgr_to_lab(sub_bgr[ys, xs]), line_palette, support[ys, xs]
             )
             fg_full = np.zeros(roi_shape, bool)
             fg_full[ys[de >= threshold], xs[de >= threshold]] = True
-            line_palette = palette
 
         fg = fg_full & support
         if np.count_nonzero(fg) < TEXT_MIN_FG:
@@ -872,27 +888,15 @@ def sample_text_style(
     if not core_chunks:
         return _fallback_text_color(target), None
 
-    ink_bgr = _dominant_color(
-        np.concatenate(core_chunks, axis=0),
-        bin_size=TEXT_CORE_BIN,
-        distance=TEXT_CORE_DISTANCE,
-    )
-    text_rgb = _snap_text_rgb(ink_bgr)
-
-    stroke_rgb = None  # 经字芯对比门控确认的实测外描边 RGB。
-    if stroke_chunks:
-        all_stroke = np.concatenate(stroke_chunks, axis=0)
-        if len(all_stroke) >= STROKE_MIN_PIXELS:
-            s_bgr = _dominant_color(
-                all_stroke, bin_size=TEXT_CORE_BIN, distance=TEXT_CORE_DISTANCE
-            )
-            cand_rgb = _snap_text_rgb(s_bgr)
-            pair_lab = _bgr_to_lab(
-                np.asarray([text_rgb[::-1], cand_rgb[::-1]], np.uint8)
-            )
-            if float(np.linalg.norm(pair_lab[0] - pair_lab[1])) >= TEXT_SPLIT_MIN_DE:
-                stroke_rgb = cand_rgb
-    return text_rgb, stroke_rgb
+    text = _snap_text_rgb(_text_tone(np.concatenate(core_chunks)))
+    if not stroke_chunks:
+        return text, None
+    stroke = _snap_text_rgb(_text_tone(np.concatenate(stroke_chunks)))
+    # 合并多行并吸附黑白后，两层仍须有足够色差才传递实测描边。
+    ink_lab, stroke_lab = _bgr_to_lab(np.asarray([text[::-1], stroke[::-1]], np.uint8))
+    return text, stroke if np.linalg.norm(
+        ink_lab - stroke_lab
+    ) >= TEXT_SPLIT_MIN_DE else None
 
 
 def render_fill(image, mask, color, *, transition_width=TRANSITION_WIDTH):

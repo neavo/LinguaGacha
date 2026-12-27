@@ -471,33 +471,23 @@ def scan_page(spec, root, runtime):
             cv2.fillConvexPoly(sub, pts - [x0, y0], 255)
         dilated = fill.dilate_circle(sub, padding)
         groups.append(("unframed", members, (x0, y0), dilated))
-    detected_order = {id(record): index for index, record in enumerate(detected)}
-    groups.sort(
-        key=lambda group: min(detected_order[id(record)] for record in group[1])
-    )
-    # 扫描期即按页内主流阅读方向重排候选区，让参考图与切片编号顺着漫画语流递增，从源头降低识图串框。
-    if len(groups) > 1:
-        v_count = sum(
-            1 for _, members, _, _ in groups if layout.text_direction(members) == "vertical-rl"
-        )  # 页内竖排候选组数。
-        scan_direction = "rtl" if v_count * 2 >= len(groups) else "ltr"  # 依主流排版方向推断初始阅读序。
-        wrapped = []  # 适配 `order_page_groups` 结构的临时单组列表。
-        for group in groups:
-            kind, members, (gx, gy), sel = group
-            sh_g, sw_g = sel.shape[:2]
-            wrapped.append([({"kind": kind, "box": [gx, gy, sw_g, sh_g]}, group)])
-        groups = [
-            entries[0][1]
-            for entries in layout.order_page_groups(wrapped, image, scan_direction, False)
-        ]
+    # 参考图和切片共用阅读序编号。分镜无法切开时按定宽的 `textBoxId` 恢复检测顺序。
+    groups.sort(key=lambda group: min(line["textBoxId"] for line in group[1]))
+    directions = [layout.text_direction(members) for _, members, _, _ in groups]
+    vertical = directions.count("vertical-rl")
+    direction = "rtl" if vertical * 2 >= len(groups) else "ltr"
+    boxes = [
+        (kind, (x, y, mask.shape[1], mask.shape[0])) for kind, _, (x, y), mask in groups
+    ]
+    order = layout.page_group_order(boxes, image, direction)
 
     candidates = []  # 分格后的最终候选区清单。
     preview_masks = {}  # 按 `regionId` 缓存内存紧裁气泡掩码，避免预览阶段回读磁盘。
-    for index, (kind, members, origin, selection) in enumerate(groups, 1):
+    for index, group_index in enumerate(order, 1):
+        kind, members, origin, selection = groups[group_index]
         group_id = f"r{index:04d}"
-        direction = layout.text_direction(members)
         parts = (
-            partition.split_bubble(selection, origin, members, direction)
+            partition.split_bubble(selection, origin, members, directions[group_index])
             if kind == "bubble"
             else []
         )
@@ -516,7 +506,7 @@ def scan_page(spec, root, runtime):
             if kind == "bubble":
                 preview_masks[rid] = cropped
             candidates.append({**candidate, "area": [ox + x, oy + y, w, h]})
-    layout.inherit_unframed_align(candidates)  # 拆出单行横排无框标题后，按同页左对齐基线继承 align。
+    layout.inherit_unframed_align(candidates)  # 拆出的单行标题沿用同页左对齐基线。
     del image  # 4 通道透明图推理视图已用毕，提前释放再铺棋盘格生成预览。
     page = dict(
         spec, width=width, height=height, orientation=orientation, candidates=candidates
@@ -934,6 +924,14 @@ def _group_window(candidates, shape):
     ]
 
 
+def _text_colors(text_color, stroke_color):
+    """封包和绘字共用颜色字段。未测到描边时须省略 `strokeColor`，由绘字端自动反色。"""
+    colors = {"textColor": text_color}
+    if stroke_color is not None:
+        colors["strokeColor"] = stroke_color
+    return colors
+
+
 def _plan_group(ctx, candidates, available):
     """分配本组排版区，按背景与文字类别确定填色和 LaMa 各自的覆盖范围。"""
     bubble = candidates[0]["kind"] == "bubble"
@@ -1053,9 +1051,9 @@ def _plan_group(ctx, candidates, available):
     )
     entries = []  # 按组内阅读顺序返回区域清单、原文和裁好的排版区。
 
-    def text_style(area, lines, strokes=None):
-        """子格与整泡共享背景判定，各自在自己的排版区内提取字芯色与可选实测描边色。"""
-        return fill.sample_text_style(
+    def text_style(area, lines, strokes):
+        """子格与整泡共享背景判定，各自在排版区内复用消字笔画取色。"""
+        text, stroke = fill.sample_text_style(
             image,
             area,
             lines,
@@ -1066,6 +1064,7 @@ def _plan_group(ctx, candidates, available):
             opaque_only=opaque_only,
             strokes=strokes,
         )
+        return _text_colors(text, stroke)
 
     for candidate, pick, area in blocks:
         rid, index = candidate["regionId"], candidate["index"]
@@ -1074,13 +1073,12 @@ def _plan_group(ctx, candidates, available):
         if not np.any(local):
             raise ValueError(f"No writable text pixels in {rid}")
         bx, by, bw, bh = cv2.boundingRect(area)
-        text_color, stroke_color = text_style(area, lines, masks.get(index))
+        strokes = masks.get(index)
         region = {
             "regionId": rid,
             "kind": candidate["kind"],
             **layout.layout_fields(candidate),
-            "textColor": text_color,
-            **({"strokeColor": stroke_color} if stroke_color is not None else {}),
+            **text_style(area, lines, strokes),
             "box": [left + bx, top + by, bw, bh],
             "patch": None,
         }
@@ -1108,7 +1106,6 @@ def _plan_group(ctx, candidates, available):
                 opaque, area, 0
             )  # 保留实底图像的半透明边缘，不破坏排版掩码。
 
-        strokes = masks.get(index)
         if plan.whole_fill:
             if strokes is None:
                 strokes = segment(candidate, overflow_only=True)
@@ -1151,10 +1148,10 @@ def _plan_group(ctx, candidates, available):
     if bubble and len(blocks) == len(candidates) > 1:
         # 整泡复用子格的物理补丁与排版区，只补充合并后的文字和版式。
         lines = [line for candidate in candidates for line in candidate["lines"]]
-        color, stroke = text_style(selection, lines, group_strokes)
+        colors = text_style(selection, lines, group_strokes)
         regions, records, _ = zip(*entries)
         whole, record = _whole_bubble(
-            ctx.page_id, candidates[0]["group"], regions, records, lines, color, stroke
+            ctx.page_id, candidates[0]["group"], regions, records, lines, colors
         )
         plan.whole = (whole, regions)
         entries.append((whole, record, None))
@@ -1162,14 +1159,13 @@ def _plan_group(ctx, candidates, available):
     return entries, plan if plan.patches else None
 
 
-def _whole_bubble(page_id, group_id, regions, records, lines, color, stroke=None):
+def _whole_bubble(page_id, group_id, regions, records, lines, colors):
     """整泡按物理顺序引用子格补丁，按阅读顺序拼接已裁决的原文。"""
     whole = {
         "regionId": group_id,
         "kind": "bubble",
         **layout.text_layout(lines),
-        "textColor": color,
-        **({"strokeColor": stroke} if stroke is not None else {}),
+        **colors,
         "box": layout.box_union([region["box"] for region in regions]),
         "patch": None,
         "parts": [region["regionId"] for region in regions],
@@ -1428,18 +1424,13 @@ def _split_region(previous, output, page_id, original, region, children):
             child_area[by : by + bh, bx : bx + bw],
             parameters=_MASK_PNG_PARAMS,
         )
+        # 纯拆分不重跑笔画模型，子格重采字色并继承原区域已确认的描边。
+        color = _sample_split_text_color(original, origin, child_area, child["lines"])
         yield {
             "regionId": rid,
             "kind": "bubble",
             **layout.layout_fields(child),
-            "textColor": _sample_split_text_color(
-                original, origin, child_area, child["lines"]
-            ),
-            **(
-                {"strokeColor": region["strokeColor"]}
-                if "strokeColor" in region
-                else {}
-            ),
+            **_text_colors(color, region.get("strokeColor")),
             "box": [x + bx, y + by, bw, bh],
             "patch": _write_patch(
                 output, page_id, rid, pixels, mine & (mask > 0), origin, child_area
@@ -1518,10 +1509,12 @@ def _repartition_page(page, args, root, output, previous):
     ]
     if len(records) > 1:
         lines = [line for c in candidates for line in c["lines"]]
-        color = regions[group_id]["textColor"]
-        stroke = regions[group_id].get("strokeColor")
+        previous_whole = regions[group_id]
+        colors = _text_colors(
+            previous_whole["textColor"], previous_whole.get("strokeColor")
+        )
         whole, record = _whole_bubble(
-            page_id, group_id, page["regions"], records, lines, color, stroke
+            page_id, group_id, page["regions"], records, lines, colors
         )
         page["regions"].append(whole)
         records.append(record)
@@ -1749,12 +1742,21 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         )
 
     if "readingDirection" in args:
-        groups = layout.order_page_groups(
-            groups,
+        # 同组子格与备用整泡始终一起移动，只重排条目，保留上方写入的物理区域顺序。
+        boxes = [
+            (
+                entries[0][0]["kind"],
+                layout.box_union([region["box"] for region, _ in entries]),
+            )
+            for entries in groups
+        ]
+        order = layout.page_group_order(
+            boxes,
             inference,
             args["readingDirection"],
             page_id in args.get("spreadPageIds", ()),
         )
+        groups = [groups[i] for i in order]
     return [record for entries in groups for _, record in entries]
 
 
@@ -1836,12 +1838,7 @@ def _write_text_layout(root, job, maximum_bytes):
                 **layout.layout_fields(region),
                 "kind": region["kind"],
                 "size": [w, h],
-                "textColor": region["textColor"],
-                **(
-                    {"strokeColor": region["strokeColor"]}
-                    if "strokeColor" in region
-                    else {}
-                ),
+                **_text_colors(region["textColor"], region.get("strokeColor")),
                 "distance": _distance_field(crop),
             }
         )
