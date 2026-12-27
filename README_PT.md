@@ -100,11 +100,9 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261225 v0.155.0
-  - Novo recurso `Instruções personalizadas`, aplicadas globalmente em todos os projetos [#1284](../../issues/1284)
-  - Melhoria no reconhecimento de balões conectados em `mangá` [#1285](../../issues/1285)
-  - Velocidade e qualidade de `PDF` significativamente melhoradas [#1286](../../issues/1286)
-  - Correções e melhorias [#1282](../../issues/1282)
+- 20261227 v0.156.0
+  - Velocidade e qualidade da `extração de glossário` e da `revisão de tradução` significativamente melhoradas com `Subagentes` [#1292](../../issues/1292)
+  - Correções e melhorias [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

@@ -97,11 +97,9 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261225 v0.155.0
-  - Neue Funktion `Benutzerdefinierte Anweisungen`, gelten projektübergreifend global [#1284](../../issues/1284)
-  - Erkennung verbundener Sprechblasen bei `Manga` verbessert [#1285](../../issues/1285)
-  - Geschwindigkeit und Qualität bei `PDF` deutlich verbessert [#1286](../../issues/1286)
-  - Fehlerbehebungen und Verbesserungen [#1282](../../issues/1282)
+- 20261227 v0.156.0
+  - Geschwindigkeit und Qualität von `Glossarextraktion` und `Übersetzungsprüfung` durch `Subagenten` deutlich verbessert [#1292](../../issues/1292)
+  - Fehlerbehebungen und Verbesserungen [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\

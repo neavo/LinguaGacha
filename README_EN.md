@@ -100,11 +100,9 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261225 v0.155.0
-  - New feature `Custom instructions`, applied globally across projects [#1284](../../issues/1284)
-  - Improved connected speech bubble detection for `manga` [#1285](../../issues/1285)
-  - Significantly improved speed and quality for `PDF` [#1286](../../issues/1286)
-  - Fixes and improvements [#1282](../../issues/1282)
+- 20261227 v0.156.0
+  - Significantly improved speed and quality of `glossary extraction` and `translation review` via `Subagents` [#1292](../../issues/1292)
+  - Fixes and improvements [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\

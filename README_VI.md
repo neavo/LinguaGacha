@@ -97,11 +97,9 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261225 v0.155.0
-  - Tính năng mới `Hướng dẫn tùy chỉnh`, áp dụng toàn cục cho mọi dự án [#1284](../../issues/1284)
-  - Cải thiện nhận diện bóng thoại dính liền cho `manga` [#1285](../../issues/1285)
-  - Cải thiện đáng kể tốc độ và chất lượng cho `PDF` [#1286](../../issues/1286)
-  - Sửa lỗi và cải tiến [#1282](../../issues/1282)
+- 20261227 v0.156.0
+  - Cải thiện đáng kể tốc độ và chất lượng của `trích xuất thuật ngữ` và `rà soát bản dịch` nhờ cơ chế `Tác tử phụ` [#1292](../../issues/1292)
+  - Sửa lỗi và cải tiến [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\
