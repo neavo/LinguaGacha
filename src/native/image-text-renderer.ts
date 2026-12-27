@@ -125,11 +125,10 @@ export function mount_sheet(sheetIndex: number): void {
   for (const { pageIndex, region, planned, rect } of sheet.items) {
     const [x, y, width, height] = rect;
     const vertical = planned.direction === "vertical-rl";
-    const [r, g, b] = region.textColor;
-    const ink = `rgb(${r} ${g} ${b})`;
+    const ink = `rgb(${region.textColor.join(" ")})`;
     const stroke = region.strokeColor
-      ? `rgb(${region.strokeColor[0]} ${region.strokeColor[1]} ${region.strokeColor[2]})`
-      : image_text_stroke_color(region.textColor); // 优先沿用原图实测描边，缺省按字色亮度自动反色。
+      ? `rgb(${region.strokeColor.join(" ")})`
+      : image_text_stroke_color(region.textColor); // 仅在缺少描边色时按字色亮度反色。
     const strokeWidth = image_text_stroke_width(planned.fontSize);
 
     const [canvasWidth, canvasHeight] = planned.canvasSize; // 排版画布尺寸（旋转时为紧凑旋正尺寸）。

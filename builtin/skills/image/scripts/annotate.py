@@ -29,6 +29,7 @@ MIN_TILE_BOX_WIDTH = 64  # 普通切片最小显示宽度，确保短号顶栏�
 DENSE_MIN_BOX_WIDTH = 120  # 高密块切片最小宽度，容纳 `DENSE` 顶栏标记。
 
 MIN_FONT_SAMPLE_PX = 2.0  # 参与字高估计的最小行框短边像素。
+MIN_CHAR_HEIGHT_PX = 4.0  # 估算容量时限制最小字高，避免极细文字核放大长宽比。
 DEFAULT_FONT_PX = 20.0  # 无法估计行高时的默认字高回退值。
 TARGET_FONT_PX = 36.0  # 目标字高（像素），兼顾小字放大与繁体/密排笔画辨识。
 MAX_UPSCALE = 3.5  # 小字放大倍率上限，抑制过度插值模糊。
@@ -412,13 +413,13 @@ def _pack_page_sheets(tiles):
 
 
 def _estimate_chars(candidate):
-    """按各 OCR 行文字核长短边比估算等效全角字数，供识字阶段拦截跨框串文与假框塞长文。"""
-    total = 0.0  # 累计等效全角字数估计。
+    """按文字核长宽比估算等效全角字数，供识图时核对漏字和串框。"""
+    total = 0.0
     for line in candidate["lines"]:
         width, height = layout.box_size(line["coreBox"])
-        short = max(4.0, min(width, height))  # 行短边字高下限，防极细噪点放大比值。
+        short = max(MIN_CHAR_HEIGHT_PX, min(width, height))
         total += max(1.0, max(width, height) / short)
-    return max(1, int(round(total)))
+    return round(total)
 
 
 def build_page_preview(root: Path, page, image, bubble_masks):

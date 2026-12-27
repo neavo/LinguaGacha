@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { bubble_part_group, index_project_items } from "./pages.mjs";
+import { group_bubble_parts, index_project_items } from "./pages.mjs";
 
 const SHARD_TARGET_PAGES = 10; // 每组目标页数。
 const SHARD_MAX_PAGES = 15; // 单组页数上限；超出时资产内均分，相邻合并也不超过该值。
@@ -10,18 +10,19 @@ const QA_SPREAD_BATCH_MAX_IMAGES = 3; // 含宽幅双页跨页时进一步收紧
 const SPREAD_ASPECT_RATIO = 1.4; // 单页宽高比达到该值视为宽幅双页，降低同批画幅密度。
 const BATCH_TEXT_MAX_BYTES = 14 * 1024; // 留足余量低于 `workspace_run` 16 KiB stdout 截断上限。
 
+const PAGE_FONT_QUARTILE = 0.75; // 用同页上四分位识别多处文字同时缩小的情况。
 const SMALL_FONT_THRESHOLD = 12; // 渲染报告统计与新增低字号对比门槛。
 const EXTREME_SMALL_FONT_THRESHOLD = 8; // 绝对极低字号硬门槛，无论首轮是否存在都触发客观复核。
 const RELATIVE_SMALL_FONT_RATIO = 0.45; // 相对同页常规字号上四分位或原图字号的骤降比例门槛。
 const RELATIVE_SMALL_FONT_MAX = 14; // 相对同页常规字号骤降的字号上限，过滤大标题旁正常正文。
-const SOURCE_SMALL_FONT_MAX = 16; // 相对原图估算字号骤降时的实绘字号上限，拦截假框硬塞长文缩成蚂蚁字。
+const SOURCE_SMALL_FONT_MAX = 16; // 实绘字号不高于此值时，检查它相对原稿的缩小幅度。
 const RELATIVE_SMALL_FONT_MIN_PEERS = 3; // 同页至少具备该数量已译绘字区时才计算同页基准。
-const LARGE_SOURCE_FONT_RATIO = 3.0; // 无框原字号达到同页常规基准 3 倍及以上时附注倍率，提醒核对超大艺术字且不误伤 2x 常规标题。
+const LARGE_SOURCE_FONT_RATIO = 3.0; // 只为明显大于正文的无框字附注倍率，减少普通标题误报。
 const GRID_POSITIONS = [
   ["左上", "中上", "右上"],
   ["左中", "中央", "右中"],
   ["左下", "中下", "右下"],
-]; // 九宫格中文方位标签，以极低字节为视觉 QA 提供定位锚点。
+]; // 按外接框中心标注区域在原图中的方位。
 
 const QA_SINGLE_REPAIR_ACTIONS = new Set(["splitBubble", "mergeBubble"]); // 参数为单对象的轻量改包动作。
 const QA_REPAIR_ACTIONS = new Set([
@@ -116,32 +117,38 @@ export function is_small_font_entry(entry) {
   );
 }
 
-/** 找出单页内命中极低字号硬门槛的区域编号集合（绝对 `<= 8`、相对同页上四分位骤降，或相对原图字号骤降）。 */
-export function find_extreme_small_font_ids(entries) {
-  const painted = (entries ?? []).filter(
-    (entry) => entry?.output === "translated" && typeof entry.fontSize === "number",
-  ); // 同页实际绘字的条目，用于估算常规字号上四分位基准（抵抗半页同时翻车污染中位数）。
-  let reference = null; // 同页实绘字号上四分位基准（样本不足时为 `null`）。
-  if (painted.length >= RELATIVE_SMALL_FONT_MIN_PEERS) {
-    const sorted = painted.map((entry) => entry.fontSize).sort((a, b) => a - b);
-    const p75Index = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.75));
-    reference = sorted[p75Index];
-  }
-  const flagged = new Set(); // 命中极低字号门槛的区域编号集合。
-  for (const entry of painted) {
+/** 统计实际绘字的区域。仅消字、保留原图和失败回退的区域不参与同页字号比较。 */
+export function page_font_stats(entries) {
+  const painted = entries.filter(
+    (entry) => entry.output === "translated" && typeof entry.fontSize === "number",
+  );
+  // 大字倍率用下中位数，避免少数标题抬高基准。整页未绘字时至少要有两个原字号作比较。
+  const sizes = painted.length
+    ? painted.map((entry) => entry.fontSize)
+    : entries.map((entry) => entry.sourceFontSize).filter((size) => typeof size === "number");
+  sizes.sort((a, b) => a - b);
+  const reference =
+    painted.length || sizes.length >= 2 ? sizes[Math.floor((sizes.length - 1) / 2)] : null;
+  const upperQuartile =
+    painted.length >= RELATIVE_SMALL_FONT_MIN_PEERS
+      ? sizes[Math.floor((sizes.length - 1) * PAGE_FONT_QUARTILE)]
+      : null;
+  const extremeIds = new Set();
+  for (const { regionId, fontSize, sourceFontSize } of painted) {
     const dropFromPeers =
-      reference !== null &&
-      entry.fontSize <= RELATIVE_SMALL_FONT_MAX &&
-      entry.fontSize < reference * RELATIVE_SMALL_FONT_RATIO; // 相对同页 p75 基准骤降。
+      upperQuartile !== null &&
+      fontSize <= RELATIVE_SMALL_FONT_MAX &&
+      fontSize < upperQuartile * RELATIVE_SMALL_FONT_RATIO;
     const dropFromSource =
-      typeof entry.sourceFontSize === "number" &&
-      entry.fontSize <= SOURCE_SMALL_FONT_MAX &&
-      entry.fontSize < entry.sourceFontSize * RELATIVE_SMALL_FONT_RATIO; // 相对原图估算字号骤降。
-    if (entry.fontSize <= EXTREME_SMALL_FONT_THRESHOLD || dropFromPeers || dropFromSource) {
-      flagged.add(entry.regionId);
+      typeof sourceFontSize === "number" &&
+      fontSize <= SOURCE_SMALL_FONT_MAX &&
+      fontSize < sourceFontSize * RELATIVE_SMALL_FONT_RATIO;
+    if (fontSize <= EXTREME_SMALL_FONT_THRESHOLD || dropFromPeers || dropFromSource) {
+      extremeIds.add(regionId);
     }
   }
-  return flagged;
+
+  return { extremeIds, reference };
 }
 
 /**
@@ -206,45 +213,14 @@ function box_grid_position(box, width, height) {
   return GRID_POSITIONS[row][col];
 }
 
-/** 计算单页常规字号中位基准（采用中位数而非 p75 以免少数大标题抬高分母；无已译区时回退原图字号）。 */
-function page_reference_font_size(entries) {
-  const painted = (entries ?? [])
-    .filter((entry) => entry?.output === "translated" && typeof entry.fontSize === "number")
-    .map((entry) => entry.fontSize); // 同页已译实绘字号样本。
-  const samples =
-    painted.length > 0
-      ? painted
-      : (entries ?? [])
-          .filter((entry) => typeof entry?.sourceFontSize === "number")
-          .map((entry) => entry.sourceFontSize);
-  if (samples.length < (painted.length > 0 ? 1 : 2)) return null;
-  samples.sort((a, b) => a - b);
-  return samples[Math.floor((samples.length - 1) / 2)];
-}
-
-/** 找出单页内仅存 1 个 `-<n>` 子格的孤立连体气泡，提醒核查是否漏拆或跨格合排。 */
-function find_orphan_bubble_split_ids(entries) {
-  const groups = new Map(); // 气泡组前缀 -> 现存子格 `regionId` 列表。
-  for (const entry of entries ?? []) {
-    if (entry?.kind !== "bubble") continue;
-    const groupId = bubble_part_group(entry.regionId);
-    if (!groupId) continue;
-    const list = groups.get(groupId) ?? [];
-    list.push(entry.regionId);
-    groups.set(groupId, list);
-  }
-  const orphans = new Set(); // 仅剩单个子格的孤立气泡编号集合。
-  for (const ids of groups.values()) {
-    if (ids.length === 1) orphans.add(ids[0]);
-  }
-  return orphans;
-}
-
 /** 单行保留页号、状态、方位、无框原字号与硬告警，便于对照图片精准定位。 */
 function page_text(page, index, total) {
-  const extremeIds = find_extreme_small_font_ids(page.entries);
-  const orphanSplitIds = find_orphan_bubble_split_ids(page.entries);
-  const refFs = page_reference_font_size(page.entries);
+  const { extremeIds, reference } = page_font_stats(page.entries);
+  const parts = group_bubble_parts(page.entries);
+  const orphanSplitIds = new Set(); // 同组只剩一个子格时，需回看原图确认是否漏格。
+  for (const group of parts.values()) {
+    if (group.length === 1) orphanSplitIds.add(group[0].regionId);
+  }
   const sliceNote = page.qaFiles.length > 1 ? ` | slices=${page.qaFiles.length}` : "";
   const lines = [
     `=== [${index + 1}/${total}] ${page.path} | asset=${page.asset_path} | pageId=${page.pageId}${sliceNote} ===`,
@@ -255,7 +231,7 @@ function page_text(page, index, total) {
     if (pos) flags.push(pos);
     if (entry.fontSize !== undefined) flags.push(`fs=${entry.fontSize}`);
     if (entry.kind === "unframed" && typeof entry.sourceFontSize === "number") {
-      const ratio = refFs ? entry.sourceFontSize / refFs : 0;
+      const ratio = reference ? entry.sourceFontSize / reference : 0;
       flags.push(
         ratio >= LARGE_SOURCE_FONT_RATIO
           ? `srcFs=${entry.sourceFontSize}(${ratio.toFixed(1)}x)`
@@ -707,7 +683,7 @@ export function diffQaReports(baselineInput, currentTargets, repairedPages) {
     const key = page_key(page.asset_path, page.pageId);
     const triggers = new Set();
     const details = [];
-    const extremeIds = find_extreme_small_font_ids(page.entries);
+    const { extremeIds } = page_font_stats(page.entries);
 
     if (repairedSet.has(key)) triggers.add("repaired");
     for (const entry of page.entries) {

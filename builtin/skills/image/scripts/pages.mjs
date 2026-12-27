@@ -15,11 +15,16 @@ import {
 } from "@lg/image";
 import { pixels, run_with_webgpu_fallback } from "./inference.mjs";
 
-const BUBBLE_PART_PATTERN = /^(.+)-(?:\d+|qa-[a-f0-9]{12})$/u; // 连体气泡子格编号格式（兼容扫描分格与 QA 重分格，与 `helper.py` 命名一致）。
+// 扫描子格和重分格共用 `rNNNN` 组号。重分格摘要可能全是数字，不能把 `-qa` 算入组号。
+const BUBBLE_PART_PATTERN = /^(r\d+)-(?:\d+|qa-[a-f0-9]{12})$/u;
 
-/** 从连体气泡子格编号提取所属气泡组前缀，非子格返回 `null`。 */
-export function bubble_part_group(regionId) {
-  return typeof regionId === "string" ? (BUBBLE_PART_PATTERN.exec(regionId)?.[1] ?? null) : null;
+/** 识图和 QA 按同一规则收集连体气泡子格，跳过独立区域和整泡。 */
+export function group_bubble_parts(regions) {
+  const groups = Map.groupBy(regions, ({ kind, regionId }) =>
+    kind === "bubble" ? BUBBLE_PART_PATTERN.exec(regionId)?.[1] : undefined,
+  );
+  groups.delete(undefined);
+  return groups;
 }
 
 /** 回填与 QA 都按资产路径和包内行号关联工程快照，行号只在所属资产内唯一。 */
@@ -35,12 +40,11 @@ export function index_project_items(items, assets) {
   return index;
 }
 
-/** 局部排版变更整册发布，中途失败保留旧清单。 */
-function save_book(root, book) {
-  const file = path.join(root, IMAGE_STATE_MEMBER);
+/** 在同一目录写完再替换，写入中断时保留原图片包清单或识图会话。 */
+export function replace_json(file, value) {
   const temp = file + "." + randomUUID();
   try {
-    writeFileSync(temp, JSON.stringify(book));
+    writeFileSync(temp, JSON.stringify(value));
     renameSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
@@ -169,11 +173,6 @@ export async function repartition(directory, correction, previous, output, optio
   return prepare_book(directory, [], output, options, { correction, previous });
 }
 
-/** 子格编号保留原气泡组编号及分隔符。 */
-function region_in_group(regionId, group) {
-  return regionId === group || regionId.startsWith(group + "-");
-}
-
 /** 首次从扫描结果准备全册，或在重分格时合并目标组改动后整册原子发布。 */
 export async function prepare_book(directory, selected, output, options = {}, repair) {
   const { device = "auto", readingDirection, spreadPageIds } = options;
@@ -196,8 +195,11 @@ export async function prepare_book(directory, selected, output, options = {}, re
       previous &&
       previous.book.pages.find((page) => page.pageId === correction.pageId);
     const regions =
-      targetPage?.regions.filter(({ regionId }) => region_in_group(regionId, correction.group)) ??
-      [];
+      targetPage?.regions.filter(
+        ({ kind, regionId }) =>
+          kind === "bubble" &&
+          (BUBBLE_PART_PATTERN.exec(regionId)?.[1] ?? regionId) === correction.group,
+      ) ?? [];
     const affected = new Set(regions.map(({ regionId }) => regionId));
     let request = { readingDirection, spreadPageIds };
     if (correction) {
@@ -305,7 +307,7 @@ export function set_image_bubble_layout(directory, { pageId, regionId }, layout)
   if (!whole) return { status: "repartition_required" };
   if (layout === "whole") whole.layout = layout;
   else delete whole.layout;
-  save_book(root, book);
+  replace_json(path.join(root, IMAGE_STATE_MEMBER), book);
   return { status: "prepared" };
 }
 
@@ -335,7 +337,7 @@ export function set_image_font_sizes(directory, fontSizes) {
       region.fontSize = size;
     }
   }
-  save_book(root, book);
+  replace_json(path.join(root, IMAGE_STATE_MEMBER), book);
   return { directory: resolved, updated: sizes.size };
 }
 
@@ -358,11 +360,11 @@ function update_image_regions(directory, updates, label, apply) {
     apply(region, item);
   }
   read_image_book(book, records); // 复用包契约校验修改后的字段类型与取值范围。
-  save_book(root, book);
+  replace_json(path.join(root, IMAGE_STATE_MEMBER), book);
   return { directory: resolved, updated: updates.length };
 }
 
-/** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单；未指定新描边色时清除旧实测描边回退自动反色。 */
+/** 批量校验后保存字色。未指定描边时清除旧实测值，恢复自动反色。 */
 export function set_image_text_colors(directory, textColors) {
   return update_image_regions(
     directory,

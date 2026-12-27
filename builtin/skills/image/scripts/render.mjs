@@ -4,7 +4,7 @@ import { existsSync, readdirSync, rmdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { pixels } from "./inference.mjs";
 import { publish_directory } from "./pages.mjs";
-import { find_extreme_small_font_ids, is_small_font_entry } from "./qa.mjs";
+import { is_small_font_entry, page_font_stats } from "./qa.mjs";
 
 import {
   AGENT_IMAGE_MAX_EDGE,
@@ -103,7 +103,16 @@ export async function render({
     else throw new Error(`Image output directory already exists: ${target}`);
   }
   return publish_directory(target, async (stage) => {
-    const paths = { assetRoot, source, stage, previews, scratch: path.join(stage, "scratch") };
+    const summary = {
+      translated: 0, // 实际出图区域数（含仅消字）。
+      eraseOnly: 0, // 已完成但译文为空白、仅消字不写字的区域数。
+      originals: 0, // 保持原图的区域数（主动保留加失败回退）。
+      failures: 0, // 带失败 `reason` 的区域数。
+      smallFontCount: 0, // 实绘字号不大于低字号门槛（12）的区域数。
+      extremeSmallFontCount: 0, // 命中极低字号硬门槛（<= 8、相对同页上四分位或原图字号骤降）的区域数。
+    };
+    const paths = { assetRoot, previews, scratch: path.join(stage, "scratch") };
+    const destination = { source, stage, emitDeliver, emitQa, summary };
     const files = [];
     for (const batch of page_batches(pages, byPage, rows, sizes, paths)) {
       await mkdir(paths.scratch);
@@ -126,14 +135,7 @@ export async function render({
         const composition = [];
         for (const plan of batch) {
           composition.push(
-            await prepare_composition(
-              plan,
-              paintsByPlan.get(plan) ?? [],
-              sheets,
-              paths,
-              emitDeliver,
-              emitQa,
-            ),
+            await prepare_composition(plan, paintsByPlan.get(plan) ?? [], sheets, destination),
           );
         }
         await pixels("text_output", { root: source, pages: composition });
@@ -144,28 +146,6 @@ export async function render({
       for (const { report } of batch) {
         files.push(report);
         console.log(`Image page ${files.length}/${pages.length}: ${report.path}`);
-      }
-    }
-    const summary = {
-      translated: 0, // 实际出图区域数（含仅消字）。
-      eraseOnly: 0, // 已完成但译文为空白、仅消字不写字的区域数。
-      originals: 0, // 保持原图的区域数（主动保留加失败回退）。
-      failures: 0, // 带失败 `reason` 的区域数。
-      smallFontCount: 0, // 实绘字号不大于低字号门槛（12）的区域数。
-      extremeSmallFontCount: 0, // 命中极低字号硬门槛（<= 8、相对同页上四分位或原图字号骤降）的区域数。
-    };
-    for (const { entries } of files) {
-      const extremeIds = find_extreme_small_font_ids(entries);
-      for (const entry of entries) {
-        if (entry.output === "translated") {
-          summary.translated++;
-          if (entry.fontSize === undefined) summary.eraseOnly++;
-          else if (is_small_font_entry(entry)) summary.smallFontCount++;
-          if (extremeIds.has(entry.regionId)) summary.extremeSmallFontCount++;
-        } else {
-          summary.originals++;
-        }
-        if (entry.reason) summary.failures++;
       }
     }
     await writeFile(
@@ -218,7 +198,7 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch, previews },
       row: rows.get(page.pageId + "/" + regionId),
       kind: region.kind,
       box: region.box,
-      ...(region.sourceFontSize !== undefined && { sourceFontSize: region.sourceFontSize }),
+      sourceFontSize: region.sourceFontSize,
       output: "original",
     };
     entries.push(entry);
@@ -263,31 +243,41 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch, previews },
     ...(qaSegments && { qaFiles: qaSegments.map((seg) => seg.relative) }),
     entries,
   };
-  return { page, regions, candidates, layout, report, qaSegments, bytes, scratchBase };
+  return { page, candidates, layout, report, qaSegments, bytes, scratchBase };
 }
 
-/** 保留原图的区域标注原因，已绘字区域只标出需要复核的极小字号。 */
-function qa_marks(entries, regions) {
-  const extremeIds = find_extreme_small_font_ids(entries); // 命中极低字号硬门槛的区域编号。
+/** 每页根据同一次字号判定累计整册统计、生成 QA 标记，保证报告与预览一致。 */
+function summarize_page(entries, summary, emitQa) {
+  const { extremeIds } = page_font_stats(entries);
+  summary.extremeSmallFontCount += extremeIds.size;
   const marks = [];
-  for (const { regionId, output, reason } of entries) {
+  for (const entry of entries) {
+    const { regionId, box, output, reason } = entry;
+    if (output === "translated") {
+      summary.translated++;
+      if (entry.fontSize === undefined) summary.eraseOnly++;
+      else if (is_small_font_entry(entry)) summary.smallFontCount++;
+    } else {
+      summary.originals++;
+    }
+    if (reason) summary.failures++;
+
+    if (!emitQa) continue;
     const extreme = extremeIds.has(regionId);
     if (output !== "original" && !extreme) continue;
     const level =
       extreme || reason === "translation_incomplete" ? "warning" : reason ? "error" : "original";
-    marks.push({ regionId, box: regions.get(regionId).box, level });
+    marks.push({ regionId, box, level });
   }
   return marks;
 }
 
 /** 宿主按批绘字，合成时直接读取包内原图与图集切片。 */
 async function prepare_composition(
-  { page, regions, candidates, report, qaSegments, scratchBase },
+  { page, candidates, report, qaSegments, scratchBase },
   pagePaints,
   sheets,
-  paths,
-  emitDeliver,
-  emitQa,
+  { source, stage, emitDeliver, emitQa, summary },
 ) {
   const paints = new Map(pagePaints.map((paint) => [paint.regionId, paint]));
 
@@ -308,15 +298,16 @@ async function prepare_composition(
     if (paint) overlays.push({ box: region.box, sheet: sheets[paint.sheet], rect: paint.rect });
   }
 
+  const marks = summarize_page(report.entries, summary, emitQa);
   const job = {
-    original: path.join(paths.source, page.original),
+    original: path.join(source, page.original),
     width: page.width,
     height: page.height,
     orientation: page.orientation,
     ...(emitDeliver
       ? {
-          output: path.join(paths.stage, "translated", report.path),
-          bilingual: path.join(paths.stage, "bilingual", report.path),
+          output: path.join(stage, "translated", report.path),
+          bilingual: path.join(stage, "bilingual", report.path),
         }
       : {}),
     ...(emitQa
@@ -324,12 +315,12 @@ async function prepare_composition(
           qa: {
             maxEdge: AGENT_IMAGE_MAX_EDGE,
             segments: qaSegments.map((seg) => ({
-              path: path.join(paths.stage, "qa", seg.relative),
+              path: path.join(stage, "qa", seg.relative),
               y0: seg.y0,
               y1: seg.y1,
               label: seg.label,
             })),
-            marks: qa_marks(report.entries, regions),
+            marks,
           },
         }
       : {}),

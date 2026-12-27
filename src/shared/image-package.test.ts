@@ -46,7 +46,7 @@ it.each(["box", "patch"] as const)("拒绝超出页面的 %s", (kind) => {
   expect(() => read_image_book(book, records)).toThrow("Image region bounds exceed page");
 });
 
-it("图片包接受带倾角、左对齐与行段距的区域，拒绝越界参数和未知对齐方式", () => {
+it("图片包保留原稿版式、字号与描边色，拒绝越界参数和未知对齐方式", () => {
   const { book, records } = image_fixture(["page"]);
   const region = book.pages[0]!.regions[0]!;
   const layout = {
@@ -55,9 +55,9 @@ it("图片包接受带倾角、左对齐与行段距的区域，拒绝越界参�
     align: "start",
     lineHeight: 1.65,
     paragraphGap: 0.9,
-    strokeColor: [24, 160, 88] as [number, number, number],
+    strokeColor: [24, 160, 88],
     sourceFontSize: 28,
-  };
+  } as const;
   Object.assign(region, layout);
   expect(read_image_book(book, records).pages[0]!.regions[0]).toMatchObject(layout);
   region.angle = 180;

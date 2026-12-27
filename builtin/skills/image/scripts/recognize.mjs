@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { bubble_part_group, index_project_items, publish_directory } from "./pages.mjs";
+import {
+  group_bubble_parts,
+  index_project_items,
+  publish_directory,
+  replace_json,
+} from "./pages.mjs";
 
 import {
   read_image_package_manifest,
@@ -13,12 +18,13 @@ import { JsonTool } from "@lg/utils/json";
 const SESSION_FILE = "session.json"; // 单页并发识图会话元数据。
 const PROBE_MIN_REQUESTS = 5; // 候选页数超过 4 页时拆分 1 页探针清单，提前拦截纯文本模型或拒图通道。
 const DETAIL_MAX_CHARS = 200; // 异常详情最大摘要长度。
-// 双向字数密度守门常量：拦截误检微型假框被幻觉塞入长文，以及多行无框大区串框/整段漏字。
+// 框内原文字数与 OCR 几何估算相差过大时，要求模型复核串框或漏字。
 const OVERCROWD_MIN_UNITS = 12; // 触发过挤拦截的最低等效全角字数，放过单字标点与短拟声词。
 const OVERCROWD_MAX_RATIO = 3.0; // 等效字数相对几何估算字数的上限倍率。
 const SPARSE_MIN_ESTIMATED = 30; // 触发无框过空拦截的最低几何估算字数。
 const SPARSE_MIN_RATIO = 0.2; // 无框大区等效字数相对估算字数的下限比例。
 const WHITESPACE_CHAR_UNIT = 0.4; // 连续词间空白按间距计入等效字数，防英文大字标题触发过空误报。
+const MAX_RETRY_DETAILS = 4; // 单页复核提示保留的异常组数上限。
 
 /** 判断值是否为普通键值对象（排除 null 与数组）。 */
 const is_record = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -74,46 +80,26 @@ function preserves_paragraphs(region) {
   return Boolean(region.dense) || (region.kind === "unframed" && (region.lineCount ?? 0) >= 2);
 }
 
-/** 估算文本等效全角字符数（中日韩全角计 1，半角/拉丁计 0.5，连续词间空白计 0.4，忽略换行），用于跨语种密度守门。 */
+/** 按等效全角字数比较原文和 OCR 框容量。段落换行不占字宽，连续空白只计一次。 */
 function effective_char_units(text) {
-  let units = 0; // 累计等效全角字数。
-  let inSpace = false; // 折叠连续词间空白，避免多空格虚增密度。
-  for (const ch of text.trim()) {
-    if (ch === "\n" || ch === "\r") {
-      inSpace = false;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      if (!inSpace) {
-        units += WHITESPACE_CHAR_UNIT;
-        inSpace = true;
-      }
-      continue;
-    }
-    inSpace = false;
-    const code = ch.codePointAt(0); // 韩文音节跨行需补空格故不在 is_cjk_join_char 中，但排版仍占全角宽。
-    units += is_cjk_join_char(ch) || (code >= 0xac00 && code <= 0xd7af) ? 1 : 0.5;
+  let units = 0;
+  for (const ch of text.replace(/[^\S\n]+/gu, " ")) {
+    if (ch === "\n") continue;
+    if (ch === " ") units += WHITESPACE_CHAR_UNIT;
+    else units += is_cjk_join_char(ch) || /[가-힣]/u.test(ch) ? 1 : 0.5; // 韩文按词连接，音节仍占全角宽。
   }
   return units;
 }
 
 /** 检查同组连体气泡子格是否出现部分有字、部分判空（典型为模型违规跨格合并）。 */
 function find_partial_empty_bubbles(page, kept) {
-  const groups = new Map(); // 气泡组前缀 -> `{ keptNums, emptyNums }`。
-  for (const region of page.regions) {
-    if (region.kind !== "bubble") continue;
-    const groupId = bubble_part_group(region.regionId);
-    if (!groupId) continue;
-    let state = groups.get(groupId);
-    if (!state) {
-      state = { keptNums: [], emptyNums: [] };
-      groups.set(groupId, state);
+  const anomalies = [];
+  for (const [groupId, parts] of group_bubble_parts(page.regions)) {
+    const keptNums = [];
+    const emptyNums = [];
+    for (const { regionId, num } of parts) {
+      (kept.has(regionId) ? keptNums : emptyNums).push(`#${num}`);
     }
-    if (kept.has(region.regionId)) state.keptNums.push(`#${region.num}`);
-    else state.emptyNums.push(`#${region.num}`);
-  }
-  const anomalies = []; // 触发部分判空的连体气泡组摘要。
-  for (const [groupId, { keptNums, emptyNums }] of groups) {
     if (keptNums.length > 0 && emptyNums.length > 0) {
       anomalies.push(`${groupId} (${keptNums.join(",")} kept, ${emptyNums.join(",")} empty)`);
     }
@@ -210,19 +196,28 @@ function format_page_prompt(page) {
   return [`页面：${page.path}（共 ${page.regions.length} 行 JSONL）`, items.join(" ")].join("\n");
 }
 
-/** 按会话目录布局生成 `batch_llm_request` 清单 JSON。 */
-function format_manifest(ids, inputFiles = null) {
-  return JSON.stringify(
-    {
-      format: "messages",
-      requests: ids.map((id) => ({
-        id,
-        input_file: inputFiles?.get(id) ?? `../inputs/${id}.json`,
-      })),
-    },
-    null,
-    2,
+/** 首轮和续跑共用清单格式。只有需要定向复核的页复制原请求，避免改写首轮图片与提示。 */
+function write_manifest(directory, name, pages) {
+  const inputs = path.join(directory, "inputs");
+  const requests = pages.map((page) => {
+    const id = page.requestId;
+    let file = `${id}.json`;
+    const notice = build_retry_notice(page);
+    if (notice) {
+      const payload = JSON.parse(readFileSync(path.join(inputs, file), "utf8"));
+      const user = payload.messages.find((message) => message.role === "user");
+      user.content.push({ type: "text", text: notice });
+      file = `${id}.${name}.json`;
+      writeFileSync(path.join(inputs, file), JSON.stringify(payload));
+    }
+    return { id, input_file: `../inputs/${file}` };
+  });
+  const relative = path.join("manifests", `${name}.json`);
+  writeFileSync(
+    path.join(directory, relative),
+    JSON.stringify({ format: "messages", requests }, null, 2),
   );
+  return relative;
 }
 
 /**
@@ -247,9 +242,8 @@ export async function prepareRecognize(scans, workDir, options = {}) {
 
   await publish_directory(targetDir, (stageDir) => {
     const inputsDir = path.join(stageDir, "inputs");
-    const manifestsDir = path.join(stageDir, "manifests");
     mkdirSync(inputsDir);
-    mkdirSync(manifestsDir);
+    mkdirSync(path.join(stageDir, "manifests"));
     for (const [batchIndex, { name, scan }] of scans.entries()) {
       if (!is_non_empty_string(name) || names.has(name)) {
         throw new Error(`Invalid or duplicate scan name: ${name}`);
@@ -329,15 +323,11 @@ export async function prepareRecognize(scans, workDir, options = {}) {
       });
     }
 
-    const ids = pages.map((page) => page.requestId);
-    if (ids.length >= PROBE_MIN_REQUESTS) {
-      probeFile = path.join(targetDir, "manifests", "probe.json");
-      requestFile = path.join(targetDir, "manifests", "rest.json");
-      writeFileSync(path.join(manifestsDir, "probe.json"), format_manifest([ids[0]]));
-      writeFileSync(path.join(manifestsDir, "rest.json"), format_manifest(ids.slice(1)));
-    } else if (ids.length > 0) {
-      requestFile = path.join(targetDir, "manifests", "all.json");
-      writeFileSync(path.join(manifestsDir, "all.json"), format_manifest(ids));
+    if (pages.length >= PROBE_MIN_REQUESTS) {
+      probeFile = write_manifest(stageDir, "probe", pages.slice(0, 1));
+      requestFile = write_manifest(stageDir, "rest", pages.slice(1));
+    } else if (pages.length > 0) {
+      requestFile = write_manifest(stageDir, "all", pages);
     }
 
     writeFileSync(
@@ -350,8 +340,8 @@ export async function prepareRecognize(scans, workDir, options = {}) {
     directory: targetDir,
     totalPages: pages.length,
     skippedEmptyPages,
-    probeFile,
-    requestFile,
+    probeFile: probeFile && path.join(targetDir, probeFile),
+    requestFile: requestFile && path.join(targetDir, requestFile),
     batches,
   };
 }
@@ -445,7 +435,7 @@ async function parse_page_jsonl(text, page) {
     return {
       ok: false,
       reason: "partial_empty_bubble",
-      detail: partialBubbles.slice(0, 4).join("; "),
+      detail: partialBubbles.slice(0, MAX_RETRY_DETAILS).join("; "),
     };
   }
   const anomalies = find_density_anomalies(page, kept);
@@ -453,7 +443,7 @@ async function parse_page_jsonl(text, page) {
     return {
       ok: false,
       reason: "density_anomaly",
-      detail: anomalies.slice(0, 4).join("; "),
+      detail: anomalies.slice(0, MAX_RETRY_DETAILS).join("; "),
     };
   }
   return { ok: true, kept };
@@ -496,51 +486,46 @@ async function read_page_result(page, item, indexDir) {
   return await parse_page_jsonl(payload?.response?.text, page);
 }
 
-/**
- * 汇总一次或多次 `batch_llm_request` 结果索引（探针 + 余量 + 续跑），按页严格校验并自动产出失败页续跑清单。
- */
+/** 在第一次异步解析前同步收拢并校验索引，避免同进程内的另一次收集用旧会话覆盖新结果。 */
+function collect_indexes(sessionPath, session, resultFiles) {
+  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
+  if (!Array.isArray(files)) throw new Error("Expected result file path or array of paths");
+
+  const saved = session.resultFiles ?? [];
+  const paths = new Set(saved.filter((file) => existsSync(file)));
+  for (const file of files) paths.add(path.resolve(file));
+  const merged = [...paths];
+  const indexes = merged.map((file) => {
+    const index = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(index?.requests)) {
+      throw new Error(`Invalid batch_llm_request result index: ${file}`);
+    }
+    return { requests: index.requests, directory: path.dirname(file) };
+  });
+
+  // 非法索引不得污染后续续跑。重复传入相同路径时无需重写会话。
+  if (merged.length !== saved.length || merged.some((file, i) => file !== saved[i])) {
+    replace_json(sessionPath, { ...session, resultFiles: merged });
+  }
+  return indexes;
+}
+
+/** 汇总探针、余量与续跑结果。每页只保留首次成功的响应，失败页按最新原因续跑。 */
 export async function collectRecognize(sessionDir, resultFiles) {
   const dir = path.resolve(sessionDir);
   const sessionPath = path.join(dir, SESSION_FILE);
   if (!existsSync(sessionPath)) throw new Error(`Missing recognize session: ${sessionPath}`);
   const session = JSON.parse(readFileSync(sessionPath, "utf8"));
   const { batches, pages } = session;
-
-  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
-  if (!Array.isArray(files)) throw new Error("Expected result file path or array of paths");
-
-  // 合并会话已记录的历史结果文件（仅保留仍存在的路径），避免跨步调用漏传探针或前序结果导致重跑已过页。
-  const savedFiles = Array.isArray(session.resultFiles) ? session.resultFiles : []; // 会话已持久化的原始路径清单。
-  const priorFiles = savedFiles.filter((file) => typeof file === "string" && existsSync(file)); // 仍存在的历史结果文件。
-  const mergedFiles = []; // 去重后的全量待聚合结果索引路径。
-  const seenFiles = new Set(); // 按绝对路径去重。
-  for (const file of [...priorFiles, ...files.map((item) => path.resolve(item))]) {
-    if (seenFiles.has(file)) continue;
-    seenFiles.add(file);
-    mergedFiles.push(file);
-  }
-
-  const pageById = new Map(pages.map((page) => [page.requestId, page])); // `requestId` 到页元数据的索引。
-  const states = new Map(); // 已校验成功的页面不再被旧失败覆盖。
-  for (const indexPath of mergedFiles) {
-    const index = JSON.parse(readFileSync(indexPath, "utf8"));
-    const indexDir = path.dirname(indexPath);
-    if (!Array.isArray(index?.requests)) {
-      throw new Error(`Invalid batch_llm_request result index: ${indexPath}`);
-    }
-    for (const item of index.requests) {
+  const indexes = collect_indexes(sessionPath, session, resultFiles);
+  const pageById = new Map(pages.map((page) => [page.requestId, page]));
+  const states = new Map();
+  for (const { requests, directory } of indexes) {
+    for (const item of requests) {
       const page = pageById.get(item?.id);
       if (!page || states.get(item.id)?.ok) continue;
-      states.set(item.id, await read_page_result(page, item, indexDir));
+      states.set(item.id, await read_page_result(page, item, directory));
     }
-  }
-  // 全部结果索引合法读取后才持久化累积列表，避免非法路径污染会话元数据，同时清理已失效旧路径。
-  if (
-    mergedFiles.length !== savedFiles.length ||
-    mergedFiles.some((file, index) => file !== savedFiles[index])
-  ) {
-    session.resultFiles = mergedFiles;
-    writeFileSync(sessionPath, JSON.stringify(session, null, 2));
   }
 
   const noImage = [...states.values()].some((state) => state.noImage); // 任一页声明拒图即中止。
@@ -589,36 +574,10 @@ export async function collectRecognize(sessionDir, resultFiles) {
     }
   }
 
-  let retryFile = null;
-  if (!noImage && failedPages.length > 0) {
-    const retryTag = randomUUID();
-    const retryInputs = new Map(); // 可自纠异常页附带定向复核提示的新请求文件相对路径。
-    for (const failed of failedPages) {
-      const notice = build_retry_notice(failed);
-      if (!notice) continue;
-      const basePath = path.join(dir, "inputs", `${failed.requestId}.json`);
-      if (!existsSync(basePath)) continue;
-      const payload = JSON.parse(readFileSync(basePath, "utf8"));
-      const userMsg = payload?.messages?.find((msg) => msg?.role === "user");
-      if (Array.isArray(userMsg?.content)) {
-        userMsg.content.push({ type: "text", text: notice });
-        const rel = `../inputs/${failed.requestId}.retry-${retryTag}.json`;
-        writeFileSync(
-          path.join(dir, "inputs", `${failed.requestId}.retry-${retryTag}.json`),
-          JSON.stringify(payload),
-        );
-        retryInputs.set(failed.requestId, rel);
-      }
-    }
-    retryFile = path.join(dir, "manifests", `retry-${retryTag}.json`);
-    writeFileSync(
-      retryFile,
-      format_manifest(
-        failedPages.map((page) => page.requestId),
-        retryInputs,
-      ),
-    );
-  }
+  const retryFile =
+    !noImage && failedPages.length
+      ? path.join(dir, write_manifest(dir, `retry-${randomUUID()}`, failedPages))
+      : null;
 
   return {
     complete: succeededPages === pages.length,
