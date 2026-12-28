@@ -103,7 +103,6 @@ import {
 import { read_agent_tool_calls } from "./agent-message";
 import {
   AGENT_SUBAGENT_END_ENTRY_KIND,
-  AGENT_SUBAGENT_MAX_TURNS,
   AGENT_SUBAGENT_RESULT_MAX_BYTES,
   AGENT_SUBAGENT_START_ENTRY_KIND,
   AgentSubagentView,
@@ -1444,7 +1443,6 @@ export class AgentChat {
         agent: {
           extensions: this.subagentExtensions,
           instructions,
-          maxTurns: AGENT_SUBAGENT_MAX_TURNS,
         },
         init: async (tx, id) => {
           providerSessionId = (await tx.doc(ProviderDoc, id)).sessionId;
@@ -1489,9 +1487,7 @@ export class AgentChat {
       let status: AgentSubagentToolResult["status"] = "completed";
       let errorMessage: string | undefined;
       if (unanswered !== undefined) {
-        if (unanswered.reason === "turn_limit") {
-          status = "turn_limit";
-        } else if (unanswered.reason === "aborted") {
+        if (unanswered.reason === "aborted") {
           status = "stopped";
         } else {
           status = "failed";
@@ -1507,7 +1503,7 @@ export class AgentChat {
         await default_native_fs.write_file(path.join(workDirAbs, "result.md"), rawText);
       }
       // 文件写入也属于交付，只有成功保存完整结果后才能标记成功。
-      endStatus = status === "failed" ? "error" : status === "stopped" ? "stopped" : "success";
+      endStatus = status === "completed" ? "success" : status === "stopped" ? "stopped" : "error";
       return {
         status,
         agent: persona,

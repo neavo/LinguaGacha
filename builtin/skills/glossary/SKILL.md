@@ -129,7 +129,7 @@ description: 查询、解释、提取、检查、修改或整理术语规则时�
 ```
 
 3. **收拢、仲裁与闭环收敛**：
-   - 对 `failed` 或 `turn_limit` 子项仅局部补派或补查，不重跑已成功分片。
+   - 对 `failed` 子项仅局部补派或补查，不重跑已成功分片。
    - 收集各成功回执的 `${work_dir}/rules.json`，用 1 次脚本调用本包 `mergeResults`（传入全工程条目流以核验全局命中，以及 `existingEntries: await ws.readDataset('glossary')`）并仅打印 `res.report`。
    - 逐类闭环处理报告中的全部缺口，直至均形成明确结论（收录、修正、排除或记录未决依据）：
      - **冲突与既有保护**：仲裁 `SHARD_CONFLICTS` 与 `EXISTING_CONFLICTS`（绝不静默覆盖既有规则）。
