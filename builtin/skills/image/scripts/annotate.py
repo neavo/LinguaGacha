@@ -29,7 +29,7 @@ MIN_TILE_BOX_WIDTH = 64  # 普通切片最小显示宽度，确保短号顶栏�
 DENSE_MIN_BOX_WIDTH = 120  # 高密块切片最小宽度，容纳 `DENSE` 顶栏标记。
 
 MIN_FONT_SAMPLE_PX = 2.0  # 参与字高估计的最小行框短边像素。
-MIN_CHAR_HEIGHT_PX = 4.0  # 估算容量时限制最小字高，避免极细文字核放大长宽比。
+MIN_CHAR_HEIGHT_PX = 4.0  # 估算无框容量时限制最小字高，避免极细文字核放大长宽比。
 DEFAULT_FONT_PX = 20.0  # 无法估计行高时的默认字高回退值。
 TARGET_FONT_PX = 36.0  # 目标字高（像素），兼顾小字放大与繁体/密排笔画辨识。
 MAX_UPSCALE = 3.5  # 小字放大倍率上限，抑制过度插值模糊。
@@ -37,10 +37,6 @@ MIN_SCALE = 0.5  # 超大标题缩小倍率下限。
 MIN_BUBBLE_TILE_EDGE = 96  # 气泡缩小后的最小短边像素。
 SHARPEN_MIN_SCALE = 1.5  # 显著放大时叠加轻锐化抑制笔画粘连。
 
-BUBBLE_DET_PAD_RATIO = 0.60  # 气泡文字检测框相对字高的外扩比例。
-BUBBLE_DET_PAD_MIN = 8  # 气泡外扩下限（像素）。
-BUBBLE_DET_PAD_MAX = 36  # 气泡外扩上限（像素）。
-BUBBLE_MASK_DILATE_RADIUS = 4  # 气泡掩码外扩半径，保留紧贴泡缘的笔画。
 UNFRAMED_DET_PAD_RATIO = 0.55  # 无框文字相对字高的外扩比例。
 UNFRAMED_DET_PAD_MIN = 6  # 无框文字外扩下限（像素）。
 NEIGHBOR_GUARD_RADIUS = 2  # 扣减邻框文字区时的安全外扩像素，斩断紧邻气泡渗字。
@@ -242,12 +238,13 @@ def _build_reference_image(image, page):
     )
 
 
-def _crop_region_tile(image, page, candidate, is_dense, area_mask):
-    """裁出单个候选区高清切片：扣减邻框文字区、纯色遮蔽外围并按目标字高放大锐化。"""
+def _crop_region_tile(image, page, candidate, is_dense, bubble_masks):
+    """裁出单个候选区高清切片：气泡保留完整物理轮廓，无框按字高外扩，均扣减邻区文字后放大锐化。"""
     page_h, page_w = page["height"], page["width"]
     lines = candidate["lines"]
     ax, ay, aw, ah = candidate["area"]
-    font_px = _estimate_font_px(candidate)  # 估计原文字高，用于计算外扩半径与缩放比。
+    font_px = _estimate_font_px(candidate)  # 估计原文字高，用于计算无框外扩半径与缩放比。
+    is_bubble = candidate["kind"] == "bubble"  # 气泡走物理轮廓切片，无框走字高比例外扩。
 
     all_pts = np.asarray(
         [pt for line in lines for pt in line["box"]], np.int32
@@ -255,14 +252,12 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
     dx0, dy0 = int(all_pts[:, 0].min()), int(all_pts[:, 1].min())
     dx1, dy1 = int(all_pts[:, 0].max()) + 1, int(all_pts[:, 1].max()) + 1
 
-    # 气泡外扩设上限贴合泡缘；无框大字不封顶，依赖距离场外扩控制耗时。
-    if candidate["kind"] == "bubble":
-        pad = min(
-            BUBBLE_DET_PAD_MAX,
-            max(BUBBLE_DET_PAD_MIN, round(font_px * BUBBLE_DET_PAD_RATIO)),
-        )
-    else:
-        pad = max(UNFRAMED_DET_PAD_MIN, round(font_px * UNFRAMED_DET_PAD_RATIO))
+    # 气泡按扫描期内缩半径对称还原泡壁；无框按字高比例外扩（大字不封顶，依赖距离场控耗时）。
+    pad = (
+        fill.inset_radius(aw, ah)
+        if is_bubble
+        else max(UNFRAMED_DET_PAD_MIN, round(font_px * UNFRAMED_DET_PAD_RATIO))
+    )
 
     # 在包含检测框与候选区的局部窗口内计算掩码，避免整页分配。
     wx0 = max(0, min(ax, dx0) - pad - TILE_CROP_MARGIN)
@@ -276,23 +271,22 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
         pts = np.asarray(line["box"], np.int32) - [wx0, wy0]
         cv2.fillConvexPoly(det_mask, pts, 255)
 
-    # 气泡保留区须同时落在微扩后的气泡轮廓内，防止外扩越过泡框带入画稿或邻泡。
-    if candidate["kind"] == "bubble":
-        bmask = np.zeros((wh, ww), np.uint8)
-        by0, bx0 = ay - wy0, ax - wx0
-        bmask[by0 : by0 + ah, bx0 : bx0 + aw] = area_mask
-        keep = (
-            fill.dilate_circle(det_mask, pad)
-            & cv2.dilate(bmask, fill.ellipse(BUBBLE_MASK_DILATE_RADIUS))
-        ) | det_mask
-    else:
-        keep = fill.dilate_circle(det_mask, pad)
-
-    # 扣减其他候选区的文字框，彻底阻断紧邻气泡或旁白顶底行渗入当前切片。
-    other_det = np.zeros((wh, ww), np.uint8)
+    # 单次遍历同页邻居：气泡额外收集其他气泡掩码防共享切缝渗漏，所有类型均收集邻区文字框防串字。
+    other_bmask = np.zeros((wh, ww), np.uint8) if is_bubble else None  # 窗口内其余气泡联合掩码。
+    other_det = np.zeros((wh, ww), np.uint8)  # 窗口内其余候选区的文字检测框掩码。
     for other in page["candidates"]:
         if other["regionId"] == candidate["regionId"]:
             continue
+        if is_bubble and other["kind"] == "bubble":
+            ox, oy, ow, oh = other["area"]
+            ix0, iy0 = max(wx0, ox), max(wy0, oy)
+            ix1, iy1 = min(wx1, ox + ow), min(wy1, oy + oh)
+            if ix0 < ix1 and iy0 < iy1:
+                other_bmask[iy0 - wy0 : iy1 - wy0, ix0 - wx0 : ix1 - wx0] |= (
+                    bubble_masks[other["regionId"]][
+                        iy0 - oy : iy1 - oy, ix0 - ox : ix1 - ox
+                    ]
+                )
         for oline in other["lines"]:
             opts = np.asarray(oline["box"], np.int32) - [wx0, wy0]
             if (
@@ -303,9 +297,21 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
             ):
                 continue
             cv2.fillConvexPoly(other_det, opts, 255)
+
+    # 气泡保留完整物理轮廓并外扩还原泡壁（同页气泡掩码严格互斥，直接扣减 `other_bmask` 即可）。
+    if is_bubble:
+        bmask = np.zeros((wh, ww), np.uint8)  # 当前气泡的紧裁物理轮廓掩码。
+        by0, bx0 = ay - wy0, ax - wx0
+        bmask[by0 : by0 + ah, bx0 : bx0 + aw] = bubble_masks[candidate["regionId"]]
+        keep = cv2.dilate(bmask, fill.ellipse(pad)) & ~other_bmask
+    else:
+        keep = fill.dilate_circle(det_mask, pad)
+
+    # 扣减邻区文字安全带斩断渗字，最后统一并回自身检测框保住越界笔画。
     if np.any(other_det):
-        other_guard = cv2.dilate(other_det, fill.ellipse(NEIGHBOR_GUARD_RADIUS))
-        keep = (keep & ~other_guard) | det_mask
+        other_guard = cv2.dilate(other_det, fill.ellipse(NEIGHBOR_GUARD_RADIUS))  # 邻框安全避让带。
+        keep &= ~other_guard
+    keep |= det_mask
 
     kx, ky, kw, kh = cv2.boundingRect(keep)
     cx0 = max(0, kx - TILE_CROP_MARGIN)
@@ -332,11 +338,7 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
         scale = min(1.0, fit_scale)
     else:
         scale = max(MIN_SCALE, min(MAX_UPSCALE, TARGET_FONT_PX / max(1.0, font_px)))
-        if (
-            candidate["kind"] == "bubble"
-            and scale < 1.0
-            and min(cw, ch) * scale < MIN_BUBBLE_TILE_EDGE
-        ):
+        if is_bubble and scale < 1.0 and min(cw, ch) * scale < MIN_BUBBLE_TILE_EDGE:
             scale = min(1.0, MIN_BUBBLE_TILE_EDGE / max(1, min(cw, ch)))
         scale = min(scale, fit_scale)
 
@@ -413,7 +415,7 @@ def _pack_page_sheets(tiles):
 
 
 def _estimate_chars(candidate):
-    """按文字核长宽比估算等效全角字数，供识图时核对漏字和串框。"""
+    """按无框文字核长宽比估算等效全角字数，供识图密度守门核对漏字和串框。"""
     total = 0.0
     for line in candidate["lines"]:
         width, height = layout.box_size(line["coreBox"])
@@ -455,16 +457,13 @@ def build_page_preview(root: Path, page, image, bubble_masks):
             "kind": candidate["kind"],
             "direction": candidate["direction"],
             "lineCount": len(candidate["lines"]),
-            "estimatedChars": _estimate_chars(candidate),
             "dense": dense,
         }
+        # 仅无框区参与识图密度守门，气泡由完整物理轮廓切片展示、无需按残缺 OCR 框估字数。
+        if candidate["kind"] == "unframed":
+            region["estimatedChars"] = _estimate_chars(candidate)
         entry["regions"].append(region)
-        mask = (
-            bubble_masks[candidate["regionId"]]
-            if candidate["kind"] == "bubble"
-            else None
-        )
-        tile = _crop_region_tile(image, page, candidate, dense, mask)
+        tile = _crop_region_tile(image, page, candidate, dense, bubble_masks)
         tiles.append({**region, "img": tile})
 
     for sheet_idx, items in enumerate(_pack_page_sheets(tiles), 1):
