@@ -34,6 +34,7 @@ export const ZIG_CC_X86_BASE_ARGS = Object.freeze([
   "-shared",
   "-O2",
   "-s",
+  process.platform === "win32" ? "-Wl,--out-implib,NUL" : "-Wl,--out-implib,/dev/null", // 按宿主平台丢弃多余的导入库 .lib 副产物
 ]);
 
 /** 读取文件路径或归一化 Buffer / Uint8Array 输入。 */
@@ -220,6 +221,8 @@ function generateProxyForwarderC(dllName, exportsInfo) {
 /**
  * 生成跨引擎通用代理核心头文件 `lg_proxy_core.h`：
  * - `lg_patch_iat`：兼容 INT 与无 INT（`OriginalFirstThunk == 0`，如 Delphi PE），扫全表不提前 `break`；
+ * - `lg_hotpatch_api`：标准 Win32 `/hotpatch`（`8B FF` + 前 5B `90/CC`，自动跟随 `FF 25`/`E9` 转发桩），兼容运行时动态解析 IAT 的 32 位 PE；
+ * - `lg_hook_api`：优先 `lg_hotpatch_api`，未命中时自动回退主模块 `lg_patch_iat`；
  * - `lg_load_private_font` / `lg_unload_private_font`：`FR_PRIVATE` 免安装加载校准 `LGBaseFont`；
  * - `lg_set_ansi_window_title_w`：经 `DefWindowProcW(WM_SETTEXT)` 绕过 `user32` `W → ACP → A` 有损转码；
  * - `enableTunnel` 为 true 时附带 SJIS 静态（`g_static_tunnel`）+ 动态（`0xF8..0xF9` 临界区）编解码器。
@@ -284,6 +287,47 @@ function generateProxyCoreHeader(options = {}) {
     "    }",
     "  }",
     "  return patched;",
+    "}",
+    "",
+    "/* 标准 Win32 /hotpatch 挂钩：自动追踪 FF 25 / E9 转发桩，校验 8B FF + 前 5B 90/CC 后原子落位，兼容动态解析 IAT 的 32 位 PE。 */",
+    "static int lg_hotpatch_api(const char *dllName, const char *funcName, void *hookFn, void **origOut) {",
+    "  if (!dllName || !funcName || !hookFn) return 0;",
+    "  HMODULE mod = GetModuleHandleA(dllName);",
+    "  if (!mod) mod = LoadLibraryA(dllName);",
+    "  if (!mod) return 0;",
+    "  uint8_t *fn = (uint8_t *)GetProcAddress(mod, funcName);",
+    "  if (!fn) return 0;",
+    "  for (int hop = 0; hop < 3; hop++) {",
+    "    if (fn[0] == 0x8B && fn[1] == 0xFF) break; /* 已抵达标准 mov edi, edi 热补丁入口 */",
+    "    if (fn[0] == 0xFF && fn[1] == 0x25) { /* 跟随 JMP [imm32] 导入表转发桩 */",
+    "      uint8_t **slot = *(uint8_t ***)(fn + 2);",
+    "      if (!slot || !*slot) break;",
+    "      fn = *slot;",
+    "    } else if (fn[0] == 0xE9) { /* 跟随 JMP rel32 相对跳转桩 */",
+    "      fn = fn + 5 + *(int32_t *)(fn + 1);",
+    "    } else {",
+    "      break;",
+    "    }",
+    "  }",
+    "  if (!(fn[0] == 0x8B && fn[1] == 0xFF)) return 0;",
+    "  for (int i = -5; i < 0; i++) {",
+    "    if (fn[i] != 0x90 && fn[i] != 0xCC) return 0; /* 校验前 5B 均为 NOP/INT3 填充 */",
+    "  }",
+    "  DWORD oldProt = 0;",
+    "  if (!VirtualProtect(fn - 5, 7, PAGE_EXECUTE_READWRITE, &oldProt)) return 0;",
+    "  fn[-5] = 0xE9; /* 写入 5B 长跳指向 hookFn */",
+    "  *(int32_t *)(fn - 4) = (int32_t)((uint8_t *)hookFn - fn);",
+    "  *(volatile uint16_t *)fn = 0xF9EB; /* 原子写入 2B 短跳 jmp -7 至 fn[-5] */",
+    "  FlushInstructionCache(GetCurrentProcess(), fn - 5, 7);",
+    "  VirtualProtect(fn - 5, 7, oldProt, &oldProt);",
+    "  if (origOut) *origOut = (void *)(fn + 2); /* 跳过 2B 热补丁头进入原函数体 */",
+    "  return 1;",
+    "}",
+    "",
+    "/* 统一挂钩入口：优先标准 /hotpatch（兼容动态 IAT 虚拟封装 PE），未命中时回退主模块 IAT 挂钩。 */",
+    "static int lg_hook_api(const char *dllName, const char *funcName, void *hookFn, void **origOut) {",
+    "  if (lg_hotpatch_api(dllName, funcName, hookFn, origOut)) return 1;",
+    "  return lg_patch_iat(GetModuleHandleA(NULL), dllName, funcName, hookFn, origOut);",
     "}",
     "",
     "/* 绕过 user32 对 ANSI 窗口的 W -> ACP -> A 有损转码，安全刷新顶层窗口标题。 */",
