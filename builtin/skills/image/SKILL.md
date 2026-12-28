@@ -40,7 +40,7 @@ import * as image from '@lg-skill/image/scripts/image.mjs';
 console.log({ missingPip: uv.missing(image.PIP_DEPENDENCIES), missingModels: image.missing_models() });
 ```
 
-- **补齐缺口**：先告知用户待更新的共享依赖与模型（全套约 108 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await image.prepare_models()`），从**下一次** `workspace_run` 生效。
+- **补齐缺口**：先告知用户待更新的共享依赖与模型（全套约 123 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await image.prepare_models()`），从**下一次** `workspace_run` 生效。
 - **设备与降级**：默认自动选 GPU/CPU（故障自动降级 CPU 并按 `runtime.fallback` 说明）；仅指定或排障时强制 CPU（`scan` 第 3 参传 `'cpu'`，其余传 `{ device: 'cpu' }`）。
 
 ## 1. 几何扫描与请求打包
