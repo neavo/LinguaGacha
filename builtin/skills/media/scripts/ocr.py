@@ -4,7 +4,7 @@ DB 后处理来自 RapidOCR 3.10.0 `ch_ppocr_det/utils.py`（Apache-2.0），
 按需懒加载 `cv2` 与 `pyclipper`。
 """
 
-# 归一化、检测框后处理和识别输入布局须与 `image/scripts/ocr.py` 同步。缩放预算和检测阈值由各技能分别选择。
+# 归一化与检测框后处理须与 `image/scripts/ocr.py` 同步。缩放预算、检测阈值和识别输入由各技能按需维护。
 import math
 
 import numpy as np
@@ -27,7 +27,13 @@ def _detection_input(image, ratio):
     height, width = image.shape[:2]
     target_h = max(32, int(round(height * ratio / 32) * 32))
     target_w = max(32, int(round(width * ratio / 32) * 32))
-    normalized = cv2.resize(image, (target_w, target_h)).astype(np.float32)
+    # 缩图用区域平均抗混叠保留细笔画，放大保持双线性避免 INTER_AREA 退化为最近邻锯齿。
+    interp = (
+        cv2.INTER_AREA if target_h < height or target_w < width else cv2.INTER_LINEAR
+    )
+    normalized = cv2.resize(image, (target_w, target_h), interpolation=interp).astype(
+        np.float32
+    )
     normalized -= _DETECTION_MEAN_255
     normalized *= _DETECTION_INV_STD_255
     return np.ascontiguousarray(normalized.transpose(2, 0, 1)[None])
@@ -94,12 +100,13 @@ def _detection_records(
     import cv2
     import pyclipper
 
+    # 二值化并轻度膨胀连通细碎笔画，提取轮廓候选取前 `_DETECTION_CANDIDATES` 个。
     bitmap = cv2.dilate(
         (prediction > threshold).astype(np.uint8), np.ones((2, 2), np.uint8)
     )
     contours, _ = cv2.findContours(bitmap * 255, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     map_h, map_w = prediction.shape
-    records = []
+    records = []  # 过滤并通过外扩检验的检测记录列表。
     for contour in contours[:_DETECTION_CANDIDATES]:
         points, side = _mini_box(contour)
         if side < _DETECTION_MIN_SIZE:
@@ -116,12 +123,13 @@ def _detection_records(
         )
         mask = np.zeros((y1 - y0 + 1, x1 - x0 + 1), np.uint8)
         cv2.fillPoly(mask, (points - [x0, y0]).reshape(1, -1, 2).astype(np.int32), 1)
-        score = cv2.mean(prediction[y0 : y1 + 1, x0 : x1 + 1], mask)[0]
+        score = cv2.mean(prediction[y0 : y1 + 1, x0 : x1 + 1], mask)[0]  # 轮廓内平均文本置信度。
         if score < box_threshold:
             continue
         perimeter = cv2.arcLength(points, True)
         if perimeter <= 0:
             continue
+        # 按 DB Vatti 公式外扩文字核，还原完整字形外框。
         distance = cv2.contourArea(points) * unclip_ratio / perimeter
         offset = pyclipper.PyclipperOffset()
         offset.AddPath(points.tolist(), pyclipper.JT_ROUND, pyclipper.ET_CLOSEDPOLYGON)
@@ -142,12 +150,13 @@ def _detection_records(
             box[:, 1] = np.clip(np.round(source[:, 1] / map_h * height), 0, height - 1)
             return _clockwise(box)
 
-        box = project(expanded)
-        core_box = project(points)
+        box = project(expanded)  # 外扩后的完整文字框（原图坐标）。
+        core_box = project(points)  # 未外扩的紧凑文字核框（原图坐标）。
         edge_w = np.linalg.norm(box[0] - box[1])
         edge_h = np.linalg.norm(box[0] - box[3])
         if int(edge_w) > _DETECTION_MIN_SIZE and int(edge_h) > _DETECTION_MIN_SIZE:
             records.append(dict(box=box, coreBox=core_box, score=float(score)))
+    # 按阅读行序重排记录，使下游分组与编号稳定可复现。
     ordered = _sort_boxes([record["box"] for record in records])
     by_box = {record["box"].tobytes(): record for record in records}
     return [by_box[box.tobytes()] for box in ordered]
@@ -157,7 +166,7 @@ def recognition_input(image, points, *, vertical_ratio=1.0):
     """按检测四点透视旋正并横置文字行，缩放为 Manga 动态宽度识别输入；退化框返回 None。"""
     import cv2
 
-    quad = np.asarray(points, np.float32)
+    quad = np.asarray(points, np.float32)  # 检测四边形四顶点（左上起顺时针）。
     width = round(
         max(
             float(np.linalg.norm(quad[0] - quad[1])),
@@ -183,9 +192,17 @@ def recognition_input(image, points, *, vertical_ratio=1.0):
         flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
-    if height > width * vertical_ratio:
+    if height > width * vertical_ratio:  # 竖排文字行逆时针旋转为横向输入。
         crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
         height, width = width, height
     target_width = max(16, round(_RECOGNITION_HEIGHT * width / height))
-    resized = cv2.resize(crop, (target_width, _RECOGNITION_HEIGHT)).astype(np.float32)
+    # 缩图用区域平均抗混叠保留细笔画，放大保持双线性避免 INTER_AREA 退化为最近邻锯齿。
+    interp = (
+        cv2.INTER_AREA
+        if _RECOGNITION_HEIGHT < height or target_width < width
+        else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(
+        crop, (target_width, _RECOGNITION_HEIGHT), interpolation=interp
+    ).astype(np.float32)
     return np.ascontiguousarray(((resized / 255 - 0.5) / 0.5).transpose(2, 0, 1)[None])

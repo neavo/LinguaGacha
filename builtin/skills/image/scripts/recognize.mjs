@@ -18,9 +18,9 @@ import { JsonTool } from "@lg/utils/json";
 const SESSION_FILE = "session.json"; // 单页并发识图会话元数据。
 const PROBE_MIN_REQUESTS = 5; // 候选页数超过 4 页时拆分 1 页探针清单，提前拦截纯文本模型或拒图通道。
 const DETAIL_MAX_CHARS = 200; // 异常详情最大摘要长度。
-// 框内原文字数与 OCR 几何估算相差过大时，要求模型复核串框或漏字。
-const OVERCROWD_MIN_UNITS = 12; // 触发过挤拦截的最低等效全角字数，放过单字标点与短拟声词。
-const OVERCROWD_MAX_RATIO = 3.0; // 等效字数相对几何估算字数的上限倍率。
+// 无框区原文字数与 OCR 几何估算相差过大时，要求模型复核串框或漏字。
+const OVERCROWD_MIN_UNITS = 12; // 触发无框过挤拦截的最低等效全角字数，放过单字标点与短拟声词。
+const OVERCROWD_MAX_RATIO = 3.0; // 无框区等效字数相对几何估算字数的上限倍率。
 const SPARSE_MIN_ESTIMATED = 30; // 触发无框过空拦截的最低几何估算字数。
 const SPARSE_MIN_RATIO = 0.2; // 无框大区等效字数相对估算字数的下限比例。
 const WHITESPACE_CHAR_UNIT = 0.4; // 连续词间空白按间距计入等效字数，防英文大字标题触发过空误报。
@@ -107,10 +107,12 @@ function find_partial_empty_bubbles(page, kept) {
   return anomalies;
 }
 
-/** 检查单页识字结果是否存在明显物理失衡（微型框塞入长段或无框大区整段漏字/串框）。 */
+/** 检查单页无框识字结果是否存在明显物理失衡（误检小框塞入长段或无框大区整段漏字/串框）。 */
 function find_density_anomalies(page, kept) {
-  const anomalies = []; // 命中过挤或过空守门的区域摘要。
+  const anomalies = []; // 命中过挤或过空守门的无框区域摘要。
   for (const region of page.regions) {
+    // 气泡已由物理轮廓切片完整展示，不以可能漏检的 OCR 框估算字数拦截 VLM 兜底识字。
+    if (region.kind !== "unframed") continue;
     const estimated = region.estimatedChars; // 扫描期按文字核长宽比估算的等效全角字数。
     if (typeof estimated !== "number" || estimated <= 0) continue;
     const picked = kept.get(region.regionId);
@@ -121,11 +123,7 @@ function find_density_anomalies(page, kept) {
       anomalies.push(
         `#${region.num} overcrowded (${Math.round(units)} chars in ~${estimated}-char box)`,
       );
-    } else if (
-      region.kind === "unframed" &&
-      estimated >= SPARSE_MIN_ESTIMATED &&
-      ratio < SPARSE_MIN_RATIO
-    ) {
+    } else if (estimated >= SPARSE_MIN_ESTIMATED && ratio < SPARSE_MIN_RATIO) {
       anomalies.push(
         `#${region.num} sparse (${Math.round(units)} chars in ~${estimated}-char box)`,
       );
