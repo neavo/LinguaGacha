@@ -33,32 +33,36 @@
 |---|---|---|
 |[scripts/encoding.mjs](../scripts/encoding.mjs)|`isSjisLeadByte`、`decodeCp932`、`encodeCp932`、`decodeGbk`、`encodeGbk`、`createSjisTunnel`|严格 `CP932`/`GBK` 编解码（遇表外字立即抛错）；通用 SJIS 隧道（原生 CP932 直出、`0xF0..0xF7` 优先静态槽、`0xF8..0xF9` 预留动态槽、避 `0x5C`/`0x7F`，导出标准 C 表头供 `lg_proxy_core.h` 消费）|
 |[scripts/font.mjs](../scripts/font.mjs)|`readTtfMetrics`、`calibrateTtfFont`、`verifyCalibratedTtf`|从只读 `LGBaseFont` 现场生成独立族名与垂直度量校准副本，并独立校验全表/整文件校验和、三组度量、`stripColr` 与 `cmap` 0 缺字|
-|[scripts/proxy-dll.mjs](../scripts/proxy-dll.mjs)|`parsePeExports`、`buildProxyScaffold`、`ZIG_CC_X86_BASE_ARGS`|确定性解析本机 32 位 `SysWOW64\winmm.dll`（193 导出含 `#2 NONAME`）或 `version.dll`（17 导出），一键产出全量转发 `.def`、跳板 `.c` 与通用核心头文件 `lg_proxy_core.h`，并支持回读已编代理 DLL 导出表核对|
+|[scripts/proxy-dll.mjs](../scripts/proxy-dll.mjs)|`parsePeExports`、`buildProxyScaffold`、`ZIG_CC_X86_BASE_ARGS`|确定性解析本机 32 位 `SysWOW64\winmm.dll`（193 导出含 `#2 NONAME`）或 `version.dll`（17 导出）；`parsePeExports` 返回 `{ dllName, baseOrdinal, entries }`，`buildProxyScaffold` 返回 `{ def, forwarderC, coreH, exportCount }`（含全量转发 `.def`、跳板 `.c` 与 `lg_proxy_core.h`）|
 
 # 四、32 位代理 DLL 标准构建与交付规范
 
 1. **严禁裁剪导出表或手写跳板**：同进程第三方驱动、解码器或子 DLL 会调用冷门或 `NONAME` 导出，一律由 `buildProxyScaffold({ dllName, enableTunnel })` 自动生成全量转发 `.def` 与跳板 `.c`。
-2. **复用 `lg_proxy_core.h` 四项核心能力**：
+2. **复用 `lg_proxy_core.h` 六项核心能力**：
    - `lg_patch_iat(mod, dllName, funcName, hookFn, &origFn)`：同时兼容按名 INT 与无 INT（`OriginalFirstThunk == 0`，如 Delphi PE），遍历全部重复 DLL 描述符绝不提前 `break`；
+   - `lg_hotpatch_api(dllName, funcName, hookFn, &origFn)`：标准 Win32 `/hotpatch`（自动跟随 `FF 25`/`E9` 转发桩并校验 `8B FF` + 前 5B `90/CC`），兼容运行时动态解析 IAT 的单文件虚拟封装 PE；
+   - `lg_hook_api(dllName, funcName, hookFn, &origFn)`：优先 `lg_hotpatch_api()`，系统 DLL 无 `/hotpatch` 填充时自动回退主模块 `lg_patch_iat()`，推荐常规与虚拟封装分支统一使用；
    - `lg_load_private_font(L"LGBaseFont-XX.ttf")` / `lg_unload_private_font()`：`InitOnceExecuteOnce` + `AddFontResourceExW(..., FR_PRIVATE, NULL)`，免安装加载并随进程卸载；
    - `lg_set_ansi_window_title_w(hwnd, wtitle)`：直调 `DefWindowProcW(hwnd, WM_SETTEXT, ...)`，严禁把 `CreateWindowExA` 改成 `CreateWindowExW`，也严禁对 ANSI 顶层窗调 `SetWindowTextW`（防 `user32` `W → ACP → A` 有损转码）；
    - 启用隧道时，须在 `#include "lg_proxy_core.h"` **之前** `#include` 由 `encoding.mjs` 导出的静态表头；通过 `lg_tunnel_init()` / `lg_tunnel_destroy()` 管理生命周期，用 `lg_tunnel_decode_char()`、`lg_tunnel_decode_to_wide()`、`lg_tunnel_encode_from_wide()` 自动衔接静态表并管理 `0xF8..0xF9` 临界区动态槽。
-3. **零环境污染编译**（各引擎只需另写一份几十行专属 `hooks.c` 实现 `lg_proxy_on_attach()` / `lg_proxy_on_detach()`）：
+3. **零环境污染编译**（各引擎只需另写一份精简 `hooks.c` 或由引擎原语生成，实现 `lg_proxy_on_attach()` / `lg_proxy_on_detach()`）：
 
 ```js
+import { uv } from "@lg/uv"; // 命名导出，勿使用 import * as uv
+
 await uv.run([
-  ...ZIG_CC_X86_BASE_ARGS,
+  ...ZIG_CC_X86_BASE_ARGS, // 已按平台内置 -Wl,--out-implib,NUL|/dev/null，不产生多余 .lib 副产物
   "forwarder.c", "hooks.c", "proxy.def",
   "-o", "<winmm|version>.dll",
   "-lgdi32", "-luser32", "-lkernel32", // 使用 VerQueryValueA 时追加 "-lversion"
 ]);
 ```
-（等价命令行：`uv run --with ziglang python -m ziglang cc -target x86-windows-gnu -shared -O2 -s ...`；编后可用 `parsePeExports(outDll)` 核对导出表与系统库 100% 一致。）
+（等价命令行：`uv run --with ziglang python -m ziglang cc -target x86-windows-gnu -shared -O2 -s -Wl,--out-implib,NUL ...`，类 Unix 将 `NUL` 换为 `/dev/null`；编后用 `parsePeExports(outDll).entries.length` 核对导出数与 `scaffold.exportCount` 一致。）
 
 4. **源码固化与交付清洁**：将精简 `hooks.c`（或生成逻辑）固化进 `.generic` 包，交付前关闭所有文件调试日志并移除测试钩子。
 
 # 五、独立副本实机排障与无打扰抓图通则
 
-1. **严格隔离与原版对照**：所有启动验证均在 `work/` 独立副本目录运行，先清除下载文件的 `Zone.Identifier` 标记，绝不修改用户原目录与真实存档；遇启动报错、黑屏或卡死时，先同环境运行未修改原版对照以区分写回缺陷与系统环境问题。
-2. **无打扰后台抓图**：常规 D3D9 / GDI 窗口以 `SW_SHOWNOACTIVATE` 启动并将主窗置于底序（`HWND_BOTTOM`），用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` 截屏，避免使用 `BitBlt` 拍到前景遮挡窗口；遇少数 D3D9 后台拍出黑屏时按对应引擎排障协议处理（如软件渲染或短暂前台验证）。
+1. **严格隔离、联接拆除红线与原版对照**：所有启动验证均在 `work/` 独立副本目录运行，先清除下载文件的 `Zone.Identifier` 标记，绝不修改用户原目录与真实存档；若通过 Windows 目录联接（junction）复用原目录的大体积媒体子目录，**清场前必须先逐个 `fs.unlinkSync` / `fs.rmdirSync` 解除全部联接点，严禁直接对含联接的父目录调用 `fs.rmSync(..., { recursive: true })`**（防穿透清空用户原目录）。遇启动报错、黑屏或卡死时，先同环境运行未修改原版对照以区分写回缺陷与系统环境问题。
+2. **无打扰后台抓图与标题读取编码**：常规 D3D9 / GDI 窗口以 `SW_SHOWNOACTIVATE` 启动并将主窗置于底序（`HWND_BOTTOM`），用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` 截屏，避免使用 `BitBlt` 拍到前景遮挡窗口；用 PowerShell 读取窗口标题（`GetWindowTextW` / `MainWindowTitle`）前须先执行 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`，防止默认 OEM 控制台编码将正常多语标题截成假乱码；遇少数 D3D9 后台拍出黑屏时按对应引擎排障协议处理（如软件渲染或短暂前台验证）。
 3. **清档复验与零残留交付**：改动字体、编码或排版后，清空隔离副本测试存档开新档验证（涉及旧档兼容的引擎同步用旧存档副本做双态核验）；实机发现的问题须经 `files.replaces` 回包固化后再脱离 `work/` 重建交付，交付目录严禁夹带测试存档、探针脚本、`.log` 或临时截图。
