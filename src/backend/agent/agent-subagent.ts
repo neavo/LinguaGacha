@@ -15,7 +15,6 @@ import { AgentTimeline } from "./agent-timeline";
 
 export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start"; // 子会话首条持久化条目类型，用于重启与分叉重建关联
 export const AGENT_SUBAGENT_END_ENTRY_KIND = "linguagacha.subagent.end"; // 子会话结束时落盘的终态与均速条目，不修改主会话 AgentChatDoc
-export const AGENT_SUBAGENT_MAX_TURNS = 30; // 宿主硬上限，防止子代理在隔离会话内死循环
 export const AGENT_SUBAGENT_RESULT_MAX_BYTES = 16 * 1024; // 超过阈值时截断并将完整正文落盘至专属目录
 
 /** 随子会话首条条目持久化，替代主会话双写，支撑重启与分叉重建。 */
@@ -232,7 +231,7 @@ export function truncate_utf8_text(
 
 /** 单只子代理最终交付给主控模型的结构化回执。 */
 export type AgentSubagentToolResult = JsonRecord & {
-  status: "completed" | "failed" | "stopped" | "turn_limit";
+  status: "completed" | "failed" | "stopped";
   agent: AgentSubagentPersonaId;
   work_dir: string;
   result: string;

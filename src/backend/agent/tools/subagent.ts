@@ -47,7 +47,7 @@ export function create_agent_subagent_tool(
       "",
       "|字段|说明|",
       "|---|---|",
-      "|`status`|`completed`、`turn_limit`（达轮次上限）、`failed`（附 `error`）、`stopped`|",
+      "|`status`|`completed`、`failed`（附 `error`）、`stopped`|",
       "|`agent` / `work_dir`|执行角色标识、专属工作目录（工作区相对路径）|",
       "|`result`|汇报正文；超长截断时附 `truncated: true`，全文见 `result_file`|",
     ].join("\n"),
@@ -61,7 +61,7 @@ export function create_agent_subagent_tool(
       const signal = context.abortSignal ?? new AbortController().signal; // SDK 缺省时回落永不取消信号
       signal.throwIfAborted();
       const results = await run(prompts, api, signal);
-      // 部分成功或 `turn_limit` / `stopped` 交主代理局部回收，仅全批失败时置工具错误。
+      // 部分成功或 `stopped` 交主代理局部回收，仅全批失败时置工具错误。
       const receipt = agent_tool_result({ results });
       return results.every((item) => item.status === "failed")
         ? { ...receipt, isError: true }

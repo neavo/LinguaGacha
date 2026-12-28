@@ -19,7 +19,7 @@ it("串行受理批次，拒绝空数组、空白指令与已取消请求", asyn
   expect(run).not.toHaveBeenCalled();
 });
 
-it("全批失败时仍交付每项回执，达到轮次上限允许主控回收成果", async () => {
+it("全批失败时仍交付每项回执，含非失败项时允许主控局部回收", async () => {
   const failed = {
     status: "failed",
     agent: "rin",
@@ -27,8 +27,8 @@ it("全批失败时仍交付每项回执，达到轮次上限允许主控回收�
     result: "",
     error: "timeout",
   } as const;
-  const limited = {
-    status: "turn_limit",
+  const stopped = {
+    status: "stopped",
     agent: "yuzu",
     work_dir: "work/yuzu",
     result: "部分成果",
@@ -36,7 +36,7 @@ it("全批失败时仍交付每项回执，达到轮次上限允许主控回收�
   const run = vi
     .fn()
     .mockResolvedValueOnce([failed, failed])
-    .mockResolvedValueOnce([failed, limited]);
+    .mockResolvedValueOnce([failed, stopped]);
   const tool = create_agent_subagent_tool(run);
   const input = { prompts: [" 核对甲 ", " 核对乙 "] };
   const result = await tool.execute(input, api, BACKGROUND_CONTEXT);
