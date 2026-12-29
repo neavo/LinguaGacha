@@ -86,7 +86,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 
 ## 3. 拧齐、消字封包与回填
 
-1. **跨页一致性与术语准备**（多页时）：纯文本一次性扫查 `collected.batches[].translations` 中专名、称谓与标点（`……` vs `...`）分裂项，就地统一 `dst` 并沉淀术语表候选，保存最终 `collected` 至 `work/image/recognize-merged.json`（不回看原图）；回填完成后直接提交术语表。
+1. **跨页一致性与术语准备**（多页时）：纯文本一次性扫查 `collected.batches[].translations` 中专名、称谓与标点（如 `—` vs `～`）分裂项，就地统一 `dst` 并沉淀术语表候选，保存最终 `collected` 至 `work/image/recognize-merged.json`（不回看原图）；回填完成后直接提交术语表。
 2. **消字与封包**：读取 `import-plan.json` 与 `recognize-merged.json`，按 `collected.batches[i].selected`（零候选页传 `[]`）调 `image.prepareAndPack(scan.directory, selected, outDir, archivePath, options)`（`options` 可选 `{ readingDirection, spreadPageIds }`；`spreads` 按 `scan.pages` 映射为 `spreadPageIds`，未命中报错），保留返回的 `directory`（`preparedDir`）至交付完成。
 3. **提交资产**：核对 `packed.pages` 与来源页数一致后，按 `project-operation` 单独提交 `files.creates`（更新走 `files.replaces`）。
 4. **回填工程条目**：资产提交生效后重读 `items` 与 `recognize-merged.json`，调 `image.buildImportUpdates(packedBatches, collected, items)`（`packedBatches` 项含 `{ name, asset_path, directory }`），核对 `stats.unmatched === 0 && stats.mismatched === 0` 后提交 `items.updates`（`bubble` 写 `dst` 置 `PROCESSED`，`block` 写预译 `dst` 显式保持 `EXCLUDED`，已继承非空译文保留原译文与原状态）。
@@ -99,11 +99,11 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 
 |处置|文本职能与典型范围|
 |---|---|
-|应译（`PROCESSED`）|对白、独白、心声、旁白、导语、回忆、后记、低语与手写吐槽；纯底或清晰印刷的章节/话数/作品标题、时间地点说明、人物/设定简介、剧情梗概、卷间作者专栏；推进剧情或笑点的画面内可读文字（传单、信件、纸条、手机短信、屏幕新闻、关键名牌与告示）|
-|保留原图（`EXCLUDED`）|拟声/拟态/特效氛围字，视觉主导的超大艺术字与手绘装饰字（尤其压复杂画稿或拆碎大字）；与剧情无关的背景环境字（店招、包装、服饰、车身字等）；分镜外出版杂项（页边广告长栏、页码、整页制作人员/版权声明、水印、刊名）；画稿误检，以及消字明显损画的非核心字|
+|应译（`PROCESSED`）|对白、独白、心声、呐喊、旁白、导语、回忆、后记、低语、手写吐槽与人物/动作箭头注解；纯底或清晰印刷的章节/话数/作品标题、时间地点说明、人物/设定简介、导语署名、剧情梗概、卷间作者专栏；推进剧情或笑点的画面内可读文字（传单、信件、纸条、手机短信、屏幕新闻、关键名牌与告示）|
+|保留原图（`EXCLUDED`）|纯拟声/拟态/特效氛围字（无完整语义的音效词），作品 LOGO 与视觉主导的超大招式艺术字（尤其压复杂画稿或拆碎大字）；与剧情无关的背景环境字（店招、包装、服饰、车身字等）；分镜外出版杂项（页边广告长栏、页码、整页制作人员/版权声明、水印、刊名）；画稿误检，以及消字明显损画的非核心字|
 
 - **纯文本审校边界**：不看原图、仅改文本证据确凿项；疑似 OCR 错读与 `block` 最终启禁留待「写回与验证」看图确认。
-- **换行与标点**：段内自动折行；多段 `block` 正文用单 `\n` 分段，需强制分列/空行拆组时可用 `\n` 或 `\n\n`；`PROCESSED` 空译文仅消字；保留有效空格，不用空格代标点或换行；竖排连续问叹号正常输入；省略号统一 `……`，句末无句逗号不补。
+- **换行与标点**：段内自动折行；多段 `block` 正文用单 `\n` 分段，需强制分列/空行拆组时可用 `\n` 或 `\n\n`；`PROCESSED` 空译文仅消字；保留有效空格，不用空格代标点或换行；竖排连续问叹号正常输入；省略号统一单全角 `…`，破折号与短拖音优先单全角 `—` 或 `～`，句末无句逗号不补。
 
 # 写回与验证
 
