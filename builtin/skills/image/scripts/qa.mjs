@@ -1,13 +1,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { IMAGE_TEXT_RULES } from "@lg/image";
 import { index_project_items, is_non_empty_string, is_record } from "./pages.mjs";
 
 const SHARD_TARGET_PAGES = 10; // 每组目标页数。
 const SHARD_MAX_PAGES = 15; // 单组页数上限；超出时资产内均分，相邻合并也不超过该值。
 const SHARD_MIN_PAGES = 5; // 低于该页数视为过碎残片，不单独成组（整批不足该页数除外）。
-const QA_BATCH_MAX_IMAGES = 5; // 每批最多并发查看 5 张 QA 预览图，防止视觉稀释放水。
-const QA_SPREAD_BATCH_MAX_IMAGES = 3; // 含宽幅双页跨页时进一步收紧单批画幅。
-const SPREAD_ASPECT_RATIO = 1.4; // 单页宽高比达到该值视为宽幅双页，降低同批画幅密度。
+const QA_BATCH_MAX_IMAGES = 3; // 每批最多并发查看 3 张 QA 预览图，降低高密页与跨页的视觉漏检。
 const BATCH_TEXT_MAX_BYTES = 14 * 1024; // 留足余量低于 `workspace_run` 16 KiB stdout 截断上限。
 
 const PAGE_FONT_QUARTILE = 0.75; // 用同页上四分位识别多处文字同时缩小的情况。
@@ -270,14 +269,12 @@ function split_text_chunks(text, maxBytes) {
   return chunks;
 }
 
-/** 将分片页面切成图文同步批次：控图数密度（常规 <= 5、含宽幅双页 <= 3）且文本 <= 14 KiB。 */
+/** 将分片页面切成图文同步批次：控图数密度（<= 3 张）且文本 <= 14 KiB。 */
 function build_qa_batches(pages) {
   const batches = []; // 按消费顺序排列的图文批次列表。
-  let batchHasSpread = false; // 当前末批是否已包含宽幅双页。
 
   /** 续图和续文也占用独立批次，调用方按数组顺序消费。 */
   function start_batch() {
-    batchHasSpread = false;
     const batch = {
       index: batches.length + 1,
       pageCount: 0,
@@ -293,27 +290,23 @@ function build_qa_batches(pages) {
     const text = page_text(page, index, pages.length);
     const textBytes = Buffer.byteLength(text);
     const files = page.qaFiles;
-    const isSpread = page.width / page.height >= SPREAD_ASPECT_RATIO; // 是否为宽幅双页跨页。
 
     let batch = batches.at(-1);
-    const limit = batchHasSpread || isSpread ? QA_SPREAD_BATCH_MAX_IMAGES : QA_BATCH_MAX_IMAGES; // 当前批次允许的最大预览图数。
     if (
       !batch?.pageCount ||
-      batch.imageCount + files.length > limit ||
+      batch.imageCount + files.length > QA_BATCH_MAX_IMAGES ||
       Buffer.byteLength(batch.compactText) + 1 + textBytes > BATCH_TEXT_MAX_BYTES
     ) {
       batch = start_batch();
     }
     // 条漫仍由同一分片审阅。超长页先发前几段，正文随末段发出，只裁决一次。
-    const pageLimit = isSpread ? QA_SPREAD_BATCH_MAX_IMAGES : QA_BATCH_MAX_IMAGES;
-    for (let offset = 0; offset < files.length; offset += pageLimit) {
+    for (let offset = 0; offset < files.length; offset += QA_BATCH_MAX_IMAGES) {
       if (offset) batch = start_batch();
-      batch.imageFiles.push(...files.slice(offset, offset + pageLimit));
+      batch.imageFiles.push(...files.slice(offset, offset + QA_BATCH_MAX_IMAGES));
       batch.imageCount = batch.imageFiles.length;
       batch.pageCount++;
-      batchHasSpread ||= isSpread;
-      if (offset + pageLimit < files.length) {
-        batch.compactText = `=== ${page.path} | pageId=${page.pageId} | slices ${offset + 1}-${offset + pageLimit}/${files.length} (续段见下批) ===`;
+      if (offset + QA_BATCH_MAX_IMAGES < files.length) {
+        batch.compactText = `=== ${page.path} | pageId=${page.pageId} | slices ${offset + 1}-${offset + QA_BATCH_MAX_IMAGES}/${files.length} (续段见下批) ===`;
       }
     }
     if (textBytes <= BATCH_TEXT_MAX_BYTES) {
@@ -383,11 +376,11 @@ function qa_result_source(filePath) {
 export function mergeQa(planInput, resultFiles) {
   const expectedPages = read_plan_shards(read_json(planInput)).flatMap((s) => s.pages); // 计划中应检的全部页面。
   const expectedPaths = new Set(expectedPages.map((page) => page.path)); // 计划页路径集合，用于校验覆盖率。
-  const regionIdsByPage = new Map(); // `page_key -> Set<regionId>`，用于校验改包与未决项的区域真实性。
+  const regionIdsByPage = new Map(); // `page_key -> Map<regionId, entry>`，用于校验改包、未决项与字号封顶合法性。
   for (const page of expectedPages) {
     regionIdsByPage.set(
       page_key(page.asset_path, page.pageId),
-      new Set((page.entries ?? []).map((entry) => entry.regionId)),
+      new Map((page.entries ?? []).map((entry) => [entry.regionId, entry])),
     );
   }
 
@@ -562,6 +555,32 @@ export function mergeQa(planInput, resultFiles) {
             repair,
           });
           continue;
+        }
+        // `setFontSizes` 仅允许对超大字向下封顶（或传 `null` 恢复自动），拦截试图锁高字号触发 `layout_no_fit` 的误用。
+        if (action === "setFontSizes") {
+          const invalidSize = params.find(({ pageId, regionId, fontSize }) => {
+            if (fontSize === null) return false;
+            if (!Number.isInteger(fontSize) || fontSize < IMAGE_TEXT_RULES.minimumFontSize)
+              return true;
+            const entry = regionIdsByPage.get(page_key(asset_path, pageId)).get(regionId); // 前置校验已确保页面与区域存在。
+            const shortEdge = Array.isArray(entry.box)
+              ? Math.min(entry.box[2], entry.box[3])
+              : Infinity; // 区域外接框短边像素上限。
+            if (fontSize > shortEdge) return true;
+            return typeof entry.fontSize === "number" && fontSize >= entry.fontSize;
+          });
+          if (invalidSize) {
+            issues.push({
+              file: filePath,
+              source,
+              line: number,
+              reason: "invalid_font_size_cap",
+              field: "packageRepairs",
+              asset_path,
+              repair,
+            });
+            continue;
+          }
         }
         (repairsByAsset[asset_path] ??= []).push({
           ...repair,

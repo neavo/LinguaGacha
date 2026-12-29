@@ -41,15 +41,23 @@ MIN_BUBBLE_INNER_RADIUS = (
 )
 BLOCK_CONTAIN_RATIO = 0.85  # 无框 `block` 嵌套包含去重覆盖率门槛。
 BLOCK_OUTER_COVER_RATIO = 0.70  # 低分外包大框被多个高分子框合围的抑制门槛。
+BLOCK_BUBBLE_OVERLAP_RATIO = 0.50  # 低分外包大框跨盖独立气泡时的判定占比下限。
+PANEL_CONTAIN_RATIO = 0.70  # 判定合包分镜包含独立子分镜的覆盖率下限。
+PANEL_DUP_IOU = 0.50  # 判定同一分镜重复检测的交并比下限（保留低 IoU 画中画）。
 
-BUBBLE_PROMPT_EXTRA = 2  # 由内缩气泡掩码还原完整内腔时的额外容差（像素）。
-BUBBLE_OVERMASK_RATIO = 0.85  # 笔画占比过高时，模型可能误选了泡底或光晕。
+BUBBLE_OVERMASK_RATIO = 0.85  # 泡内消字笔画占比过高时，模型误选了泡底或光晕。
+BUBBLE_OVERMASK_CORE_RATIO = 0.55  # 泡内字芯占比过高时，同样视为过分割不占背景样本。
+BUBBLE_FENCE_MIN, BUBBLE_FENCE_MAX = (
+    3,
+    14,
+)  # 气泡围栏向非邻泡方向补偿 1/4 原型图凹陷的外扩像素上下限。
 PAGE_DIR_MIN_BUBBLES = 3  # 计算同页气泡主导方向所需的最少高置信气泡数。
-PAGE_DIR_MAJOR_RATIO = 0.85  # 打破低置信气泡平局所需的同页单向占比。
+PAGE_DIR_UNANIMOUS_MIN = 2  # 少量气泡页全票一致时允许触发同页方向共识的最少气泡数。
+PAGE_DIR_MAJOR_RATIO = 0.75  # 同页气泡方向共识所需的单向占比下限。
+PAGE_DIR_OVERRIDE_MARGIN = 0.55  # 同页强共识覆盖反向边缘气泡的最大像素分差上限。
 STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
+SOLID_BLOCK_DILATE_RADIUS = 1  # 纯色无框笔画外扩像素，覆盖细字抗锯齿与 JPEG 振铃灰边。
 EDIT_RING_RADIUS = 6  # 采样无框或手工选区外环背景的半径（像素）。
-RECLAIM_COLOR_TOL = 20  # 消字后气泡同色回补的通道色差容差。
-RECLAIM_CLOSE_EXTRA = 2  # 消字回补上界闭运算相对气泡内缩半径的额外余量（像素）。
 
 INSPECT_PREVIEW_EDGE = 1600  # inspect_page 默认预览长边像素。
 QA_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
@@ -265,7 +273,7 @@ def _decode_layout(output0, output1, shape, scale, resized_shape):
             elif cid == 1:
                 blocks.append({"score": score, "box": [x0, y0, x1, y1]})
             else:
-                panels.append([x0, y0, x1, y1])
+                panels.append({"score": score, "box": [x0, y0, x1, y1]})
     return bubbles, blocks, panels
 
 
@@ -344,7 +352,10 @@ def _dedup_blocks(blocks, bubbles):
         return blocks
     boxes = [block["box"] for block in blocks]
     areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
-    # 同一对框只判断一次包含关系。先去掉包住多条独立正文的低分外框，再去掉存活外框内的残行。
+    bubble_boxes = [
+        (x, y, x + w, y + h, w * h) for x, y, w, h, _, _ in bubbles
+    ]  # 已独立检出的气泡外接框与面积。
+    # 同一对框只判断一次包含关系。先去掉包住多条独立正文或跨吞气泡的低分外框，再去掉存活外框内的残行。
     children = [[] for _ in blocks]
     drop = set()
     for i, outer in enumerate(boxes):
@@ -358,6 +369,14 @@ def _dedup_blocks(blocks, bubbles):
             children[i].append(j)
             if blocks[j]["score"] > blocks[i]["score"]:
                 stronger.append(child)
+        # 低分外框同时跨盖独立气泡与更高分无框子块时，直接弃外框保高分精准子块。
+        if stronger and any(
+            layout.overlap_area(outer, (bx0, by0, bx1, by1))
+            >= BLOCK_BUBBLE_OVERLAP_RATIO * b_area
+            for bx0, by0, bx1, by1, b_area in bubble_boxes
+        ):
+            drop.add(i)
+            continue
         if len(stronger) >= 2:
             # 子框可能相交，只累计它们在外框内的并集。
             covered = np.zeros((y1 - y0, x1 - x0), np.uint8)
@@ -374,6 +393,53 @@ def _dedup_blocks(blocks, bubbles):
     return [block for i, block in enumerate(blocks) if i not in drop]
 
 
+def _dedup_panels(panels):
+    """剔除合包多个独立子格的外框与同格重复检测框，保留真实画中画子格。"""
+    if len(panels) < 2:
+        return [panel["box"] for panel in panels]
+    ordered = sorted(panels, key=lambda panel: panel["score"], reverse=True)
+    boxes = [panel["box"] for panel in ordered]
+    areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
+
+    # 先剔除覆盖两个及以上独立子格的合包大框；避免合包框与较大子格因高 IoU 互相误杀，
+    # 同时对子格间做去重计数，防止同一子格被重复检测为多个子格而误伤真实画中画。
+    composites = set()  # 识别出的合包大框下标集合。
+    for i, box_i in enumerate(boxes):
+        children = [
+            j
+            for j in range(len(boxes))
+            if areas[j] < areas[i]
+            and layout.overlap_area(box_i, boxes[j]) >= PANEL_CONTAIN_RATIO * areas[j]
+        ]  # 被当前框显著包含的更小候选子格。
+        if len(children) < 2:
+            continue
+        distinct = []  # 彼此互不重复的独立子格集合。
+        for j in children:
+            if not any(
+                (ov := layout.overlap_area(boxes[j], boxes[k]))
+                >= PANEL_DUP_IOU * (areas[j] + areas[k] - ov)
+                for k in distinct
+            ):
+                distinct.append(j)
+        if len(distinct) >= 2:
+            composites.add(i)
+
+    # 再按分数降序过滤同格重复框（高 IoU），低 IoU 的真实画中画不受影响。
+    kept = []  # 最终保留的分镜下标列表。
+    for idx, box in enumerate(boxes):
+        if idx in composites:
+            continue
+        area = areas[idx]
+        if any(
+            (ov := layout.overlap_area(box, boxes[prev]))
+            >= PANEL_DUP_IOU * (area + areas[prev] - ov)
+            for prev in kept
+        ):
+            continue
+        kept.append(idx)
+    return [boxes[i] for i in kept]
+
+
 def scan_page(spec, root, runtime):
     """单模型 LGLayout 版面扫描、分镜感知排序与高清切片图集生成。"""
     page_id = spec["pageId"]
@@ -383,11 +449,12 @@ def scan_page(spec, root, runtime):
 
     tensor, scale, resized_shape = _layout_input(image)
     output0, output1 = runtime.submit("layout", tensor).result()
-    raw_bubbles, raw_blocks, panels = _decode_layout(
+    raw_bubbles, raw_blocks, raw_panels = _decode_layout(
         output0, output1, (height, width), scale, resized_shape
     )
     resolved_bubbles = _resolve_bubbles(raw_bubbles, (height, width))
     clean_blocks = _dedup_blocks(raw_blocks, resolved_bubbles)
+    panels = _dedup_panels(raw_panels)
 
     items = []  # (kind, [x, y, w, h], mask_or_none, inset_or_none)
     for x, y, w, h, mask, inset in resolved_bubbles:
@@ -578,16 +645,24 @@ def _text_colors(text_color, stroke_color):
 
 
 @dataclass(slots=True)
+class _BubbleGeometry:
+    """单个气泡在局部围栏窗口内的原始领地、泛洪围栏与预精修像素级内腔。"""
+
+    box: list[int]  # 局部围栏窗口在原图中的 `[x, y, w, h]`。
+    raw: np.ndarray  # 还原内缩后的 LGLayout 气泡领地（扣除邻泡）。
+    fence: np.ndarray  # `raw` 向非邻泡方向补偿原型网格凹陷后的安全泛洪围栏。
+    cavity: np.ndarray | None  # 预精修得到的像素级光滑气泡内腔，非纯色泡为 `None`。
+
+
+@dataclass(slots=True)
 class _RegionPlan:
     """单个选中区的排版和消字计划。没有可消笔画时仍须保存排版区。"""
 
-    region: dict  # 区域清单项，写回 patch 并在气泡回补净增时更新 box。
-    index: int  # 在 owners 中的区域编号。
+    region: dict  # 区域清单项，消字完成后写回 patch。
     window: tuple[slice, slice]  # 原图上的紧凑操作窗口。
-    area: np.ndarray  # 与区域框同尺寸的排版掩码，消字后可回补。
-    background: fill.Background  # 保留同一份背景判定，修复和回补共用。
-    own_erase: np.ndarray  # 本区消字掩码，限定气泡回补种子的范围。
-    fill_transition: float = fill.TRANSITION_WIDTH
+    area: np.ndarray  # 与区域框同尺寸的排版掩码。
+    background: fill.Background  # 保留同一份背景判定，填色和修复共用。
+    own_erase: np.ndarray  # 本区消字掩码。
     filled: np.ndarray | None = None
     lama: np.ndarray | None = None
 
@@ -604,132 +679,115 @@ class _RegionPlan:
         return self.filled if self.filled is not None else self.lama
 
 
-def _reclaim_bubble_area(
-    repaired_win,
-    plan,
-    *,
-    bubble_writing_win,
-    owners_win,
-):
-    """在消字完成图上回补与泡底同色连通的己方文字安全区；无净增时返回 `None`。"""
-    left, top = plan.origin
-    rx, ry, rw, rh = plan.region["box"]
-    wh, ww = repaired_win.shape[:2]
-    area = np.zeros((wh, ww), np.uint8)
-    area[ry - top : ry - top + rh, rx - left : rx - left + rw] = plan.area
-    area_mask = area > 0
-
-    # 填色只覆盖泡内，泡外补擦只取自本区笔画，比较补丁色差不会产生额外种子。
-    seed_outside = (plan.own_erase > 0) & ~area_mask
-    if not np.any(seed_outside):
-        return None
-
-    sample_mask = (
-        area_mask & (repaired_win[:, :, 3] == 255)
-        if plan.background.opaque_only
-        else area_mask
-    )
-    inside = repaired_win[sample_mask]
-    if len(inside) < fill.FLAT_MIN_SAMPLES:
-        return None
-    bg_color = np.rint(np.median(inside, axis=0)).astype(np.int16)
-    inside_diff = np.max(np.abs(inside.astype(np.int16) - bg_color), axis=1)
-    if float(np.mean(inside_diff <= RECLAIM_COLOR_TOL)) < fill.FLAT_COVERAGE:
-        return None
-
-    inset_r = fill.inset_radius(rw, rh)
-    envelope = (
-        cv2.morphologyEx(
-            (area_mask | seed_outside).astype(np.uint8) * 255,
-            cv2.MORPH_CLOSE,
-            fill.ellipse(inset_r + RECLAIM_CLOSE_EXTRA),
-        )
-        > 0
-    )
-    same_color = (
-        np.max(np.abs(repaired_win.astype(np.int16) - bg_color), axis=2)
-        <= RECLAIM_COLOR_TOL
-    )
-    if plan.background.opaque_only:
-        same_color &= repaired_win[:, :, 3] == 255
-    safe_color = (
-        cv2.erode(
-            same_color.astype(np.uint8) * 255,
-            fill.ellipse(inset_r),
-            borderType=cv2.BORDER_CONSTANT,
-            borderValue=0,
-        )
-        > 0
-    )
-    forbidden = (bubble_writing_win & ~area_mask) | (
-        (owners_win != 0) & (owners_win != plan.index)
-    )
-    if not np.any(envelope & safe_color & ~area_mask & ~forbidden):
-        return None
-    candidate = (area_mask | (envelope & safe_color)) & ~forbidden
-    reclaimed = fill.fill_holes(fill.keep_connected(candidate, area_mask))
-    reclaimed[forbidden] = 0
-    reclaimed_mask = reclaimed > 0
-    if not np.any(reclaimed_mask & ~area_mask):
-        return None
-    nx, ny, nw, nh = cv2.boundingRect(reclaimed)
-    return (
-        [left + nx, top + ny, nw, nh],
-        reclaimed[ny : ny + nh, nx : nx + nw].copy(),
-        reclaimed_mask,
-    )
-
-
-def _bubble_prompt_local(area_owner, candidate, index):
-    """局部还原气泡内腔，排除其他选区后交给 `LGTextMask`。"""
-    h, w = area_owner.shape
-    x, y, bw, bh = candidate["area"]
-    expand = candidate["inset"] + BUBBLE_PROMPT_EXTRA
-    px0, py0 = max(0, x - expand), max(0, y - expand)
-    px1, py1 = min(w, x + bw + expand), min(h, y + bh + expand)
-    prompt = np.zeros((py1 - py0, px1 - px0), np.uint8)
-    prompt[y - py0 : y - py0 + bh, x - px0 : x - px0 + bw] = candidate["mask"]
-    prompt = cv2.dilate(prompt, fill.ellipse(expand))
-    other = area_owner[py0:py1, px0:px1]
-    prompt[(other > 0) & (other != index)] = 0
-    return prompt, (px0, py0)
-
-
 def _paste_in_window(window, box, mask):
-    """将排版区或分割掩码贴到包含两者的联合窗口。"""
-    ys, xs = window
+    """将局部掩码贴到目标窗口（允许源局部超出目标窗口时按交集裁切）。"""
+    wy0, wy1 = window[0].start, window[0].stop
+    wx0, wx1 = window[1].start, window[1].stop
     x, y, w, h = box
-    left, top = x - xs.start, y - ys.start
-    canvas = np.zeros((ys.stop - ys.start, xs.stop - xs.start), mask.dtype)
-    canvas[top : top + h, left : left + w] = mask
+    canvas = np.zeros((wy1 - wy0, wx1 - wx0), mask.dtype)
+    iy0, iy1 = max(wy0, y), min(wy1, y + h)
+    ix0, ix1 = max(wx0, x), min(wx1, x + w)
+    if iy1 > iy0 and ix1 > ix0:
+        canvas[iy0 - wy0 : iy1 - wy0, ix0 - wx0 : ix1 - wx0] = mask[
+            iy0 - y : iy1 - y, ix0 - x : ix1 - x
+        ]
     return canvas
 
 
-def _segment_page(active, inference, area_dir, runtime):
-    """先划定各区范围，再分配笔画。跨区时只允许外扩到无人占用的空隙。"""
+def _build_bubble_geometries(active, bubble_count, original, bubble_owner):
+    """为气泡还原原始围栏并在分割前预精修纯色泡的像素级光滑内腔。"""
+    page_h, page_w = original.shape[:2]
+    # LGLayout 原型网格为输入长边的 1/4，按原图长边估算单原型像素对应的原图跨度。
+    proto_px = max(4.0, max(page_h, page_w) / (LAYOUT_MAX_EDGE / 4.0))
+    fence_expand = max(
+        BUBBLE_FENCE_MIN, min(BUBBLE_FENCE_MAX, round(proto_px * 0.5))
+    )  # 补偿 1/4 原型图偶发向内凹陷的围栏外扩像素。
+    geoms = {}  # 气泡序号到局部围栏与预精修内腔的映射。
+    for index in range(1, bubble_count + 1):
+        candidate = active[index - 1]
+        x, y, w, h = candidate["area"]
+        mask = candidate["mask"]
+        inset = int(candidate.get("inset") or fill.inset_radius(w, h))
+        pad = inset + fence_expand
+        fx0, fy0 = max(0, x - pad), max(0, y - pad)
+        fx1, fy1 = min(page_w, x + w + pad), min(page_h, y + h + pad)
+        fwin = np.s_[fy0:fy1, fx0:fx1]
+        # 连体气泡在 `_resolve_bubbles` 沿联合外缘内缩、共享切口处无间隙，扣除邻泡可直接守住切口。
+        other_bubbles = (bubble_owner[fwin] > 0) & (bubble_owner[fwin] != index)
+
+        local_area = np.zeros((fy1 - fy0, fx1 - fx0), np.uint8)
+        local_area[y - fy0 : y - fy0 + h, x - fx0 : x - fx0 + w] = mask
+        raw = cv2.dilate(local_area, fill.ellipse(inset))  # 还原内缩后的原始气泡领地。
+        raw[other_bubbles] = 0
+        fence = cv2.dilate(
+            raw, fill.ellipse(fence_expand)
+        )  # 向非邻泡方向补偿凹陷的泛洪围栏。
+        fence[other_bubbles] = 0
+
+        dom, opaque_only = fill.detect_raw_bubble_solid(original[fwin], raw)
+        cavity = None  # 预精修光滑内腔；高密小字、渐变或复杂底气泡留待分割后判定。
+        if dom is not None:
+            refined = fill.refine_bubble_cavity(
+                original[fwin], fence, dom, opaque_only=opaque_only
+            )
+            if np.any(refined):
+                cavity = refined
+        geoms[index] = _BubbleGeometry(
+            box=[fx0, fy0, fx1 - fx0, fy1 - fy0],
+            raw=raw,
+            fence=fence,
+            cavity=cavity,
+        )
+    return geoms
+
+
+def _segment_page(active, original, inference, area_dir, runtime):
+    """先预精修纯色气泡像素级内腔并划定各区归属，再运行 LGTextMask 分配笔画。"""
     shape = inference.shape[:2]
     area_owner = np.zeros(shape, np.uint16)  # 选区的几何归属，0 表示留白。
     bubble_count = 0  # 气泡在前，编号大于气泡总数的选区都是无框。
     for index, candidate in enumerate(active, 1):
-        x, y, w, h = candidate["area"]
-        area = area_owner[y : y + h, x : x + w]
-        if candidate["kind"] == "block":
-            area[area == 0] = index
-            continue
+        if candidate["kind"] != "bubble":
+            break
         bubble_count += 1
+        x, y, w, h = candidate["area"]
         mask = read_layout_area(area_dir / f"{candidate['regionId']}.png", (h, w))
         candidate["mask"] = mask
-        area[mask > 0] = index
+        area_owner[y : y + h, x : x + w][mask > 0] = index
 
-    # 笔画与几何范围分开记录，让骑泡文字可以认领气泡边缘的实际笔画。
+    geoms = _build_bubble_geometries(active, bubble_count, original, area_owner)
+    # 预精修出精确内腔的纯色气泡改以光滑内腔写入几何归属，避免粗糙多边形误吞骑边无框字。
+    if any(geom.cavity is not None for geom in geoms.values()):
+        area_owner.fill(0)
+        for index in range(1, bubble_count + 1):
+            geom = geoms[index]
+            if geom.cavity is not None:
+                fx, fy, fw, fh = geom.box
+                area_owner[fy : fy + fh, fx : fx + fw][geom.cavity > 0] = index
+            else:
+                x, y, w, h = active[index - 1]["area"]
+                area_owner[y : y + h, x : x + w][active[index - 1]["mask"] > 0] = index
+
+    for index in range(bubble_count + 1, len(active) + 1):
+        x, y, w, h = active[index - 1]["area"]
+        area = area_owner[y : y + h, x : x + w]
+        area[area == 0] = index
+
+    # 笔画与几何范围分开记录，让骑泡无框文字可以认领气泡外的实际笔画。
     owners = np.zeros(shape, np.uint16)
     segments = []
     for index, candidate in enumerate(active, 1):
         bubble = index <= bubble_count
+        x, y, w, h = candidate["area"]
         if bubble:
-            prompt, origin = _bubble_prompt_local(area_owner, candidate, index)
+            geom = geoms[index]
+            if geom.cavity is not None:
+                cx, cy, cw, ch = cv2.boundingRect(geom.cavity)
+                prompt = geom.cavity[cy : cy + ch, cx : cx + cw]
+                origin = (geom.box[0] + cx, geom.box[1] + cy)
+            else:
+                prompt, origin = candidate["mask"], (x, y)
         else:
-            x, y, w, h = candidate["area"]
             prompt, origin = np.full((h, w), 255, np.uint8), (x, y)
 
         seg = repair.text_mask(
@@ -740,22 +798,25 @@ def _segment_page(active, inference, area_dir, runtime):
             large_dilate=not bubble,
         )
         segments.append(seg)
-        # 提示区外只允许补擦尚未划入其他选区的描边。
         reserved = area_owner[seg.window]
-        seg.erase[(seg.prompt == 0) & (reserved != 0)] = 0
-        claim = seg.erase > 0
         if bubble:
+            geom = geoms[index]
+            # 气泡消字掩码按原始领地裁切，保留凹槽内的泡内触壁字，同时绝不越界污染他区。
+            raw_in_seg = _paste_in_window(seg.window, geom.box, geom.raw)
+            seg.erase[raw_in_seg == 0] = 0
             inner = reserved == index
-            # 把泡底误判为文字时，仅用字芯占位，给背景采样和骑泡无框文字留出空间。
-            if np.mean(claim[inner]) >= BUBBLE_OVERMASK_RATIO:
-                seg.erase[~inner] = 0
-                core = (seg.core >= fill.CORE_MAIN_PROB) & inner
-                if np.mean(core[inner]) >= BUBBLE_OVERMASK_RATIO:
-                    claim.fill(False)
-                else:
-                    claim = (
-                        cv2.dilate(core.astype(np.uint8), fill.ellipse(1)) > 0
-                    ) & inner
+            claim = (seg.erase > 0) & inner
+            # 把泡底误判为文字时直接清空占位，避免污染背景采样与骑泡邻区。
+            if np.any(inner) and (
+                np.mean(claim[inner]) >= BUBBLE_OVERMASK_RATIO
+                or np.mean((seg.core >= fill.CORE_MAIN_PROB)[inner])
+                >= BUBBLE_OVERMASK_CORE_RATIO
+            ):
+                claim.fill(False)
+        else:
+            # 无框提示区外只允许补擦尚未划入其他选区的描边。
+            seg.erase[(seg.prompt == 0) & (reserved != 0)] = 0
+            claim = seg.erase > 0
         local = owners[seg.window]
         local[claim & (local == 0)] = index
         if not bubble:
@@ -763,35 +824,47 @@ def _segment_page(active, inference, area_dir, runtime):
             overlap = claim & (reserved > bubble_count) & (reserved != index)
             local[overlap] = reserved[overlap]
 
-    return segments, owners, area_owner
+    return segments, owners, area_owner, geoms
 
 
-def _measure_page(active, segments, owners):
-    """排除其他区域的笔画，低置信气泡仅在同页方向明确时跟随多数。"""
+def _measure_page(active, segments, owners, selected):
+    """排除其他区域的笔画，同页气泡形成强共识时统一覆盖低置信与弱对抗气泡。"""
     measurements = []
     votes = []
     for index, (candidate, seg) in enumerate(zip(active, segments, strict=True), 1):
         local = owners[seg.window]
         valid = (seg.prompt > 0) & ((local == 0) | (local == index))
         metrics = layout.measure(
-            np.where(valid, seg.core, 0.0), candidate["area"][2:], candidate["kind"]
+            np.where(valid, seg.core, 0.0),
+            candidate["area"][2:],
+            candidate["kind"],
+            text=selected[candidate["regionId"]],
         )
         measurements.append(metrics)
         if candidate["kind"] == "bubble" and metrics.confident:
             votes.append(metrics.direction)
 
+    majority = None  # 同页气泡高置信投票形成共识后的主导书写方向。
     if len(votes) >= PAGE_DIR_MIN_BUBBLES:
         for direction in ("vertical-rl", "horizontal-tb"):
             if votes.count(direction) >= len(votes) * PAGE_DIR_MAJOR_RATIO:
-                for candidate, metrics in zip(active, measurements, strict=True):
-                    if candidate["kind"] == "bubble" and not metrics.confident:
-                        metrics.direction = direction
+                majority = direction
                 break
+    elif len(votes) == PAGE_DIR_UNANIMOUS_MIN and votes[0] == votes[1]:
+        majority = votes[0]
+
+    if majority is not None:
+        for candidate, metrics in zip(active, measurements, strict=True):
+            if candidate["kind"] == "bubble" and (
+                not metrics.confident
+                or metrics.direction_margin < PAGE_DIR_OVERRIDE_MARGIN
+            ):
+                metrics.direction = majority
     return measurements
 
 
-def _plan_erase(plan, image, area, protected, occupied):
-    """按背景确定本区填色和 LaMa 各自覆盖的笔画，保留其他区域的内容。"""
+def _plan_erase(plan, image, area, protected):
+    """按背景确定本区填色和 LaMa 各自覆盖的笔画，保留气泡黑框与其他区域内容。"""
     bg = plan.background
     bubble = plan.region["kind"] == "bubble"
     erase = plan.own_erase
@@ -809,26 +882,21 @@ def _plan_erase(plan, image, area, protected, occupied):
         )
         return
 
-    # 纯色或渐变气泡直接填底，仅对溢出泡外的笔画做修复。
+    # 纯色或渐变气泡已精修至像素级内腔，直接填底且绝不向 LaMa 发送泡外像素。
     if bubble and bg.mode in ("solid", "gradient"):
         surface = np.where(image[:, :, 3] == 255, area, 0) if bg.opaque_only else area
         if surface.any():
             plan.filled = surface
-            if bg.mode == "solid":
-                # 低分辨率轮廓可能侵入黑框或彩色内晕，优先只填与内芯相连的部分。
-                text = (occupied | erase) & surface
-                core = fill.core_fill_mask(image, surface, text, bg.target)
-                if core.any():
-                    plan.filled = core
-                    plan.fill_transition = fill.CORE_TRANSITION_WIDTH
-        protected |= area > 0  # 泡内已经填底，不再送入 LaMa。
+        return
 
-    strokes = np.where(protected, 0, erase)
+    # 复杂底气泡限制在泡内安全腔体修复；无框区按实际归属笔画修复或填色。
+    strokes = np.where(protected | (area == 0) if bubble else protected, 0, erase)
     solid_block = not bubble and bg.mode == "solid"
     if solid_block:
         strokes = cv2.morphologyEx(
             strokes, cv2.MORPH_CLOSE, fill.ellipse(STROKE_CLOSE_RADIUS)
         )
+        strokes = cv2.dilate(strokes, fill.ellipse(SOLID_BLOCK_DILATE_RADIUS))
         strokes[protected] = 0
     if bg.opaque_only:
         strokes[image[:, :, 3] != 255] = 0
@@ -839,8 +907,14 @@ def _plan_erase(plan, image, area, protected, occupied):
             plan.lama = strokes
 
 
-def _render_repair(plan, image, inference, matte_bg, context, runtime):
+def _render_repair(plan, image, inference, matte_bg, context, bubble_filled, runtime):
     """修复不可用时保留能独立完成的填色；两者都没有则由成图端保留原图。"""
+    # 严格纯色无框硬填底色防细字灰纹；气泡与透明/渐变区保留 1px 边缘平滑过渡。
+    transition_width = (
+        0.0
+        if plan.region["kind"] == "block" and plan.background.mode == "solid"
+        else fill.TRANSITION_WIDTH
+    )
     if plan.lama is not None:
         try:
             return _inpaint(
@@ -852,7 +926,7 @@ def _render_repair(plan, image, inference, matte_bg, context, runtime):
                 runtime,
                 filled=plan.filled,
                 fill_surface=plan.background.surface,
-                transition_width=plan.fill_transition,
+                transition_width=transition_width,
                 context_mask=context,
                 matte_bg=matte_bg,
             )
@@ -860,48 +934,23 @@ def _render_repair(plan, image, inference, matte_bg, context, runtime):
             pass  # 继续使用同区可用的纯色或渐变填充。
     if plan.filled is None:
         return None
-    # 同一笔画可能跨越两个无框区。只柔化联合外缘，避免在分界处各留一半原色。
+    # 无框跨区笔画与连体气泡共享切口共用联合外缘，避免在交界处出现半透明接缝。
+    edge_mask = (
+        context[plan.window]
+        if plan.region["kind"] == "block"
+        else bubble_filled[plan.window]
+    )
     return fill.render_fill(
         image,
         plan.filled,
         plan.background.surface,
-        transition_width=plan.fill_transition,
-        edge_mask=context[plan.window] if plan.region["kind"] == "block" else None,
-    )
-
-
-def _write_layout(plan, repaired, owners, bubble_writing, output, page_id):
-    """气泡先回补安全留白，无框再扣除该页已确定的气泡排版区。"""
-    region = plan.region
-    rid = region["regionId"]
-    if region["kind"] == "bubble":
-        if plan.background.target is not None and region["patch"] is not None:
-            reclaimed = _reclaim_bubble_area(
-                repaired,
-                plan,
-                bubble_writing_win=bubble_writing[plan.window],
-                owners_win=owners[plan.window],
-            )
-            if reclaimed is not None:
-                region["box"], plan.area, gained = reclaimed
-                bubble_writing[plan.window] |= gained
-    elif bubble_writing is not None:
-        # 气泡回补可能侵入无框留白，排版区在写盘前扣除新增占位。
-        x, y, w, h = region["box"]
-        overlap = bubble_writing[y : y + h, x : x + w] & (plan.area > 0)
-        if overlap.any():
-            trimmed = np.where(overlap, 0, plan.area)
-            ux, uy, uw, uh = cv2.boundingRect(trimmed)
-            if uw:
-                plan.area = trimmed[uy : uy + uh, ux : ux + uw]
-                region["box"] = [x + ux, y + uy, uw, uh]
-    save(
-        _layout_area_path(output, page_id, rid), plan.area, parameters=_MASK_PNG_PARAMS
+        transition_width=transition_width,
+        edge_mask=edge_mask,
     )
 
 
 def _prepare_page(page, selected, *, root, output, args, runtime):
-    """全选中区前置 LGTextMask-20261229，由像素级三通道掩码统一驱动版式、消字与取色。"""
+    """全选中区前置像素级内腔精修与 LGTextMask-20261229，统一驱动版式、消字与取色。"""
     page_id = page["pageId"]
     panels = page.pop("panels", [])
     candidates = page.pop("candidates")
@@ -924,13 +973,12 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
     shape = original.shape[:2]
     page_h, page_w = shape
 
-    segments, owners, area_owner = _segment_page(
-        active, inference, root / "areas" / page_id, runtime
+    segments, owners, area_owner, geoms = _segment_page(
+        active, original, inference, root / "areas" / page_id, runtime
     )
-    measurements = _measure_page(active, segments, owners)
+    measurements = _measure_page(active, segments, owners, selected)
     occupied = (owners != 0).astype(np.uint8) * 255
     writing = np.zeros(shape, bool)
-    bubble_writing = writing if active[0]["kind"] == "bubble" else None
     plans = {}  # 按占位顺序执行，最终按原始区域号取回。
     for index, (candidate, seg, metrics) in enumerate(
         zip(active, segments, measurements, strict=True), 1
@@ -938,35 +986,35 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         rid = candidate["regionId"]
         kind = candidate["kind"]
         is_bubble = kind == "bubble"
-        if not is_bubble and writing is bubble_writing:
-            # 混排页从首个无框区开始另记占位，气泡回补只读取气泡范围。
-            writing = writing.copy()
 
         sw = seg.window
         direction = metrics.direction
         angle = layout.estimate_angle(metrics)
 
-        # 确定本区几何排版掩码：气泡沿用内缩轮廓，倾斜无框矫正为紧致定向旋转矩形（OBBox）。
+        # 确定本区基础几何轮廓：气泡沿用扫描轮廓，无框按字芯紧缩（正立夹紧原框、倾斜旋正 OBBox）。
         if is_bubble:
+            geom = geoms[index]
             area_box = candidate["area"]
             raw_area_mask = candidate.pop("mask")
         else:
-            obbox = (
-                layout.oriented_block_mask(
-                    metrics, angle, (sw[1].start, sw[0].start), shape
-                )
-                if angle != 0.0
-                else None
+            geom = None
+            tight = layout.oriented_block_mask(
+                metrics,
+                angle,
+                (sw[1].start, sw[0].start),
+                shape,
+                clamp_box=candidate["area"] if angle == 0.0 else None,
             )
-            if obbox is not None:
-                area_box, raw_area_mask = obbox
+            if tight is not None:
+                area_box, raw_area_mask = tight
             else:
                 area_box = candidate["area"]
                 raw_area_mask = np.full((area_box[3], area_box[2]), 255, np.uint8)
 
-        # 构造包含排版区、笔画分割窗与平滑边界余量的紧凑局部窗口。
+        # 构造包含基础轮廓、围栏（气泡）、笔画分割窗与平滑边界余量的紧凑局部窗口。
         seg_box = [sw[1].start, sw[0].start, *seg.erase.shape[::-1]]
-        ux, uy, uw, uh = layout.box_union([area_box, seg_box])
+        boxes = [area_box, seg_box, geom.box] if is_bubble else [area_box, seg_box]
+        ux, uy, uw, uh = layout.box_union(boxes)
         border = fill.CONTEXT_BORDER + (0 if is_bubble else EDIT_RING_RADIUS)
         win = np.s_[
             max(0, uy - border) : min(page_h, uy + uh + border),
@@ -980,7 +1028,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         occupied_win = occupied[win]
 
         area_in_win = _paste_in_window(win, area_box, raw_area_mask)
-        # 气泡误选泡底时占位只看字芯，消字仍用泡内掩码。无框则按最终笔画归属消字。
+        # 气泡过分割时已清空占位，消字仍保留泡内掩码；无框则按最终笔画归属消字。
         erase_in_win = (
             _paste_in_window(win, seg_box, seg.erase)
             if is_bubble
@@ -992,23 +1040,55 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
             (owners_win == 0) & (reserved != 0) & (reserved != index)
         )
 
+        # 气泡优先在预精修内腔上分析背景；未预精修或确认渐变底时按最终背景表面精修内腔，再补擦触壁字。
+        cav_in_win = (
+            _paste_in_window(win, geom.box, geom.cavity)
+            if is_bubble and geom.cavity is not None
+            else None
+        )
+        if is_bubble:
+            bg_selection = cav_in_win if cav_in_win is not None else area_in_win
+            bg = fill.analyze_background(image, bg_selection, occupied_win, bubble=True)
+            fill_geom = (
+                area_in_win  # 气泡最终填色与排版基础几何，默认回退扫描内缩轮廓。
+            )
+            if bg.mode in ("solid", "gradient") and bg.surface is not None:
+                fence_in_win = _paste_in_window(win, geom.box, geom.fence)
+                if cav_in_win is None or bg.mode == "gradient":
+                    cav = fill.refine_bubble_cavity(
+                        image, fence_in_win, bg.surface, opaque_only=bg.opaque_only
+                    )
+                    if np.any(cav):
+                        cav_in_win = cav
+                if cav_in_win is not None:
+                    raw_in_win = _paste_in_window(win, geom.box, geom.raw)
+                    core_in_win = _paste_in_window(win, seg_box, seg.core)
+                    fill_geom = fill.add_touching_glyphs(
+                        cav_in_win,
+                        area_in_win,
+                        raw_in_win,
+                        fence_in_win,
+                        core_in_win,
+                        erase_in_win,
+                    )
+        else:
+            fill_geom = area_in_win
+
         # 按「己方笔画优先、气泡先于无框」裁切本区排版掩码，避免侵占他区与断尾孤岛。
         writable = (owners_win == index) | ((owners_win == 0) & ~writing_win)
-        layout_mask = np.where(writable, area_in_win, 0)
+        layout_mask = np.where(writable, fill_geom, 0)
         if is_bubble and np.any(layout_mask) and np.any(erase_in_win):
             connected = fill.keep_connected(layout_mask, erase_in_win)
             if np.any(connected):
                 layout_mask = connected
         if not np.any(layout_mask):
-            layout_mask = np.where(~foreign, area_in_win, 0)
+            layout_mask = np.where(~foreign, fill_geom, 0)
             if not np.any(layout_mask):
-                layout_mask = area_in_win
+                layout_mask = fill_geom
         writing_win |= layout_mask > 0
 
-        # 无框可能被文字填满，向外采样时避开气泡和他区笔画。
-        if is_bubble:
-            bg_selection = layout_mask
-        else:
+        if not is_bubble:
+            # 无框可能被文字填满，向外采样时避开气泡和他区笔画。
             expanded = cv2.dilate(layout_mask, fill.ellipse(EDIT_RING_RADIUS))
             expanded[protected] = 0
             bg_selection = (
@@ -1017,11 +1097,11 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
                 >= fill.FLAT_MIN_SAMPLES
                 else (layout_mask | expanded)
             )
-        bg = fill.analyze_background(
-            image, bg_selection, occupied_win, bubble=is_bubble
-        )
+            bg = fill.analyze_background(
+                image, bg_selection, occupied_win, bubble=False
+            )
 
-        # 取色保留提示区外的描边，只排除他区已认领的笔画。
+        # 取色保留提示区外的描边，只排除他区已认领的笔画；实底启用底色对比度校验。
         sub_owners = owners[sw]
         sample_region = (sub_owners == 0) | (sub_owners == index)
         text_color, stroke_color = fill.sample_text_style(
@@ -1031,6 +1111,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
             region=sample_region,
             target=bg.target,
             opaque_only=bg.opaque_only,
+            solid_bg=bg.mode in ("solid", "gradient"),
         )
 
         # 汇总版式元数据。
@@ -1047,36 +1128,43 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
             region["angle"] = angle
         if not is_bubble and (size := metrics.source_font_size) is not None:
             region["sourceFontSize"] = size
-        if not angle and metrics.align:
-            region["align"] = metrics.align
+        if not angle:
+            if metrics.align:
+                region["align"] = metrics.align
+            if metrics.line_height is not None:
+                region["lineHeight"] = metrics.line_height
+            if metrics.paragraph_gap is not None:
+                region["paragraphGap"] = metrics.paragraph_gap
 
         plan = _RegionPlan(
             region=region,
-            index=index,
             window=win,
             area=layout_mask[by : by + bh, bx : bx + bw].copy(),
             background=bg,
             own_erase=erase_in_win,
         )
-        _plan_erase(plan, image, layout_mask, protected, occupied_win)
+        _plan_erase(plan, image, layout_mask, protected)
         plans[rid] = plan
 
-    # 开始修复前释放各区的概率图和字芯点集，避免与 LaMa 的内存峰值叠加。
-    del segments, measurements, seg, metrics
-    # 背景分析完成后复用占位图为 LaMa 遮挡图，所有区域共享同一份上下文。
+    # 开始修复前释放各区的概率图、围栏掩码和字芯点集，避免与 LaMa 的内存峰值叠加。
+    del segments, measurements, geoms, seg, metrics
+    # 背景分析完成后复用占位图为 LaMa 遮挡图，并汇总气泡填色区以消除连体切口接缝。
+    bubble_filled = np.zeros(shape, np.uint8)
     for plan in plans.values():
         if plan.lama is not None:
             occupied[plan.window] |= plan.lama
-        # 直接填底的气泡保留背景上下文，只遮挡实际文字。
-        if plan.filled is not None and (
-            plan.region["kind"] == "block" or plan.background.mode == "transparent"
-        ):
-            occupied[plan.window] |= plan.filled
+        if plan.filled is not None:
+            if plan.region["kind"] == "bubble":
+                bubble_filled[plan.window] |= plan.filled
+            if plan.region["kind"] == "block" or plan.background.mode == "transparent":
+                occupied[plan.window] |= plan.filled
 
     for rid, plan in plans.items():
         image = original[plan.window]
         region = plan.region
-        repaired = _render_repair(plan, image, inference, matte_bg, occupied, runtime)
+        repaired = _render_repair(
+            plan, image, inference, matte_bg, occupied, bubble_filled, runtime
+        )
         if repaired is not None:
             region["patch"] = _save_patch(
                 output,
@@ -1088,7 +1176,11 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
                 plan.origin,
                 omit_unchanged=plan.filled is None,
             )
-        _write_layout(plan, repaired, owners, bubble_writing, output, page_id)
+        save(
+            _layout_area_path(output, page_id, rid),
+            plan.area,
+            parameters=_MASK_PNG_PARAMS,
+        )
 
     # 区域保持扫描顺序；显式阅读方向只重排条目，不改变区域编号。
     records = []
@@ -1432,6 +1524,7 @@ def _sample_manual_text_style(original, inference, mask, bg, runtime):
         region=mask[segmented.window],
         target=bg.target,
         opaque_only=bg.opaque_only,
+        solid_bg=bg.mode in ("solid", "gradient"),
     )
 
 

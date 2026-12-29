@@ -53,6 +53,11 @@ function collapse_line_wraps(text) {
   return result;
 }
 
+/** 漫画译文标点收口：省略号统一单全角 `…`，破折号与水平线统一单全角 `—`，避免双全角挤占短气泡。 */
+function normalize_manga_punctuation(text) {
+  return text.replace(/(?:\.{3,}|[…⋯])+/gu, "…").replace(/[—―]+/gu, "—");
+}
+
 /** 按空行切分显式段落、折叠段内物理换行，并以正常单换行输出交由排版引擎按段距排布。 */
 function normalize_paragraphs(text) {
   return text
@@ -90,25 +95,24 @@ function read_image_block(filePath) {
 function build_system_prompt({ targetLanguage, context }) {
   const target = is_non_empty_string(targetLanguage) ? targetLanguage.trim() : "目标语言";
   const lines = [
-    `你是漫画与图片识字及${target}译者，将每页有文字的编号区域忠实转写为 \`src\` 并预译为${target} \`dst\`。`,
+    "### 任务目标",
+    `在整体理解图片语境的基础上识别各切片文本并翻译为${target}：`,
     "",
-    "### 图像约定",
-    '每页附两类同编号（1、2…）图片；未收到图片时仅输出一行 `{"_error":"no_image"}`：',
-    "- `REF`（整页参考图）：提供整页语境、阅读顺序与画面关联。",
-    "- `CROPS`（高清切片集）：顶栏为蓝（`bubble`）或橙（`block`）编号，非本区已纯色遮蔽；认字严格以对应切片内可见文字为准，禁止脑补。",
+    "- `REF`（整页参考图）：提供整页语境、阅读顺序与画面关联",
+    "- `CROPS`（高清切片集）：顶栏为蓝（`bubble`）或橙（`block`）编号",
     "",
-    "### 识字与预译",
-    "1. **有字全翻**：不区分蓝橙栏、不判断是否需要翻译；只要切片内存在清晰可读文字（对白、旁白、独白、拟声词、招牌、标题、短信、页码、边栏等），一律输出 `src` 与 `dst`。",
-    '2. **无字留空**：仅当切片内全是画稿线条、图案、阴影、网点或孤立噪点、**没有明确字符**时输出 `{"id":编号,"src":"","dst":""}`；严禁把线条或图案臆想为假名、字母、拟声词或标点。',
-    "3. **连体独立**：连体气泡已拆为多个相邻编号时，各编号仅转写并翻译本切片内可见文字，严禁抄入相邻切片或跨框合并。",
-    "4. **转写（`src`）**：按阅读顺序转写，保留原文字体系、浊点/小假名、标点与星号；一律省去振假名，不改写为括号注音（创意注音表意不同时在 `dst` 按实际语义自然翻出）。",
-    `5. **预译（\`dst\`）**：忠实原意与口吻，含粗俗、露骨或过激描写亦如实直译，不回避或淡化；拟声词与短标识给出简明自然的${target}对应词；只写最终译文，不加括号注释或自我修正；省略号统一 \`……\`，句末无句逗号不补。`,
-    "6. **换行约定**：同一段内连续输出，不按原图视觉折行插入换行；仅当切片内存在明显段落空隙、换人说话或独立条目换行时，在 `src` 与 `dst` 对应处用空行 `\\n\\n` 分隔。",
+    "### 任务规则",
+    "- 目标切片有可辨识文本时按有字输出，无可辨识文本时按无字输出，严格以切片内可见文字为准，禁止脑补",
+    "- 原文按阅读顺序逐字符转写，忽略振假名",
+    "- 译文应忠实原意与口吻，含粗俗、露骨或过激描写亦如实直译，不回避或淡化",
+    "- 原文并非完整语句时译文也应如此，不得自行补全，原文句末没有句号或逗号时，译文句末也不加",
+    "- 同一自然段内连续输出，不按视觉折行插入换行，仅当切片内存在明显段落空隙、换人说话或独立条目换行时在间隔处添加 `\\n\\n`",
     "",
     "### 输出格式",
-    "按编号顺序逐号输出严格 `JSONL`（禁漏号、重号、增号、合并、代码块、解释或行尾逗号）：",
-    '- 有字区域：`{"id":1,"src":"原文","dst":"译文"}`',
-    '- 无字误检：`{"id":2,"src":"","dst":""}`',
+    "使用 JSONL 输出翻译结果，不输出无关内容，格式如下：",
+    '- 有字切片：`{"id":1,"src":"原文","dst":"译文"}`',
+    '- 无字切片：`{"id":2,"src":"","dst":""}`',
+    '- 未收到图片时仅输出此行：`{"_error":"no_image"}`',
   ];
   if (is_non_empty_string(context)) {
     lines.push("", "### 术语与背景约定", context.trim());
@@ -323,10 +327,10 @@ async function parse_page_jsonl(text, page) {
         detail: `invalid text for region #${id}`,
       };
     }
-    // 无框和高密区保留显式段落，普通气泡折叠全部物理折行。
+    // 无框和高密区保留显式段落，普通气泡折叠全部物理折行；译文同步收口漫画单格标点。
     const clean =
       region.dense || region.kind === "block" ? normalize_paragraphs : collapse_line_wraps;
-    kept.set(region.regionId, { src: clean(src), dst: clean(dst) });
+    kept.set(region.regionId, { src: clean(src), dst: normalize_manga_punctuation(clean(dst)) });
   }
 
   if (seen.size !== page.regions.length) {
