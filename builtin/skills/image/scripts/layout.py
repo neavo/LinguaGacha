@@ -10,11 +10,13 @@ import numpy as np
 
 # 分割、取色与版式测量共用 `fill.CORE_MAIN_PROB`，淡字仅在方向判断时降低门槛。
 CORE_FALLBACK_PROB = 0.42  # 极细淡字芯不足时的回退门槛。
-CORE_ALIGN_PROB = 0.45  # 行带投影切分（对齐、行段距与西文字号校准）门槛。
+CORE_ALIGN_PROB = 0.45  # 换行轴行带投影切分（原字号、左对齐与行段距）门槛。
 GLYPH_MIN_AREA = 4  # 有效字块连通域最小像素面积。
 GLYPH_MIN_RATIO = 0.08  # 有效字块相对最大连通域的面积占比下限（排噪与标点）。
 SOURCE_FONT_SIZE_MIN = 4  # 输出原文字号估计值的下限（与绘字最小字号规则一致）。
-SOURCE_FONT_SIZE_SCALE = 1.30  # 字芯尺寸到原稿排字字号的实测校准倍率。
+SOURCE_FONT_SIZE_SCALE = (
+    1.15  # 换行轴主行带墨高到绘字字号的校准倍率（对齐 LGBaseFont 实测墨高比）。
+)
 
 # 各向异性定向连带横竖排分类参数。
 DIR_MIN_PIXELS = 10  # 像素级方向判断所需的最少字芯像素。
@@ -39,7 +41,6 @@ WORD_CHAR_RE = re.compile(
 # 显著倾斜角度自动检测与定向文本框矫正参数（优先避免将正立文本判斜）。
 ANGLE_MAX_DEG = 40.0  # 自动扫角上限（避开 45° 正交边界翻转）。
 ANGLE_DEADZONE_DEG = 10.0  # 小于该倾角归零，避免扫图与手写微斜扰动普通正立排版。
-ANGLE_NOISE_RATIO = 0.05  # 扫角与 OBBox 滤噪连通域面积占比下限。
 ANGLE_MIN_PIXELS = 40  # 参与扫角的最少字芯像素数。
 ANGLE_MAX_SAMPLES = 4000  # 扫角抽样的目标点数，按整数步长等距取点。
 ANGLE_MIN_SPAN = 32  # 参与扫角的最短外接长边（像素）。
@@ -48,14 +49,18 @@ ANGLE_SINGLE_BAND_RATIO = 1.9  # 旋正后换行轴跨度不超字号此倍数�
 ANGLE_MIN_GAIN_SINGLE = 1.22  # 单行相对 0° 集中度的最小增益倍率。
 ANGLE_MIN_GAIN_MULTI = 1.25  # 多行相对 0° 集中度的最小增益倍率。
 ANGLE_MIN_ORTH_RATIO = 1.10  # 主峰相对正交角（±90°）集中度的最小倍率。
-OBBOX_PAD_MIN = 4.0  # 无框字芯紧缩矩形四周最小留白（像素）。
-OBBOX_PAD_RATIO = 0.25  # 无框字芯紧缩矩形相对字号的四周留白比例。
+OBBOX_EM_PAD_RATIO = 0.10  # 无框紧缩框承接 em-square 相对墨高差值的单侧留白比例。
+OBBOX_ROTATION_PAD = 0.5  # 倾斜旋正距离场采样扣减的对称补偿像素。
+OBBOX_STROKE_RATIO = 0.16  # 与 src/shared/image-text.ts 共用的绘字描边比例。
+OBBOX_STROKE_MIN, OBBOX_STROKE_MAX = 1.5, 10.0  # 绘字描边像素上下限。
+OBBOX_PIXEL_GATE_MARGIN = 1.0 + math.sqrt(2.0)  # 抗锯齿余量与像素门禁 √2 距离校正。
 
-# 无框行带测量（左对齐、西文字号校准与行段距）参数。
+# 换行轴行带投影（原字号、无框左对齐与行段距）参数。
 ALIGN_MIN_PIXELS = 20  # 投影切行带所需的最少字芯像素。
 ALIGN_MIN_HEIGHT = 4  # 极小文字的行高与左缘容差下限（像素）。
+BAND_PROJ_RATIO = 0.08  # 主行带投影门槛（相对非零投影 P75，免疫单根横杠尖峰）。
+BAND_SPLIT_RATIO = 0.25  # 单带含行间微粘连时的二次深谷切分门槛（相对非零投影 P75）。
 BAND_MAIN_RATIO = 0.55  # 过滤振假名与零散标点条带的相对厚度下限。
-BAND_MAX_CHAR_RATIO = 1.80  # 有效行带厚度相对字号的上限，拦截多列/多行粘连。
 SPACING_MIN_LINE_HEIGHT = 1.12  # 不高于该值时省略 `lineHeight`，回退绘字默认行距。
 SPACING_MAX_LINE_HEIGHT = 2.05  # 测算行距倍率上限，避免稀疏布局过度撑宽。
 SPACING_MIN_PARAGRAPH_GAP = 0.25  # 有效段间额外留距下限（单位 em）。
@@ -201,29 +206,15 @@ def _estimate_direction(core_prob, binary, char_sz, box_wh, kind, *, short_text=
 
 @dataclass(slots=True)
 class TextMetrics:
-    """一次连通域分析的结果。等同页气泡方向确定后，再沿最终换行轴测倾角。"""
+    """一次连通域分析的结果，供同页气泡方向投票、自动扫角与无框紧缩框共用。"""
 
-    direction: str
+    direction: str  # 测得的书写方向（horizontal-tb 或 vertical-rl）。
     confident: bool  # 只有方向明确的多字气泡才能参与同页投票。
     direction_margin: float  # 纵横排分差，供同页强共识覆盖边缘弱误判。
-    char_size: float | None  # 字芯尺寸，换算原稿字号前也供扫角和紧缩留白使用。
+    char_size: float | None  # 方向与扫角阶段使用的字芯连通域粗尺度。
     points: (
         tuple[np.ndarray, np.ndarray] | None
-    )  # 滤噪字芯的局部坐标，紧缩框和扫角共用。
-    align: str | None
-    band_size: float | None = None  # 横排有效行带中位高度，修正拉丁小写 x-height 低估。
-    line_height: float | None = None  # 实测行距倍率（超出默认门槛时输出）。
-    paragraph_gap: float | None = None  # 实测段间额外留距（单位 em）。
-
-    @property
-    def source_font_size(self):
-        """按原稿字号校准比例限制无框短译文的放大。"""
-        base = self.char_size
-        if base is None:
-            return None
-        if self.direction == "horizontal-tb" and self.band_size is not None:
-            base = max(base, self.band_size)
-        return max(SOURCE_FONT_SIZE_MIN, round(base * SOURCE_FONT_SIZE_SCALE))
+    )  # 有效字芯的局部坐标（仅过滤小于最小面积的离散噪点），紧缩框和扫角共用。
 
 
 def measure(core, box_wh, kind, *, text=""):
@@ -236,17 +227,11 @@ def measure(core, box_wh, kind, *, text=""):
     direction, confident, margin = _estimate_direction(
         core, binary, size, box_wh, kind, short_text=short_text
     )
-    align, band_size, line_height, paragraph_gap = (
-        _measure_block_bands(core, direction, size)
-        if kind == "block"
-        else (None, None, None, None)
-    )
     points = None
-    if size is not None:
-        areas = stats[:, cv2.CC_STAT_AREA]
-        keep = areas >= max(GLYPH_MIN_AREA, float(areas.max()) * ANGLE_NOISE_RATIO)
+    if len(stats):
+        keep = stats[:, cv2.CC_STAT_AREA] >= GLYPH_MIN_AREA
         ys, xs = np.nonzero(np.r_[False, keep][labels])
-        if len(xs) >= ANGLE_MIN_PIXELS:
+        if len(xs):
             points = xs, ys
     return TextMetrics(
         direction,
@@ -254,16 +239,16 @@ def measure(core, box_wh, kind, *, text=""):
         margin,
         size,
         points,
-        align,
-        band_size,
-        line_height,
-        paragraph_gap,
     )
 
 
 def estimate_angle(metrics):
     """沿换行轴粗扫、精扫字芯投影集中度，仅保留相对正立与正交方向均有显著增益的角度。"""
-    if metrics.points is None:
+    if (
+        metrics.points is None
+        or metrics.char_size is None
+        or len(metrics.points[0]) < ANGLE_MIN_PIXELS
+    ):
         return 0.0
     xs, ys = metrics.points
     char_sz = metrics.char_size
@@ -326,26 +311,37 @@ def estimate_angle(metrics):
     return round(best_deg, 1)
 
 
-def oriented_block_mask(metrics, angle, origin, page_shape, *, clamp_box=None):
-    """按倾角将无框字芯包围盒紧缩并加留白（`angle == 0` 退化为正立紧缩框）。"""
-    if metrics.points is None or metrics.char_size is None:
+def _block_pad(ref_font_size, angle):
+    """按绘字像素门禁（描边半宽 + AA + √2）与 em-square 差值对称预留无框四周留白。"""
+    stroke = min(
+        OBBOX_STROKE_MAX, max(OBBOX_STROKE_MIN, ref_font_size * OBBOX_STROKE_RATIO)
+    )  # 绘字描边宽度（像素），与 image-text.ts 同公式。
+    return math.ceil(
+        stroke * 0.5
+        + OBBOX_PIXEL_GATE_MARGIN
+        + ref_font_size * OBBOX_EM_PAD_RATIO
+        + (OBBOX_ROTATION_PAD if angle != 0.0 else 0.0)
+    )
+
+
+def oriented_block_mask(metrics, angle, origin, page_shape, *, font_size=None):
+    """按倾角将无框字芯包围盒紧缩并对称预留像素门禁留白（`angle == 0` 退化为正立紧缩框）。"""
+    ref_size = (
+        font_size if font_size is not None else metrics.char_size
+    )  # 优先用实测原字号，缺失时回退连通域粗尺度。
+    if metrics.points is None or ref_size is None:
         return None
     xs, ys = metrics.points
-    char_sz = metrics.char_size
     ox, oy = origin
     page_h, page_w = page_shape
-    pad = max(OBBOX_PAD_MIN, char_sz * OBBOX_PAD_RATIO)  # 四周紧缩留白像素。
+    pad = _block_pad(float(ref_size), angle)
 
-    # 正立无框直接求轴对齐紧缩框并按需夹紧原框，跳过旋转三角变换与凸多边形填充。
+    # 正立无框直接求轴对齐紧缩框，跳过旋转三角变换与凸多边形填充；邻区避让由下游 writable 护栏统一负责。
     if angle == 0.0:
         bx0 = max(0, math.floor(ox + float(xs.min()) - pad))
         by0 = max(0, math.floor(oy + float(ys.min()) - pad))
         bx1 = min(page_w, math.ceil(ox + float(xs.max()) + 1.0 + pad))
         by1 = min(page_h, math.ceil(oy + float(ys.max()) + 1.0 + pad))
-        if clamp_box is not None:
-            cx, cy, cw, ch = clamp_box
-            bx0, by0 = max(bx0, cx), max(by0, cy)
-            bx1, by1 = min(bx1, cx + cw), min(by1, cy + ch)
         if bx1 <= bx0 or by1 <= by0:
             return None
         return [bx0, by0, bx1 - bx0, by1 - by0], np.full(
@@ -408,41 +404,89 @@ def _left_aligned(rows):
     )
 
 
-def _measure_block_bands(core_prob, direction, char_size):
-    """沿换行轴投影切行带，一次输出横排左对齐、有效行带厚度与行段距。"""
+def _project_bands(proj):
+    """以非零投影 P75 为基准切出主行带 `(start, end)`；单带含行间微粘连时尝试深谷复切。"""
+    nz = proj[proj > 0]
+    if not len(nz):
+        return []
+    ref = float(np.percentile(nz, 75))  # 非零投影 P75 基准，免疫单根横杠尖峰。
+
+    def cut(ratio):
+        """按相对 P75 的门槛切出行带，并滤除振假名与零散标点条带。"""
+        active = proj >= max(1.0, ref * ratio)
+        edges = np.diff(np.concatenate(([0], active.astype(np.int8), [0])))
+        raw = [
+            (int(s), int(e))
+            for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+            if e - s >= ALIGN_MIN_HEIGHT
+        ]
+        if not raw:
+            return []
+        med = float(np.median([e - s for s, e in raw]))
+        return [b for b in raw if (b[1] - b[0]) >= med * BAND_MAIN_RATIO] or raw
+
+    bands = cut(BAND_PROJ_RATIO)
+    if len(bands) == 1:
+        split = cut(BAND_SPLIT_RATIO)
+        if len(split) >= 2:
+            bands = split
+    return bands
+
+
+def estimate_source_font_size(core_prob, direction, angle=0.0):
+    """沿旋正后的换行轴投影切出主行带厚度，统一估算气泡与无框的原稿字号。"""
+    binary = (core_prob >= CORE_ALIGN_PROB).astype(np.uint8)
+    if cv2.countNonZero(binary) < DIR_MIN_PIXELS:
+        return None
+    vertical = direction == "vertical-rl"
+    if angle != 0.0:
+        ys, xs = np.nonzero(binary)
+        cx, cy = float(xs.mean()), float(ys.mean())
+        rad = math.radians(angle)
+        c, s = math.cos(rad), math.sin(rad)
+        dx = xs.astype(np.float64) - cx
+        dy = ys.astype(np.float64) - cy
+        coord = (
+            (c * dx + s * dy) if vertical else (-s * dx + c * dy)
+        )  # 旋正后换行轴坐标。
+        bins = np.floor(coord - math.floor(float(coord.min()))).astype(np.int32)
+        proj = np.bincount(bins).astype(np.float64)  # 旋正换行轴像素投影直方图。
+    else:
+        proj = binary.sum(axis=0 if vertical else 1).astype(
+            np.float64
+        )  # 正立换行轴像素投影。
+
+    bands = _project_bands(proj)
+    if not bands:
+        return None
+    ink_size = float(np.median([e - s for s, e in bands]))  # 主行带中位墨高（像素）。
+    return max(SOURCE_FONT_SIZE_MIN, round(ink_size * SOURCE_FONT_SIZE_SCALE))
+
+
+def measure_block_bands(core_prob, direction):
+    """沿换行轴投影切行带，测算正立无框的横排左对齐与行段距。"""
     binary = (core_prob >= CORE_ALIGN_PROB).astype(np.uint8)
     if int(np.count_nonzero(binary)) < ALIGN_MIN_PIXELS:
-        return None, None, None, None
+        return None, None, None
     vertical = direction == "vertical-rl"
-    proj = binary.sum(axis=0 if vertical else 1)
-    peak = int(proj.max())
-    if peak == 0:
-        return None, None, None, None
-    active = proj >= max(1, int(peak * 0.05))
-    edges = np.diff(np.concatenate(([0], active.astype(np.int8), [0])))
-    raw_bands = []  # `(起止换行坐标, 阅读轴首尾坐标)` 原始投影条带列表。
-    for start, end in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
-        if end - start < ALIGN_MIN_HEIGHT:
-            continue
-        span = (
+    proj = binary.sum(axis=0 if vertical else 1).astype(np.float64)
+    spans = _project_bands(proj)
+    if not spans:
+        return None, None, None
+
+    bands = []  # `(起止换行坐标, 阅读轴首尾坐标)` 主行带列表。
+    for start, end in spans:
+        extent = (
             np.nonzero(binary[:, start:end].any(axis=1))[0]
             if vertical
             else np.nonzero(binary[start:end, :].any(axis=0))[0]
         )
-        if len(span):
-            raw_bands.append(
-                (int(start), int(end), float(span.min()), float(span.max() + 1))
-            )
-    if not raw_bands:
-        return None, None, None, None
+        if len(extent):
+            bands.append((start, end, float(extent.min()), float(extent.max() + 1)))
+    if not bands:
+        return None, None, None
 
-    med_thick = float(np.median([end - start for start, end, _, _ in raw_bands]))
-    bands = [
-        b for b in raw_bands if (b[1] - b[0]) >= med_thick * BAND_MAIN_RATIO
-    ] or raw_bands  # 剔除振假名与零散标点后的主行带列表。
-    band_size = float(
-        np.median([end - start for start, end, _, _ in bands])
-    )  # 主行带中位厚度。
+    band_size = float(np.median([end - start for start, end, _, _ in bands]))
 
     align = None
     if not vertical and len(bands) >= 2:
@@ -451,10 +495,6 @@ def _measure_block_bands(core_prob, direction, char_size):
         ]
         if _left_aligned(rows):
             align = "start"
-
-    # 仅在行带未跨行/跨列粘连时采信行带厚度与行段距。
-    if char_size is not None and band_size > char_size * BAND_MAX_CHAR_RATIO:
-        return align, None, None, None
 
     line_height = None
     paragraph_gap = None
@@ -471,12 +511,8 @@ def _measure_block_bands(core_prob, direction, char_size):
         intra_pitch = (
             float(np.median(intra)) if len(intra) else float(np.median(pitches))
         )  # 段内基准行距（像素）。
-        # 以最终有效字号基准换算倍率，与绘字引擎 `fontSize * lineHeight` 保持同一尺度。
-        font_base = (
-            max(char_size, band_size)
-            if not vertical and char_size is not None
-            else (char_size or band_size)
-        ) * SOURCE_FONT_SIZE_SCALE
+        # 与 `estimate_source_font_size` 共用同一换算尺度，保证绘字物理行步进守恒。
+        font_base = band_size * SOURCE_FONT_SIZE_SCALE
         raw_lh = intra_pitch / max(1.0, font_base)
         if raw_lh > SPACING_MIN_LINE_HEIGHT:
             line_height = round(min(SPACING_MAX_LINE_HEIGHT, raw_lh), 2)
@@ -488,7 +524,7 @@ def _measure_block_bands(core_prob, direction, char_size):
             if raw_gap >= SPACING_MIN_PARAGRAPH_GAP:
                 paragraph_gap = round(min(SPACING_MAX_PARAGRAPH_GAP, raw_gap), 2)
 
-    return align, (None if vertical else band_size), line_height, paragraph_gap
+    return align, line_height, paragraph_gap
 
 
 def _infer_wide_spread(rects, image):

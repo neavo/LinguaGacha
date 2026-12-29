@@ -827,15 +827,23 @@ def _segment_page(active, original, inference, area_dir, runtime):
     return segments, owners, area_owner, geoms
 
 
+def _valid_core(seg, owners, index):
+    """取本区提示区内归属自身或未认领的字芯概率图，排除相邻区域已占笔画。"""
+    local = owners[seg.window]
+    return np.where(
+        (seg.prompt > 0) & ((local == 0) | (local == index)),
+        seg.core,
+        0.0,
+    )
+
+
 def _measure_page(active, segments, owners, selected):
     """排除其他区域的笔画，同页气泡形成强共识时统一覆盖低置信与弱对抗气泡。"""
     measurements = []
     votes = []
     for index, (candidate, seg) in enumerate(zip(active, segments, strict=True), 1):
-        local = owners[seg.window]
-        valid = (seg.prompt > 0) & ((local == 0) | (local == index))
         metrics = layout.measure(
-            np.where(valid, seg.core, 0.0),
+            _valid_core(seg, owners, index),
             candidate["area"][2:],
             candidate["kind"],
             text=selected[candidate["regionId"]],
@@ -990,8 +998,17 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         sw = seg.window
         direction = metrics.direction
         angle = layout.estimate_angle(metrics)
+        valid_core = _valid_core(seg, owners, index)
+        source_font_size = layout.estimate_source_font_size(
+            valid_core, direction, angle
+        )  # 沿最终方向与倾角估算的原稿字号（像素）。
+        align, line_height, paragraph_gap = (
+            layout.measure_block_bands(valid_core, direction)
+            if not is_bubble and angle == 0.0
+            else (None, None, None)
+        )
 
-        # 确定本区基础几何轮廓：气泡沿用扫描轮廓，无框按字芯紧缩（正立夹紧原框、倾斜旋正 OBBox）。
+        # 确定本区基础几何轮廓：气泡沿用扫描轮廓，无框按字芯紧缩并对称预留像素门禁留白。
         if is_bubble:
             geom = geoms[index]
             area_box = candidate["area"]
@@ -1003,7 +1020,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
                 angle,
                 (sw[1].start, sw[0].start),
                 shape,
-                clamp_box=candidate["area"] if angle == 0.0 else None,
+                font_size=source_font_size,
             )
             if tight is not None:
                 area_box, raw_area_mask = tight
@@ -1126,15 +1143,14 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         }
         if angle != 0.0:
             region["angle"] = angle
-        if not is_bubble and (size := metrics.source_font_size) is not None:
-            region["sourceFontSize"] = size
-        if not angle:
-            if metrics.align:
-                region["align"] = metrics.align
-            if metrics.line_height is not None:
-                region["lineHeight"] = metrics.line_height
-            if metrics.paragraph_gap is not None:
-                region["paragraphGap"] = metrics.paragraph_gap
+        if source_font_size is not None:
+            region["sourceFontSize"] = source_font_size
+        if align:
+            region["align"] = align
+        if line_height is not None:
+            region["lineHeight"] = line_height
+        if paragraph_gap is not None:
+            region["paragraphGap"] = paragraph_gap
 
         plan = _RegionPlan(
             region=region,
