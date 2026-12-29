@@ -451,13 +451,29 @@ it("异形首列削窄、英文折叠空格多空行与竖转横方向切换均�
   expect(step).toBeLessThan(24);
 });
 
-it("短译文只在无框自动排版时受原稿字号限制", () => {
+it("气泡与无框共用原稿字号软锚定：空容器自动刹停、锁定字号优先、缩字无阻碍", () => {
   const distance = rect_distance(120, 420);
   const args = ["vertical-rl", "短句", 120, 420, distance] as const;
-  const block = { kind: "block", sourceFontSize: 24 } as const;
-  const capped = plan(...args, block)!.fontSize;
-  expect(capped).toBe(28); // 留白充足时可略微放大，仍须服从原稿字号上限。
-  expect(plan(...args, { kind: "block" })!.fontSize).toBeGreaterThan(capped);
-  expect(plan(...args, { ...block, fontSize: 44 })!.fontSize).toBe(44);
-  expect(plan(...args, { ...block, kind: "bubble" })!.fontSize).toBe(plan(...args)!.fontSize);
+  const unanchored = plan(...args, { kind: "block" })!.fontSize;
+  const blockAnchored = plan(...args, { kind: "block", sourceFontSize: 24 })!.fontSize;
+  const bubbleAnchored = plan(...args, { kind: "bubble", sourceFontSize: 24 })!.fontSize;
+
+  // 空容器下气泡与无框均受统一软锚定收敛在原字号 ~1.25x 附近，不再吹成巨字。
+  expect(blockAnchored).toBeGreaterThanOrEqual(24);
+  expect(blockAnchored).toBeLessThanOrEqual(32);
+  expect(blockAnchored).toBeLessThan(unanchored);
+  expect(bubbleAnchored).toBeGreaterThanOrEqual(24);
+  expect(bubbleAnchored).toBeLessThanOrEqual(32);
+  expect(bubbleAnchored).toBeLessThan(plan(...args, { kind: "bubble" })!.fontSize);
+
+  // 显式锁定字号不受软锚定影响。
+  expect(plan(...args, { kind: "block", sourceFontSize: 24, fontSize: 44 })!.fontSize).toBe(44);
+
+  // 译文较长被迫小于原字号时，软锚定不施加额外约束。
+  const crowded = rect_distance(140, 80);
+  const longText = "这是一段必须缩小才能放进紧凑容器里的长译文内容";
+  expect(
+    plan("horizontal-tb", longText, 140, 80, crowded, { kind: "bubble", sourceFontSize: 40 })!
+      .fontSize,
+  ).toBe(plan("horizontal-tb", longText, 140, 80, crowded, { kind: "bubble" })!.fontSize);
 });

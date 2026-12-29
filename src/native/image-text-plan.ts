@@ -19,7 +19,7 @@ const BROKEN_WORD_PENALTY = 0.2; // 跨字号择优时避免为微弱字号增�
 const BREAK_WORD_COST = 0.25; // 普通词界换行相对标点/空格断点的轻代价（单位 em²）。
 const BREAK_MID_WORD_COST = 3.0; // 切断词内部的 DP 代价（单位 em²），约等价于容忍约 1.7em 长度差以保全词语。
 const OFFSET_COVERAGE_THRESHOLD = 0.2; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
-const BLOCK_SOURCE_FONT_CAP_RATIO = 1.15; // 无框选区含消字留白，短译文最多比原字号放大约 15%。
+const SOURCE_SIZE_INFLATE_WEIGHT = 4.5; // 自动字号超过原稿估算字号时的单侧对数二次锚定权重，空容器平衡点约 1.25x。
 const PARAGRAPH_GAP_SHRINK = 0.65; // 窄框弹性微缩段距倍率，允许轻度收紧段间呼吸距换取更舒展字号。
 const PARAGRAPH_GAP_SHRINK_PENALTY = 0.05; // 弹性缩段距时的轻微评分偏好，优先维持原图段间留白。
 const RAGGED_STACK_EXTRA_LINES = 2; // 顺排多空行组从首个可行行数起最多多试的富裕行数，剪除无效拉空组合。
@@ -815,9 +815,8 @@ function prepare_unit_text(
   return { segments: prepared.segments, kinds: prepared.kinds, widths };
 }
 
-/** 按容器形态计算真实视觉面积目标占比：无框紧框按矩形目标，气泡在椭圆与矩形之间平滑插值。 */
-function resolve_coverage_target(kind: ImageTextRegion["kind"], fillRatio: number): number {
-  if (kind === "block") return RECT_COVERAGE_TARGET;
+/** 按容器矩形度在椭圆与矩形目标占比之间平滑插值，无框紧缩矩形自动落入矩形目标。 */
+function resolve_coverage_target(fillRatio: number): number {
   const ratio = clamp(
     (fillRatio - ELLIPSE_FILL_RATIO) / (RECT_FILL_RATIO - ELLIPSE_FILL_RATIO),
     0,
@@ -872,7 +871,7 @@ export function plan_image_text(
     { size: workSize, direction, kind: region.kind, lineHeight: effectiveLineHeight },
     workDistance,
   );
-  const coverageTarget = resolve_coverage_target(region.kind, slots.fillRatio); // 按容器矩形度确定的目标填充率。
+  const coverageTarget = resolve_coverage_target(slots.fillRatio); // 按容器矩形度确定的目标填充率。
   const minimum = region.fontSize ?? RULES.minimumFontSize;
   if (minimum > slots.maximumFontSize) return undefined;
   const marks: string[] = []; // 按阅读顺序保存每个占位符对应的半角符号。
@@ -907,16 +906,11 @@ export function plan_image_text(
       maximumLines += entry.atoms.length;
     }
   }
-  // 固定字号只试指定值。自动字号须容下最宽的单个原子，无框区还受原稿字号限制。
+  // 固定字号只试指定值。自动字号须容下最宽的单个原子，放大偏离由评分软锚定统一约束。
   let upper = region.fontSize ?? slots.maximumFontSize;
-  if (region.fontSize === undefined) {
-    if (maxAtomEm > 1) {
-      const inline = vertical ? workSize[1] : workSize[0];
-      upper = Math.min(upper, Math.floor(inline / maxAtomEm));
-    }
-    if (region.kind === "block" && region.sourceFontSize !== undefined) {
-      upper = Math.min(upper, Math.round(region.sourceFontSize * BLOCK_SOURCE_FONT_CAP_RATIO));
-    }
+  if (region.fontSize === undefined && maxAtomEm > 1) {
+    const inline = vertical ? workSize[1] : workSize[0];
+    upper = Math.min(upper, Math.floor(inline / maxAtomEm));
   }
 
   let best:
@@ -955,8 +949,16 @@ export function plan_image_text(
       previous = line;
     }
     const coverage = slots.coverage(visualArea);
+    // 自动字号超过原稿估算字号时施加单侧对数二次惩罚，缩字与显式锁定字号不触发。
+    const inflatePenalty =
+      region.fontSize === undefined &&
+      region.sourceFontSize !== undefined &&
+      size > region.sourceFontSize
+        ? SOURCE_SIZE_INFLATE_WEIGHT * Math.log(size / region.sourceFontSize) ** 2
+        : 0;
     const score =
       Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / coverageTarget)) +
+      inflatePenalty +
       block_soft_cost(planned) +
       extraPenalty;
     const scoreDiff = best ? score - best.score : -1;
