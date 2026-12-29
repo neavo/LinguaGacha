@@ -219,10 +219,10 @@ it("凹口气泡避开居中空洞，无框薄条与矩形旁白框字号高于�
   const bubble = plan("horizontal-tb", "突发新闻", 200, 30, rect_distance(200, 30), {
     kind: "bubble",
   })!;
-  const unframed = plan("horizontal-tb", "突发新闻", 200, 30, rect_distance(200, 30), {
-    kind: "unframed",
+  const block = plan("horizontal-tb", "突发新闻", 200, 30, rect_distance(200, 30), {
+    kind: "block",
   })!;
-  expect(unframed.fontSize).toBeGreaterThan(bubble.fontSize);
+  expect(block.fontSize).toBeGreaterThan(bubble.fontSize);
 
   const caption = "全国进入高度戒备，袭击的幕后主使仍不明朗。";
   expect(plan("horizontal-tb", caption, 200, 68, rect_distance(200, 68))!.fontSize).toBeGreaterThan(
@@ -249,9 +249,9 @@ it("斜长条启用旋转后字号显著提升，竖排斜框转英文横排仍�
       ? Math.min(halfW - Math.abs(u), halfH - Math.abs(v))
       : 0;
   });
-  const upright = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, { kind: "unframed" })!;
+  const upright = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, { kind: "block" })!;
   const rotated = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, {
-    kind: "unframed",
+    kind: "block",
     angle,
   })!;
   expect(rotated.fontSize).toBeGreaterThan(upright.fontSize);
@@ -272,7 +272,7 @@ it("横排左对齐尽量写满前行，保留短尾行，缺省仍居中", () =
   const distance = make_distance(510, 90, (x, y) =>
     Math.max(0, Math.min(x + 1 - (y < 45 ? 22 : 0), y + 1, 510 - x, 90 - y)),
   );
-  const options = { kind: "unframed", fontSize: 20 } as const;
+  const options = { kind: "block", fontSize: 20 } as const;
   const centered = plan("horizontal-tb", paragraph, 510, 90, distance, options)!;
   const left = plan("horizontal-tb", paragraph, 510, 90, distance, { ...options, align: "start" })!;
 
@@ -285,8 +285,8 @@ it("横排左对齐尽量写满前行，保留短尾行，缺省仍居中", () =
 it("竖排无框无论单多列均按首缘流式贴顶，单列换行轴居中且气泡仍垂直居中均衡", () => {
   const paragraph = "她的名字叫萨菲拉，虽然我们都还是新手，但两人一起跨越了无数困难。";
   const distance = rect_distance(160, 260);
-  const unframed = plan("vertical-rl", paragraph, 160, 260, distance, {
-    kind: "unframed",
+  const block = plan("vertical-rl", paragraph, 160, 260, distance, {
+    kind: "block",
     fontSize: 20,
   })!;
   const bubble = plan("vertical-rl", paragraph, 160, 260, distance, {
@@ -294,25 +294,25 @@ it("竖排无框无论单多列均按首缘流式贴顶，单列换行轴居中�
     fontSize: 20,
   })!;
 
-  expect(unframed.lines.length).toBeGreaterThanOrEqual(3);
-  const topEdge = unframed.lines[0]!.slot.inlineLow;
-  expect(unframed.lines.every((line) => line.inlineStart === topEdge)).toBe(true);
+  expect(block.lines.length).toBeGreaterThanOrEqual(3);
+  const topEdge = block.lines[0]!.slot.inlineLow;
+  expect(block.lines.every((line) => line.inlineStart === topEdge)).toBe(true);
   // 顺排无框从右缘起步，前列写满、末列自然短尾；气泡则居中且列长更均衡。
-  expect(unframed.lines[0]!.slot.blockStart).toBeLessThan(bubble.lines[0]!.slot.blockStart);
-  const unframedLens = texts(unframed).map((line) => line.length);
+  expect(block.lines[0]!.slot.blockStart).toBeLessThan(bubble.lines[0]!.slot.blockStart);
+  const blockLens = texts(block).map((line) => line.length);
   const bubbleLens = texts(bubble).map((line) => line.length);
-  expect(unframedLens[0]! - unframedLens.at(-1)!).toBeGreaterThan(
+  expect(blockLens[0]! - blockLens.at(-1)!).toBeGreaterThan(
     Math.max(...bubbleLens) - Math.min(...bubbleLens),
   );
 
   // 竖排单列无框（如单列对白或独白）同样贴顶起排，且换行轴保持居中于原框中心；竖排单列气泡仍垂直居中。
-  const singleUnframed = plan("vertical-rl", "故事简介", 64, 240, rect_distance(64, 240), {
-    kind: "unframed",
+  const singleBlock = plan("vertical-rl", "故事简介", 64, 240, rect_distance(64, 240), {
+    kind: "block",
     fontSize: 24,
   })!;
-  expect(singleUnframed.lines).toHaveLength(1);
-  expect(singleUnframed.lines[0]!.inlineStart).toBe(singleUnframed.lines[0]!.slot.inlineLow);
-  expect(singleUnframed.lines[0]!.slot.blockStart).toBe(20);
+  expect(singleBlock.lines).toHaveLength(1);
+  expect(singleBlock.lines[0]!.inlineStart).toBe(singleBlock.lines[0]!.slot.inlineLow);
+  expect(singleBlock.lines[0]!.slot.blockStart).toBe(20);
 
   const singleBubble = plan("vertical-rl", "故事简介", 48, 240, rect_distance(48, 240), {
     kind: "bubble",
@@ -330,7 +330,7 @@ it("无框多段按单换行执行线性的行距与段距步进，窄框允许�
   const lineHeight = 1.6;
   const paragraphGap = 0.8;
   const wide = plan("vertical-rl", twoParas, 260, 320, rect_distance(260, 320), {
-    kind: "unframed",
+    kind: "block",
     fontSize: size,
     lineHeight,
     paragraphGap,
@@ -353,7 +353,7 @@ it("无框多段按单换行执行线性的行距与段距步进，窄框允许�
     size +
     2;
   const tight = plan("vertical-rl", twoParas, tightWidth, 320, rect_distance(tightWidth, 320), {
-    kind: "unframed",
+    kind: "block",
     fontSize: size,
     lineHeight,
     paragraphGap,
@@ -374,7 +374,7 @@ it("多段长文（单换行与手动多空行）在毫秒级完成规划不卡�
 
   const t0 = performance.now();
   const singleBreak = plan("vertical-rl", paragraphs.join("\n"), 720, 960, distance, {
-    kind: "unframed",
+    kind: "block",
     lineHeight: 1.65,
     paragraphGap: 0.9,
   })!;
@@ -384,7 +384,7 @@ it("多段长文（单换行与手动多空行）在毫秒级完成规划不卡�
 
   const t1 = performance.now();
   const doubleBreak = plan("vertical-rl", paragraphs.join("\n\n"), 720, 960, distance, {
-    kind: "unframed",
+    kind: "block",
     lineHeight: 1.4,
   })!;
   const doubleMs = performance.now() - t1;
@@ -398,7 +398,7 @@ it("多段长文（单换行与手动多空行）在毫秒级完成规划不卡�
     220,
     280,
     rect_distance(220, 280),
-    { kind: "unframed", fontSize: 20 },
+    { kind: "block", fontSize: 20 },
   )!;
   const nonEmptyStarts = multiGap.lines
     .filter((line) => line.parts.some((part) => part.text !== ""))
@@ -414,7 +414,7 @@ it("异形首列削窄、英文折叠空格多空行与竖转横方向切换均�
     return Math.min(x + 1, y - minY + 1, 120 - x, 260 - y);
   });
   const notched = plan("vertical-rl", "第一段文字内容足够长\n第二段", 120, 260, notchedRightTop, {
-    kind: "unframed",
+    kind: "block",
     fontSize: 20,
     lineHeight: 1.2,
   });
@@ -443,7 +443,7 @@ it("异形首列削窄、英文折叠空格多空行与竖转横方向切换均�
     220,
     120,
     rect_distance(220, 120),
-    { kind: "unframed", fontSize: 16, lineHeight: 2.0, paragraphGap: 1.0 },
+    { kind: "block", fontSize: 16, lineHeight: 2.0, paragraphGap: 1.0 },
   )!;
   expect(latinFallback.direction).toBe("horizontal-tb");
   expect(latinFallback.lines.length).toBeGreaterThanOrEqual(2);
@@ -454,10 +454,10 @@ it("异形首列削窄、英文折叠空格多空行与竖转横方向切换均�
 it("短译文只在无框自动排版时受原稿字号限制", () => {
   const distance = rect_distance(120, 420);
   const args = ["vertical-rl", "短句", 120, 420, distance] as const;
-  const unframed = { kind: "unframed", sourceFontSize: 24 } as const;
-  const capped = plan(...args, unframed)!.fontSize;
+  const block = { kind: "block", sourceFontSize: 24 } as const;
+  const capped = plan(...args, block)!.fontSize;
   expect(capped).toBe(28); // 留白充足时可略微放大，仍须服从原稿字号上限。
-  expect(plan(...args, { kind: "unframed" })!.fontSize).toBeGreaterThan(capped);
-  expect(plan(...args, { ...unframed, fontSize: 44 })!.fontSize).toBe(44);
-  expect(plan(...args, { ...unframed, kind: "bubble" })!.fontSize).toBe(plan(...args)!.fontSize);
+  expect(plan(...args, { kind: "block" })!.fontSize).toBeGreaterThan(capped);
+  expect(plan(...args, { ...block, fontSize: 44 })!.fontSize).toBe(44);
+  expect(plan(...args, { ...block, kind: "bubble" })!.fontSize).toBe(plan(...args)!.fontSize);
 });

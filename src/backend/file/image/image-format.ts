@@ -43,7 +43,7 @@ export class ImageFormat {
             src: record.message,
             row,
             tag: region.kind,
-            status: region.kind === "unframed" ? "EXCLUDED" : "NONE",
+            status: region.kind === "block" ? "EXCLUDED" : "NONE",
             file_type: "IMAGE",
             file_path: file,
           }),

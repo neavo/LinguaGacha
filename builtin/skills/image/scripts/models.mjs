@@ -79,14 +79,20 @@ async function read_remote_sha256(model) {
   }
 }
 
-// 两个技能复用同一份 Manga OCR 检测权重。切换模型时，同步更新 `media/scripts/models.mjs` 的镜像和缓存路径。
 // 目标文件存在时沿用；缺失时从远端主分支取得当前版本。
 export const IMAGE_RESOURCES = Object.freeze({
-  detection: {
-    file: "pp_ocrv6_manga/det/manga_det.onnx",
+  layout: {
+    file: "lg_layout_20261229/model.onnx",
     urls: [
-      "https://modelscope.cn/models/neavo7/PP-OCRv6-Manga/resolve/master/det/manga_det.onnx",
-      "https://huggingface.co/neavo/PP-OCRv6-Manga/resolve/main/det/manga_det.onnx",
+      "https://modelscope.cn/models/neavo7/LGLayout-20261229/resolve/master/onnx/model.onnx",
+      "https://huggingface.co/neavo/LGLayout-20261229/resolve/main/onnx/model.onnx",
+    ],
+  },
+  text_mask: {
+    file: "lg_text_mask_20261229/model.onnx",
+    urls: [
+      "https://modelscope.cn/models/neavo7/LGTextMask-20261229/resolve/master/onnx/model.onnx",
+      "https://huggingface.co/neavo/LGTextMask-20261229/resolve/main/onnx/model.onnx",
     ],
   },
   inpaint: {
@@ -94,20 +100,6 @@ export const IMAGE_RESOURCES = Object.freeze({
     urls: [
       "https://modelscope.cn/models/neavo7/LGLaMa-ONNX/resolve/master/model.onnx",
       "https://huggingface.co/neavo/LGLaMa-ONNX/resolve/main/model.onnx",
-    ],
-  },
-  bubble: {
-    file: "segmentationbubble_onnx_fp32/model.onnx",
-    urls: [
-      "https://modelscope.cn/models/neavo7/SegmentationBubble-ONNX-FP32/resolve/master/model.onnx",
-      "https://huggingface.co/neavo/SegmentationBubble-ONNX-FP32/resolve/main/model.onnx",
-    ],
-  },
-  text_mask: {
-    file: "lg_text_mask_20261228/model.onnx",
-    urls: [
-      "https://modelscope.cn/models/neavo7/LGTextMask-20261228/resolve/master/onnx/model.onnx",
-      "https://huggingface.co/neavo/LGTextMask-20261228/resolve/main/onnx/model.onnx",
     ],
   },
 });

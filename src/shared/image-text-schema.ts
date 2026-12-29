@@ -13,7 +13,7 @@ const RGB_COLOR = Type.Tuple([COLOR_CHANNEL, COLOR_CHANNEL, COLOR_CHANNEL]);
 // 图片包和绘字请求共用区域身份与版式，避免封包接受的字段在绘字时被拒绝。
 export const IMAGE_TEXT_FIELDS = {
   regionId: IMAGE_ID_SCHEMA,
-  kind: Type.Union([Type.Literal("bubble"), Type.Literal("unframed")]),
+  kind: Type.Union([Type.Literal("bubble"), Type.Literal("block")]),
   direction: Type.Union([Type.Literal("horizontal-tb"), Type.Literal("vertical-rl")]),
   textColor: RGB_COLOR,
   strokeColor: Type.Optional(RGB_COLOR), // 实测或指定的外描边色，缺省按字色亮度自动反色。

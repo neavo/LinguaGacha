@@ -79,7 +79,7 @@ async function read_remote_sha256(model) {
   }
 }
 
-// 两个技能复用同一份 Manga OCR 检测与识别权重。切换模型时，同步更新 `image/scripts/models.mjs` 的镜像和缓存路径。
+// 媒体技能视频硬字幕使用独立的 Manga OCR 检测与识别权重。
 const MANGA_URLS = [
   "https://modelscope.cn/models/neavo7/PP-OCRv6-Manga/resolve/master",
   "https://huggingface.co/neavo/PP-OCRv6-Manga/resolve/main",

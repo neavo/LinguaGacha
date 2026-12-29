@@ -12,11 +12,12 @@ it("图片译文快照保留原样正文，并区分空正文、排除跳过与�
     "unfinished",
     "lettering",
   ]);
+  fixture.book.pages[1]!.regions[0]!.kind = "block"; // 无框预译在审校启用前应保留原图。
   const bytes = fixture.pack();
   const { items } = await new ImageFormat().read(bytes, "book.image");
+  expect(items[1]).toMatchObject({ tag: "block", status: "EXCLUDED" });
   items[0]!.status = "PROCESSED";
   items[0]!.dst = "";
-  items[1]!.status = "EXCLUDED";
   items[1]!.dst = "既有译文";
   items[2]!.status = "RULE_SKIPPED";
   items[3]!.status = "LANGUAGE_SKIPPED";

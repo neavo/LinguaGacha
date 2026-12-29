@@ -1,4 +1,4 @@
-"""本地 ONNX 推理。两个技能可独立覆盖，设备策略、租约和检测契约须同步维护。"""
+"""本地 ONNX 推理。两个技能可独立覆盖，设备策略与租约契约须同步维护。"""
 
 import ctypes
 import importlib.metadata
@@ -20,7 +20,7 @@ import onnxruntime as ort
 
 VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU 未接管算子共用。
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
-DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 标志时，按专用显存下限（1 GiB）区分独显与核显。
+DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 时，以 1 GiB 专用显存为界。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
 
 
@@ -223,14 +223,6 @@ def _check(array, shape, *, probability=False):
         raise ValueError("Non-finite model output")
 
 
-def _detect(session, data):
-    """每个输入像素对应一个文字概率。"""
-    batch, _, height, width = data.shape
-    output = session.run(None, {session.get_inputs()[0].name: data})[0]
-    _check(output, (batch, 1, height, width), probability=True)
-    return output
-
-
 class VisionRuntime:
     """CPU 线程各自缓存会话，WebGPU 会话串行使用。降级直接复用当前线程池。"""
 
@@ -375,13 +367,13 @@ class VisionRuntime:
         return self.primary.submit(self._run, kind, PRIMARY[kind], data)
 
 
-def _bubble(session, data):
-    """输出顺序固定为三个检测尺度合并的候选框与四分之一分辨率的掩码原型。"""
+def _layout(session, data):
+    """LGLayout 输出三尺度合并的 39 通道预测（4 框 + 3 类 + 32 掩码系数）与 1/4 分辨率掩码原型。"""
     height, width = data.shape[2:]
     boxes, masks = session.run(
         ["output0", "output1"], {session.get_inputs()[0].name: data}
     )
-    _check(boxes, (1, 37, 21 * (height // 32) * (width // 32)))
+    _check(boxes, (1, 39, 21 * (height // 32) * (width // 32)))
     _check(masks, (1, 32, height // 4, width // 4))
     return boxes, masks
 
@@ -401,15 +393,13 @@ def _inpaint(session, data):
     return output
 
 
-# 输入通道数与空间步长。LaMa 的 FFT 要求比笔画分割更严格。
+# 输入通道数与空间步长。LaMa 的 FFT 要求比版面和笔画分割更严格。
 INPUTS = {
-    "bubble": (3, 32),
-    "detection": (3, 1),
+    "layout": (3, 32),
     "text_mask": (4, 32),
     "inpaint": (4, 64),
 }
 PRIMARY = {
-    "bubble": _bubble,
-    "detection": _detect,
+    "layout": _layout,
     "inpaint": _inpaint,
 }  # 主通道（GPU 与多路 CPU 池）各模型键对应的推理函数。

@@ -10,6 +10,8 @@ import cv2
 import numpy as np
 
 INSET_RATIO, INSET_MIN, INSET_MAX = 0.008, 2, 6  # 气泡选区内缩比例与像素上下限。
+MIN_BUBBLE_PIXELS = 64  # 扫描阶段保留的最小气泡面积。
+MIN_COMPONENT_RATIO = 0.12  # 单泡相减或内缩后剔除断尾碎片的面积占比下限。
 COLOR_BIN, COLOR_DISTANCE, FILL_COVERAGE = (
     8,
     12,
@@ -86,7 +88,7 @@ def dilate_circle(mask, radius):
 
 
 def inner_distance(mask):
-    """补一圈零边后计算前景像素到外边界的精确欧氏距离场，供内缩、腹地剥离与分格复用。"""
+    """补一圈零边后计算到外边界的欧氏距离，供气泡内缩、背景采样和绘字复用。"""
     return cv2.distanceTransform(
         np.pad((mask != 0).astype(np.uint8), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
     )[1:-1, 1:-1]
@@ -98,6 +100,38 @@ def fill_holes(mask):
     result = np.zeros_like(mask)
     cv2.drawContours(result, contours, -1, 255, cv2.FILLED)
     return result
+
+
+def close_small_holes(mask, max_area):
+    """填平厚描边围出的细小空洞，保留连通到裁窗边界的背景。"""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats((mask == 0).astype(np.uint8))
+    # 按连通域判定后一次查表，避免密集正文每个字孔都重新遍历整窗。
+    h, w = mask.shape
+    x, y, bw, bh, area = stats.T
+    keep = (area <= max_area) & (x > 0) & (y > 0) & (x + bw < w) & (y + bh < h)
+    keep[0] = True  # 反相后零号标签就是原笔画。
+    return keep.astype(np.uint8)[labels] * 255
+
+
+def keep_major_mask(mask):
+    """气泡相减或内缩后，仅保留面积达标的主体连通分量以清除断尾碎片。"""
+    total = np.count_nonzero(mask)
+    if total < MIN_BUBBLE_PIXELS:
+        return np.zeros_like(mask)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    threshold = max(MIN_BUBBLE_PIXELS, total * MIN_COMPONENT_RATIO)
+    keep = stats[:, cv2.CC_STAT_AREA] >= threshold
+    keep[0] = False
+    return keep.astype(np.uint8)[labels] * 255
+
+
+def keep_connected(mask, seed):
+    """仅保留 `mask` 中与 `seed` 相交的连通分量，无相交时返回全零掩码。"""
+    count, labels = cv2.connectedComponents(mask.astype(np.uint8, copy=False))
+    keep = np.zeros(count, bool)
+    keep[labels[seed > 0]] = True
+    keep[0] = False
+    return keep.astype(np.uint8)[labels] * 255
 
 
 def inset_radius(width, height):
@@ -159,9 +193,6 @@ class Background:
     surface: (
         np.ndarray | None
     )  # 供 `render_fill` 广播的填充像素（标量 `uint8[C]` 或 1D 数组）。
-    core_only: (
-        bool  # 仅气泡腹地纯平、外缘含柔晕或边框渗入，填色时仅覆盖内芯与文字包络。
-    )
     opaque_only: bool  # 4 通道实底图仅允许修改 `alpha == 255` 像素。
 
 
@@ -266,14 +297,14 @@ def analyze_background(image, selection, occupied, *, bubble=False):
     bg_mask = selected & (occupied == 0)
     ys, xs = np.nonzero(bg_mask)
     if not ys.size:
-        return Background("complex", _median_color(image[selected]), None, False, False)
+        return Background("complex", _median_color(image[selected]), None, False)
     background = image[ys, xs]
 
     opaque_only = False
     if image.shape[2] == 4:
         alpha = background[:, 3]
         if np.mean(alpha <= TRANSPARENT_ALPHA_MAX) >= FILL_COVERAGE:
-            return Background("transparent", None, None, False, False)
+            return Background("transparent", None, None, False)
         opaque = alpha == 255
         opaque_only = np.mean(opaque) >= FILL_COVERAGE
         if opaque_only:
@@ -283,7 +314,7 @@ def analyze_background(image, selection, occupied, *, bubble=False):
 
     solid, target = _is_strict_flat(background, ys, xs)
     if solid:
-        return Background("solid", target, target, False, opaque_only)
+        return Background("solid", target, target, opaque_only)
 
     if bubble:
         dist = inner_distance(selected)
@@ -302,7 +333,7 @@ def analyze_background(image, selection, occupied, *, bubble=False):
                 and _spatial_drift(background.astype(np.float32), ys, xs)
                 <= CORE_MAX_FULL_DRIFT
             ):
-                return Background("solid", core_target, core_target, True, opaque_only)
+                return Background("solid", core_target, core_target, opaque_only)
 
         # Step B：封闭气泡在轻剥外缘后的无字样本上检测 1D 单轴平滑渐变（覆盖美漫渐变旁白框）。
         grad_strip = min(
@@ -314,43 +345,31 @@ def analyze_background(image, selection, occupied, *, bubble=False):
         surface = _fit_1d_gradient(image, grad_bg, opaque_only=opaque_only)
         if surface is not None:
             grad_target = _median_color(image[grad_bg])
-            return Background("gradient", grad_target, surface, False, opaque_only)
+            return Background("gradient", grad_target, surface, opaque_only)
 
-    return Background("complex", target, None, False, opaque_only)
+    return Background("complex", target, None, opaque_only)
 
 
-def core_fill_mask(image, fill_area, text_mask, target, *, opaque_only=False):
-    """仅腹地纯平的气泡构建保外晕内芯填色掩码，覆盖同色内芯与文字包络而不吞噬彩色外晕与黑框。"""
+def core_fill_mask(image, fill_area, text_mask, target):
+    """在已按透明度裁好的纯色气泡内覆盖同色区域和文字，保留外晕与黑框。"""
     area = fill_area > 0
-    if not np.any(area):
-        return np.zeros_like(fill_area)
     dist = inner_distance(area)
     strip = min(CORE_STRIP_MAX, float(dist.max()) * CORE_STRIP_RATIO)
     diff = np.max(np.abs(image.astype(np.int16) - target.astype(np.int16)), axis=2)
     similar = area & (diff <= CORE_FILL_DISTANCE)  # 与腹地目标色相近的泡内像素。
-    if opaque_only and image.shape[2] == 4:
-        similar &= image[:, :, 3] == 255
     seed = similar & (dist >= strip)  # 腹地核心种子，用于排除边缘偶发同色孤岛。
     # 仅保留与腹地种子连通的同色区域并填平文字孔洞，再并入微外扩的泡内文字包络确保零残字。
-    if np.any(seed):
-        count, labels = cv2.connectedComponents(similar.astype(np.uint8))
-        keep = np.zeros(count, bool)
-        keep[labels[seed]] = True
-        keep[0] = False
-        core = fill_holes(np.where(keep[labels], 255, 0).astype(np.uint8))
-    else:
-        core = fill_holes(np.where(similar, 255, 0).astype(np.uint8))
-    text_pad = cv2.dilate(
-        (text_mask > 0).astype(np.uint8) * 255, ellipse(CORE_TEXT_PAD)
-    )  # 覆盖泡内文字笔画抗锯齿边缘的包络掩码。
-    result = (core | text_pad) & np.where(area, 255, 0).astype(np.uint8)
-    if opaque_only and image.shape[2] == 4:
-        result[image[:, :, 3] != 255] = 0
-    return result
+    core = (
+        keep_connected(similar, seed)
+        if np.any(seed)
+        else similar.astype(np.uint8) * 255
+    )
+    text_pad = cv2.dilate(text_mask, ellipse(CORE_TEXT_PAD))
+    return (fill_holes(core) | text_pad) & fill_area
 
 
 def sample_ring_color(image, mask, excluded, fallback, *, opaque_only=False):
-    """避开 OCR 框，依次尝试近环、外环和组背景色。"""
+    """避开已占用区域，依次尝试近环、外环和组背景色。"""
     background = (mask == 0) & (excluded == 0)
     if opaque_only:
         background &= image[:, :, 3] == 255
@@ -392,7 +411,9 @@ def _snap_text_rgb(ink_bgr):
 def _select_layer_bgr(src_bgr, prob, valid, *, high_th, main_th, low_th, min_pixels):
     """优先取高置信像素避开边缘抗锯齿混色，样本不足时按梯队平滑退让。"""
     main_mask = (prob >= main_th) if valid is None else (valid & (prob >= main_th))
-    main_count = int(np.count_nonzero(main_mask))  # 主档置信像素数，同时用作描边面积比基准。
+    main_count = int(
+        np.count_nonzero(main_mask)
+    )  # 主档置信像素数，同时用作描边面积比基准。
     if main_count >= min_pixels:
         high_mask = (prob >= high_th) if valid is None else (valid & (prob >= high_th))
         # 高置信像素足够时仅采高置信核心，避免边缘混色；过稀时退回主档防极细笔画偏色。
@@ -457,9 +478,7 @@ def sample_text_style(
         min_pixels=STROKE_MIN_PIXELS,
     )
     # 描边须同时满足最低像素数（已由 `_select_layer_bgr` 校验）与相对字芯的面积占比。
-    if stroke_bgr is None or stroke_count < int(
-        round(core_count * STROKE_MIN_CORE_RATIO)
-    ):
+    if stroke_bgr is None or stroke_count < round(core_count * STROKE_MIN_CORE_RATIO):
         return text, None
 
     stroke = _snap_text_rgb(
@@ -474,7 +493,9 @@ def sample_text_style(
     )
 
 
-def render_fill(image, mask, color, *, transition_width=TRANSITION_WIDTH):
+def render_fill(
+    image, mask, color, *, transition_width=TRANSITION_WIDTH, edge_mask=None
+):
     """透明底直接清零；纯色标量或 1D 渐变广播表面在选区边缘向内平滑混合。"""
     result = image.copy()
     selected = mask > 0
@@ -486,8 +507,10 @@ def render_fill(image, mask, color, *, transition_width=TRANSITION_WIDTH):
     else:
         surface = np.broadcast_to(color, image.shape)
         result[selected] = surface[selected]
-    # 调用方在选区外预留 CONTEXT_BORDER；贴近画布边沿时沿图内距离渐变，不产生额外透明带。
-    distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    # 相邻笔画可以共用外缘，写入仍限于本区。贴近画布边沿时沿图内距离渐变。
+    distance = cv2.distanceTransform(
+        mask if edge_mask is None else edge_mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE
+    )
     limit = 0.5 + transition_width
     edge = selected & (distance < limit)
     alpha = np.clip((distance[edge] - 0.5) / transition_width, 0, 1)[:, None]

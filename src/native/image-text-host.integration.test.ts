@@ -59,7 +59,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             // 内置 COLR 彩色 Emoji 与中英文混排须稳定通过最终像素门禁。
             region('horizontal-tb','A😀中文'),
             // 无框薄条横幅零阅读留白仍须稳定通过真实 Chromium 描边像素门禁。
-            region('horizontal-tb','突发新闻', [0,0,0], 200, 30, undefined, 'unframed'),
+            region('horizontal-tb','突发新闻', [0,0,0], 200, 30, undefined, 'block'),
           ];
           let rejectNextCapture=false;
           let layouts;
@@ -309,8 +309,8 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           const rotatedBatch = await host({
             kind:'render_image_text',
             pages:[[
-              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'unframed'), regionId:'strip-upright'},
-              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'unframed'), regionId:'strip-rotated', angle:-25},
+              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'block'), regionId:'strip-upright'},
+              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'block'), regionId:'strip-rotated', angle:-25},
               {...region('vertical-rl','不会讨厌你！？', [0,0,0], 150, 180, rotated_rect_distance(150, 180, 48, 76, -15)), regionId:'vertical-rotated', angle:-15},
               {...region('vertical-rl','Read this notice!', [0,0,0], 150, 180, rotated_rect_distance(150, 180, 48, 76, -15)), regionId:'vertical-to-latin-rotated', angle:-15},
             ]],
