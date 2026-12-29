@@ -19,7 +19,7 @@ const BROKEN_WORD_PENALTY = 0.2; // 跨字号择优时避免为微弱字号增�
 const BREAK_WORD_COST = 0.25; // 普通词界换行相对标点/空格断点的轻代价（单位 em²）。
 const BREAK_MID_WORD_COST = 3.0; // 切断词内部的 DP 代价（单位 em²），约等价于容忍约 1.7em 长度差以保全词语。
 const OFFSET_COVERAGE_THRESHOLD = 0.2; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
-const UNFRAMED_SOURCE_FONT_CAP_RATIO = 1.15; // 无框选区含消字留白，短译文最多比原字号放大约 15%。
+const BLOCK_SOURCE_FONT_CAP_RATIO = 1.15; // 无框选区含消字留白，短译文最多比原字号放大约 15%。
 const PARAGRAPH_GAP_SHRINK = 0.65; // 窄框弹性微缩段距倍率，允许轻度收紧段间呼吸距换取更舒展字号。
 const PARAGRAPH_GAP_SHRINK_PENALTY = 0.05; // 弹性缩段距时的轻微评分偏好，优先维持原图段间留白。
 const RAGGED_STACK_EXTRA_LINES = 2; // 顺排多空行组从首个可行行数起最多多试的富裕行数，剪除无效拉空组合。
@@ -817,7 +817,7 @@ function prepare_unit_text(
 
 /** 按容器形态计算真实视觉面积目标占比：无框紧框按矩形目标，气泡在椭圆与矩形之间平滑插值。 */
 function resolve_coverage_target(kind: ImageTextRegion["kind"], fillRatio: number): number {
-  if (kind === "unframed") return RECT_COVERAGE_TARGET;
+  if (kind === "block") return RECT_COVERAGE_TARGET;
   const ratio = clamp(
     (fillRatio - ELLIPSE_FILL_RATIO) / (RECT_FILL_RATIO - ELLIPSE_FILL_RATIO),
     0,
@@ -850,7 +850,7 @@ export function plan_image_text(
 ): PlacedText | undefined {
   const direction = resolve_direction(region);
   const vertical = direction === "vertical-rl";
-  const flow = (!vertical && region.align === "start") || (region.kind === "unframed" && vertical);
+  const flow = (!vertical && region.align === "start") || (region.kind === "block" && vertical);
   const style: LineStyle = {
     flow,
     shareStart: flow || vertical,
@@ -888,9 +888,9 @@ export function plan_image_text(
   const entries = parse_text_entries(prepared);
   // 无框顺排多段（纯单 `\n` 分段）走 `O(P)` 线性逐段流式核，按实测行距与段距推进游标。
   const singleBlock = entries.length === 1 ? entries[0] : undefined;
-  const unframedFlow = region.kind === "unframed" && style.flow; // 无框顺排：换行轴多行贴首缘、单换行多段走线性流式。
+  const blockFlow = region.kind === "block" && style.flow; // 无框顺排：换行轴多行贴首缘、单换行多段走线性流式。
   const paragraphs =
-    unframedFlow && singleBlock && singleBlock.minLines >= 2
+    blockFlow && singleBlock && singleBlock.minLines >= 2
       ? split_into_paragraphs(singleBlock)
       : undefined;
 
@@ -914,8 +914,8 @@ export function plan_image_text(
       const inline = vertical ? workSize[1] : workSize[0];
       upper = Math.min(upper, Math.floor(inline / maxAtomEm));
     }
-    if (region.kind === "unframed" && region.sourceFontSize !== undefined) {
-      upper = Math.min(upper, Math.round(region.sourceFontSize * UNFRAMED_SOURCE_FONT_CAP_RATIO));
+    if (region.kind === "block" && region.sourceFontSize !== undefined) {
+      upper = Math.min(upper, Math.round(region.sourceFontSize * BLOCK_SOURCE_FONT_CAP_RATIO));
     }
   }
 
@@ -1011,7 +1011,7 @@ export function plan_image_text(
       return fitted;
     }
     let fitted = false;
-    for (const stack of slots.stacks(size, search, maximumLines, minimumLines, unframedFlow)) {
+    for (const stack of slots.stacks(size, search, maximumLines, minimumLines, blockFlow)) {
       const planned = layout_stack(entries, stack, size, style);
       if (!planned) continue;
       fitted = true;

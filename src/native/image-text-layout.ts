@@ -7,7 +7,7 @@ import {
 type Span = readonly [start: number, end: number]; // 行内连续可写区间 [start, end)。
 
 const BUBBLE_PADDING_EM = 0.14; // 气泡在打包阶段已内缩外缘，字层外只留克制的阅读留白（单位 em）。
-const UNFRAMED_PADDING_EM = 0; // 无框区本身是文字紧框，保留描边与像素门禁余量即可，不叠加气泡内留白。
+const BLOCK_PADDING_EM = 0; // 无框区本身是文字紧框，保留描边与像素门禁余量即可，不叠加气泡内留白。
 const ROTATION_DISTANCE_ALLOWANCE = 0.5; // 旋正采样保守余量（像素），兜住凹角插值误差与旋转斜边抗锯齿展宽。
 
 /** 非零旋转区域的 CSS 逆变换参数，与旋正距离场采样坐标系严格互逆。 */
@@ -113,7 +113,7 @@ export function image_text_slots(
 ) {
   const [width, height] = region.size;
   const vertical = region.direction === "vertical-rl";
-  const paddingEm = region.kind === "unframed" ? UNFRAMED_PADDING_EM : BUBBLE_PADDING_EM; // 按区域类型选用阅读留白。
+  const paddingEm = region.kind === "block" ? BLOCK_PADDING_EM : BUBBLE_PADDING_EM; // 按区域类型选用阅读留白。
   const lineHeight = region.lineHeight ?? RULES.lineHeight; // 优先沿用原图测算行距，缺省回退默认行距。
   const inline = vertical ? height : width; // 沿阅读方向的容器跨度。
   const block = vertical ? width : height; // 沿换行方向的容器跨度。

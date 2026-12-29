@@ -4,7 +4,6 @@ DB 后处理来自 RapidOCR 3.10.0 `ch_ppocr_det/utils.py`（Apache-2.0），
 按需懒加载 `cv2` 与 `pyclipper`。
 """
 
-# 归一化与检测框后处理须与 `image/scripts/ocr.py` 同步。缩放预算、检测阈值和识别输入由各技能按需维护。
 import math
 
 import numpy as np
@@ -123,7 +122,7 @@ def _detection_records(
         )
         mask = np.zeros((y1 - y0 + 1, x1 - x0 + 1), np.uint8)
         cv2.fillPoly(mask, (points - [x0, y0]).reshape(1, -1, 2).astype(np.int32), 1)
-        score = cv2.mean(prediction[y0 : y1 + 1, x0 : x1 + 1], mask)[0]  # 轮廓内平均文本置信度。
+        score = cv2.mean(prediction[y0 : y1 + 1, x0 : x1 + 1], mask)[0]  # 轮廓内均值。
         if score < box_threshold:
             continue
         perimeter = cv2.arcLength(points, True)

@@ -1,4 +1,4 @@
-"""本地 ONNX 推理。两个技能可独立覆盖，设备策略、租约和 OCR 契约须同步维护。"""
+"""本地 ONNX 推理。两个技能可独立覆盖，设备策略与租约契约须同步维护。"""
 
 import ctypes
 import importlib.metadata
@@ -21,7 +21,7 @@ import onnxruntime as ort
 
 VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU 未接管算子共用。
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
-DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 标志时，按专用显存下限（1 GiB）区分独显与核显。
+DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 时，以 1 GiB 专用显存为界。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
 
 

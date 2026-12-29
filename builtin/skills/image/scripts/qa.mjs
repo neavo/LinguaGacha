@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { group_bubble_parts, index_project_items } from "./pages.mjs";
+import { index_project_items, is_non_empty_string, is_record } from "./pages.mjs";
 
 const SHARD_TARGET_PAGES = 10; // 每组目标页数。
 const SHARD_MAX_PAGES = 15; // 单组页数上限；超出时资产内均分，相邻合并也不超过该值。
@@ -24,20 +24,7 @@ const GRID_POSITIONS = [
   ["左下", "中下", "右下"],
 ]; // 按外接框中心标注区域在原图中的方位。
 
-const QA_SINGLE_REPAIR_ACTIONS = new Set(["splitBubble", "mergeBubble"]); // 参数为单对象的轻量改包动作。
-const QA_REPAIR_ACTIONS = new Set([
-  ...QA_SINGLE_REPAIR_ACTIONS,
-  "editRegions",
-  "setFontSizes",
-  "setAngles",
-  "setTextColors",
-]); // QA 允许记录的全部轻量改包动作。
-
-/** 判断值是否为普通键值对象（排除 null 与数组）。 */
-const is_record = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-
-/** 判断值是否为非空白字符串。 */
-const is_non_empty_string = (value) => typeof value === "string" && value.trim() !== "";
+const QA_REPAIR_ACTIONS = new Set(["editRegions", "setFontSizes", "setAngles", "setTextColors"]); // QA 允许记录的全部轻量改包动作，参数统一为对象数组。
 
 /** 计划与报告均可直接传对象，或传工作区内已保存的 JSON 路径。 */
 const read_json = (input) =>
@@ -216,11 +203,6 @@ function box_grid_position(box, width, height) {
 /** 单行保留页号、状态、方位、无框原字号与硬告警，便于对照图片精准定位。 */
 function page_text(page, index, total) {
   const { extremeIds, reference } = page_font_stats(page.entries);
-  const parts = group_bubble_parts(page.entries);
-  const orphanSplitIds = new Set(); // 同组只剩一个子格时，需回看原图确认是否漏格。
-  for (const group of parts.values()) {
-    if (group.length === 1) orphanSplitIds.add(group[0].regionId);
-  }
   const sliceNote = page.qaFiles.length > 1 ? ` | slices=${page.qaFiles.length}` : "";
   const lines = [
     `=== [${index + 1}/${total}] ${page.path} | asset=${page.asset_path} | pageId=${page.pageId}${sliceNote} ===`,
@@ -230,7 +212,7 @@ function page_text(page, index, total) {
     const pos = box_grid_position(entry.box, page.width, page.height);
     if (pos) flags.push(pos);
     if (entry.fontSize !== undefined) flags.push(`fs=${entry.fontSize}`);
-    if (entry.kind === "unframed" && typeof entry.sourceFontSize === "number") {
+    if (entry.kind === "block" && typeof entry.sourceFontSize === "number") {
       const ratio = reference ? entry.sourceFontSize / reference : 0;
       flags.push(
         ratio >= LARGE_SOURCE_FONT_RATIO
@@ -239,7 +221,6 @@ function page_text(page, index, total) {
       );
     }
     if (extremeIds.has(entry.regionId)) flags.push("EXTREME_SMALL");
-    if (orphanSplitIds.has(entry.regionId)) flags.push("ORPHAN_SPLIT");
     if (entry.reason) flags.push(`ERR=${entry.reason}`);
     lines.push(
       `  #${entry.item_id ?? "?"} ${entry.regionId} [${flags.join("|")}] src=${JSON.stringify(entry.src)} => dst=${JSON.stringify(entry.dst)}`,
@@ -415,7 +396,7 @@ export function mergeQa(planInput, resultFiles) {
   const itemConflicts = []; // 同一 `item_id` 出现异值修改的冲突列表。
   const repairsByAsset = {}; // 按 `asset_path` 分组的轻量改包动作列表。
   const acceptedMinor = []; // 放行轻微瑕疵说明汇总。
-  const unresolved = []; // 待主代理重划格界、仲裁或记入交付说明的未决项。
+  const unresolved = []; // 待主代理仲裁、改包或记入交付说明的未决项。
   const issues = []; // JSONL 破损、未知页/区或违约改包等结构问题。
   let repairActions = 0; // 通过校验的改包动作总数。
 
@@ -522,14 +503,15 @@ export function mergeQa(planInput, resultFiles) {
 
       for (const repair of read_list("packageRepairs")) {
         const { action, params, asset_path } = repair ?? {};
-        const single = QA_SINGLE_REPAIR_ACTIONS.has(action);
-        const edits = single ? [params] : params;
         if (
           !is_non_empty_string(asset_path) ||
           !QA_REPAIR_ACTIONS.has(action) ||
-          !Array.isArray(edits) ||
-          !edits.length ||
-          !edits.every(is_record)
+          !Array.isArray(params) ||
+          !params.length ||
+          !params.every(is_record) ||
+          // QA 只允许切换已有区域的消字模式，缺失或非法值应在合并时报告。
+          (action === "editRegions" &&
+            params.some(({ erase }) => erase !== "auto" && erase !== "contour"))
         ) {
           issues.push({
             file: filePath,
@@ -540,7 +522,7 @@ export function mergeQa(planInput, resultFiles) {
           });
           continue;
         }
-        const invalid = edits.find(
+        const invalid = params.find(
           ({ pageId, regionId }) =>
             !regionIdsByPage.get(page_key(asset_path, pageId))?.has(regionId),
         );
@@ -565,7 +547,7 @@ export function mergeQa(planInput, resultFiles) {
         // 常规视觉 QA 仅允许原区切消字模式，禁止在 `packageRepairs` 中夹带手绘多边形或新建补录。
         if (
           action === "editRegions" &&
-          edits.some(
+          params.some(
             (edit) =>
               edit.polygons !== undefined || edit.mode !== undefined || edit.create !== undefined,
           )

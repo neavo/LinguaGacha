@@ -61,19 +61,19 @@ it("文字占比仅以容器掩码面积为分母，忽略空洞区域", () => {
 
 it("无框紧框不叠加气泡内留白，薄条下仍满足像素门禁底线", () => {
   const bubble = fixture(200, 30, false, "bubble");
-  const unframed = fixture(200, 30, false, "unframed");
+  const block = fixture(200, 30, false, "block");
   const bubbleSlots = image_text_slots(bubble.region, bubble.distance);
-  const unframedSlots = image_text_slots(unframed.region, unframed.distance);
-  expect(unframedSlots.maximumFontSize).toBeGreaterThan(bubbleSlots.maximumFontSize);
+  const blockSlots = image_text_slots(block.region, block.distance);
+  expect(blockSlots.maximumFontSize).toBeGreaterThan(bubbleSlots.maximumFontSize);
   const size = 22;
   const margin = image_text_stroke_width(size) / 2 + RULES.antialiasingAllowance;
-  const stacks = [...unframedSlots.stacks(size, false, 1)];
+  const stacks = [...blockSlots.stacks(size, false, 1)];
   expect(stacks.length).toBeGreaterThan(0);
   for (const slot of stacks[0]!)
     for (let y = slot.blockStart; y < slot.blockStart + size; y++)
       for (let x = slot.inlineLow; x < slot.inlineHigh; x++)
         expect(
-          unframed.distance[y * 200 + x]! - RULES.squareDistanceCorrection,
+          block.distance[y * 200 + x]! - RULES.squareDistanceCorrection,
         ).toBeGreaterThanOrEqual(margin);
 });
 
@@ -105,7 +105,7 @@ it("旋正距离场收缩斜矩形包围盒、还原占比并保持逆映射保�
   expect(rotH).toBeLessThan(h / 2);
   expect(
     image_text_slots(
-      { size: rotated.size, direction: "horizontal-tb", kind: "unframed" },
+      { size: rotated.size, direction: "horizontal-tb", kind: "block" },
       rotated.distance,
     ).fillRatio,
   ).toBeGreaterThan(0.85);
@@ -134,7 +134,7 @@ it("旋正距离场收缩斜矩形包围盒、还原占比并保持逆映射保�
 });
 
 it("自定义行距生效，顺排多行按首缘起排且 probe 复用安全行带", () => {
-  const { region, distance } = fixture(240, 200, true, "unframed");
+  const { region, distance } = fixture(240, 200, true, "block");
   const slots = image_text_slots({ ...region, lineHeight: 1.6 }, distance);
   const size = 20;
   const leading = [...slots.stacks(size, false, 2, 2, true)];
