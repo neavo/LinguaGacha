@@ -4,9 +4,10 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import {
   IMAGE_TEXT_RULES,
-  type ImageTextHost,
+  type ImageTextBatchResult,
   type ImageTextPage,
   type ImageTextPaint,
+  type ImageTextRenderOperation,
 } from "../../../shared/image-text";
 import { IMAGE_TEXT_PAGE_SCHEMA } from "../../../shared/image-text-schema";
 import type { NativeFs } from "../../../native/native-fs";
@@ -18,23 +19,26 @@ const REQUEST = Type.Object(
     paths: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 100 }),
   },
   { additionalProperties: false },
-);
+); // 工作区批绘字 IPC 请求契约。
 
-export type WorkspaceRenderImageTextRequest = Static<typeof REQUEST>;
+export type WorkspaceRenderImageTextRequest = Static<typeof REQUEST>; // 工作区发往宿主的批绘字请求类型。
 export type WorkspaceRenderImageTextResult = {
-  sheets: string[];
-  pages: ImageTextPaint[][];
+  sheets: string[]; // 落盘到 `work/` 的临时图集 PNG 路径，由调用方合成后清理。
+  pages: ImageTextPaint[][]; // 与输入页一一对应的各区域绘字定位结果。
 };
 export type WorkspaceRenderImageTextPort = (
   request: WorkspaceRenderImageTextRequest,
   signal: AbortSignal,
-) => Promise<WorkspaceRenderImageTextResult>;
+) => Promise<WorkspaceRenderImageTextResult>; // 工作区批绘字宿主桥接端口。
 
 /** 绘字窗口由宿主收尾，图集 PNG 通过工作区临时文件交接，IPC 仅返回轻量坐标清单。 */
 export function create_image_text_renderer(options: {
   root: string;
   nativeFs: NativeFs;
-  host: ImageTextHost;
+  host: (
+    operation: ImageTextRenderOperation,
+    signal?: AbortSignal,
+  ) => Promise<ImageTextBatchResult>;
 }): WorkspaceRenderImageTextPort {
   return async (request, signal) => {
     signal.throwIfAborted();

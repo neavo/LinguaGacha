@@ -105,9 +105,19 @@ def box_union(boxes):
 
 
 def layout_fields(region):
-    """提取清单与绘字请求共用的排版字段，省略未启用的可选属性。"""
+    """提取清单与绘字请求共用的排版及样式字段，省略未启用的可选属性。"""
     fields = {"direction": region["direction"]}
-    for key in ("angle", "align", "sourceFontSize", "lineHeight", "paragraphGap"):
+    for key in (
+        "font",
+        "fontWeight",
+        "fontSize",
+        "strokeWidth",
+        "angle",
+        "align",
+        "sourceFontSize",
+        "lineHeight",
+        "paragraphGap",
+    ):
         if key in region and region[key] is not None:
             fields[key] = region[key]
     return fields

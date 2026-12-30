@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { ImageTextFontInfo } from "../../../shared/image-text";
 import type { WorkspaceRenderImageTextResult } from "../tools/render-image-text";
 import { workspace_requests } from "../workspace/runtime/request-channel";
 export {
@@ -9,7 +10,7 @@ export { IMAGE_TEXT_RULES } from "../../../shared/image-text";
 export {
   image_layout_area_path,
   read_image_book,
-  read_image_font_sizes,
+  read_image_text_style,
   read_image_writeback,
   select_image_regions,
 } from "../../../shared/image-package";
@@ -25,4 +26,9 @@ export async function render_image_text(
     kind: "render_image_text",
     paths: files.map((file) => path.resolve(file)),
   });
+}
+
+/** 查询宿主本机已安装字体族列表（含样式与中英文完整名），供核对精确字体族名。 */
+export async function list_image_text_fonts(): Promise<ImageTextFontInfo[]> {
+  return workspace_requests().call({ kind: "list_image_text_fonts" });
 }

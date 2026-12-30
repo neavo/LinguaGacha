@@ -5,7 +5,7 @@
 1. QA `mergeQa` 返回非空 `repairsByAsset`；
 2. 识图连续续跑 2 次后仍存在失败页，或需强制 CPU 排查设备故障；
 3. 维护已有 `.image` 资产或迁移旧契约图片包；
-4. 用户明确指定页面或问题要求手工精修（多边形调掩码、补录漏检区域）。
+4. 用户明确指定页面或问题要求手工精修（多边形调掩码、补录漏检区域或逐区样式精修）。
 
 ## 1. 执行 QA 确定性改包
 
@@ -14,9 +14,19 @@
 |动作|调用与约束|
 |---|---|
 |原区重擦|`image.editRegions(preparedDir, [{ pageId, regionId, erase }], outDir, archivePath)`；`erase` 仅切 `'auto'` / `'contour'`|
-|封顶字号|`image.setFontSizes(preparedDir, [{ pageId, regionId, fontSize }])`；整数 `>= 4` 或 `null` 恢复自动，仅大泡单字封顶，**禁试排**|
-|角度归正|`image.setAngles(preparedDir, [{ pageId, regionId, angle }])`；顺时针 `(-180, 180]`，`0`/`null` 归正|
-|调整字色|`image.setTextColors(preparedDir, [{ pageId, regionId, textColor, strokeColor? }])`；RGB `[r, g, b]`|
+|调整样式|`image.setStyles(preparedDir, [{ pageId, regionId, ... }])`；字段省略保持原值，`null`（或 `angle: 0`）清除恢复自动（`textColor` 不可为 `null`）|
+
+`setStyles` 支持的区域样式字段（每次可合写多项）：
+
+|字段|取值与约束|
+|---|---|
+|`font`|本机已安装字体族名（先经 `await image.listFonts()` 对照 `family`/`fullNames` 核对精确 `family`）；`null` 恢复内置字体|
+|`fontWeight`|整数 `100..900`（常规 `400`、加粗 `700`，内置字体自动切换随包常规/粗体）；`null` 恢复常规|
+|`fontSize`|整数 `>= 4`（精确锁定字号，QA 仅对大泡单字向下封顶，**禁试排**）；`null` 恢复自动|
+|`textColor`|RGB `[r, g, b]`|
+|`strokeColor`|RGB `[r, g, b]`；`null` 清除实测值并恢复自动反色|
+|`strokeWidth`|数值 `0..30`（像素，`0` 关闭描边）；`null` 恢复自动公式|
+|`angle`|顺时针 `(-180, 180]`；`0` 或 `null` 归正|
 
 提交与收口：
 
@@ -50,7 +60,7 @@ if ((await stat(source)).isDirectory()) {
 准备好 `directory` 后，通过 `const { book, records } = image.read(directory)` 读取清单：
 
 - **修正原文**：编辑 `${directory}/package/items.json` 中的 `message`，调 `image.pack(directory, output)` 重封包后按 `files.replaces` 提交。
-- **调整字号、角度或字色**：直接对 `directory` 调用第 1 节对应接口，封包后按 `files.replaces` 提交。
+- **调整字体、字重、字号、字色、描边或角度**：直接对 `directory` 调用第 1 节 `image.setStyles`，封包后按 `files.replaces` 提交。
 
 ## 4. 指定页面手工精修（多边形调掩码与漏检补录）
 
@@ -63,7 +73,7 @@ if ((await stat(source)).isDirectory()) {
 |---|---|
 |原区补消字|`{ pageId, regionId, erase }`；常规 `'auto'`，复杂网点失真试 `'contour'`|
 |多边形调掩码|`{ pageId, regionId, mode, polygons }`；`mode` 优先 `'add'`（另 `'remove'` / `'replace'`），可附 `erase`；`target` 默认 `'both'`（仅补擦 `'erase'`；仅调排版 `'layout'` 时省略 `erase`，传 `erase` 会顺带重擦）|
-|手工补录漏检|`{ pageId, create: { kind, direction, message, polygons } }`；`kind` 取 `'bubble'` / `'block'`，`direction` 取 `'vertical-rl'` / `'horizontal-tb'`，`message` 非空，可选 `erase` / `textColor` / `strokeColor` / `angle`，新区域编号见返回的 `created`|
+|手工补录漏检|`{ pageId, create: { kind, direction, message, polygons } }`；`kind` 取 `'bubble'` / `'block'`，`direction` 取 `'vertical-rl'` / `'horizontal-tb'`，`message` 非空，可选 `erase` / `font` / `fontWeight` / `fontSize` / `textColor` / `strokeColor` / `strokeWidth` / `angle`，新区域编号见返回的 `created`|
 
 3. **提交与核对**：按 `project-operation` 提交 `files.replaces`（`inheritance_mode: 'inherit'`）；若包含新建区域，重读 `items` 后按 `created` 对应新条目提交译文并显式带 `status: 'PROCESSED'`；随后仅重渲受影响页面核对成图。
 

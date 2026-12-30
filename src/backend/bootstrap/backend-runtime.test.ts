@@ -214,6 +214,28 @@ describe("run_backend_runtime", () => {
     });
     await text_rejected;
 
+    // 字体查询共用绘字隐藏窗口，取消同样等待宿主清理回包。
+    const fonts_ac = new AbortController();
+    const fonts_reason = new Error("cancel fonts");
+    let fonts_settled = false;
+    const fonts_pending = imageTextHost({ kind: "list_image_text_fonts" }, fonts_ac.signal).finally(
+      () => {
+        fonts_settled = true;
+      },
+    );
+    const fonts_rejected = expect(fonts_pending).rejects.toBe(fonts_reason);
+    const fonts_req = get_host_request(port, "list_image_text_fonts");
+    fonts_ac.abort(fonts_reason);
+    await Promise.resolve();
+    expect(fonts_settled).toBe(false);
+    expect(port.messages).toContainEqual({ type: "host_cancel", requestId: fonts_req.requestId });
+    port.emit({
+      type: "host_response",
+      requestId: fonts_req.requestId,
+      result: { ok: true, data: [] },
+    });
+    await fonts_rejected;
+
     const img_ac = new AbortController();
     const img_reason = new Error("cancel image");
     const img_pending = imageHost(

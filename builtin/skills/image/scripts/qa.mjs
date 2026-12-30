@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { IMAGE_TEXT_RULES } from "@lg/image";
-import { index_project_items, is_non_empty_string, is_record } from "./pages.mjs";
+import {
+  REGION_STYLE_KEYS,
+  index_project_items,
+  is_non_empty_string,
+  is_record,
+} from "./pages.mjs";
 
 const SHARD_TARGET_PAGES = 10; // 每组目标页数。
 const SHARD_MAX_PAGES = 15; // 单组页数上限；超出时资产内均分，相邻合并也不超过该值。
@@ -23,7 +28,7 @@ const GRID_POSITIONS = [
   ["左下", "中下", "右下"],
 ]; // 按外接框中心标注区域在原图中的方位。
 
-const QA_REPAIR_ACTIONS = new Set(["editRegions", "setFontSizes", "setAngles", "setTextColors"]); // QA 允许记录的全部轻量改包动作，参数统一为对象数组。
+const QA_REPAIR_ACTIONS = new Set(["editRegions", "setStyles"]); // QA 允许记录的全部轻量改包动作，参数统一为对象数组。
 
 /** 计划与报告均可直接传对象，或传工作区内已保存的 JSON 路径。 */
 const read_json = (input) =>
@@ -556,10 +561,32 @@ export function mergeQa(planInput, resultFiles) {
           });
           continue;
         }
-        // `setFontSizes` 仅允许对超大字向下封顶（或传 `null` 恢复自动），拦截试图锁高字号触发 `layout_no_fit` 的误用。
-        if (action === "setFontSizes") {
+        // `setStyles` 校验字段白名单、必填 `textColor` 非空与非空改动，并限制 `fontSize` 仅对超大字向下封顶（防误锁高字号触发 `layout_no_fit`）。
+        if (action === "setStyles") {
+          const invalidStyle = params.find((item) => {
+            let changed = false; // 至少存在一个有效样式修改字段。
+            for (const [field, value] of Object.entries(item)) {
+              if (field === "pageId" || field === "regionId") continue;
+              if (!REGION_STYLE_KEYS.has(field)) return true;
+              if (field === "textColor" && value === null) return true;
+              if (value !== undefined) changed = true;
+            }
+            return !changed;
+          });
+          if (invalidStyle) {
+            issues.push({
+              file: filePath,
+              source,
+              line: number,
+              reason: "invalid_package_repair",
+              field: "packageRepairs",
+              asset_path,
+              repair,
+            });
+            continue;
+          }
           const invalidSize = params.find(({ pageId, regionId, fontSize }) => {
-            if (fontSize === null) return false;
+            if (fontSize === undefined || fontSize === null) return false;
             if (!Number.isInteger(fontSize) || fontSize < IMAGE_TEXT_RULES.minimumFontSize)
               return true;
             const entry = regionIdsByPage.get(page_key(asset_path, pageId)).get(regionId); // 前置校验已确保页面与区域存在。

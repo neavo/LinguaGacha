@@ -7,7 +7,6 @@ import {
   AGENT_IMAGE_MAX_EDGE,
   IMAGE_STATE_MEMBER,
   read_image_package_manifest,
-  read_image_font_sizes,
   resolve_raster_image_extension,
   read_image_book,
   select_image_regions,
@@ -185,77 +184,69 @@ export async function prepare_book(directory, selected, output, options = {}) {
 }
 
 const FONT_SIZE_BOX_ALLOWANCE = 1.1; // 放宽 10% 余量，仅拦截物理上连单字都无法容纳的明显过大字号。
+export const REGION_STYLE_KEYS = new Set([
+  "font",
+  "fontWeight",
+  "fontSize",
+  "textColor",
+  "strokeColor",
+  "strokeWidth",
+  "angle",
+]); // `setStyles` 与 QA 校验共用的区域样式字段白名单。
 
-/** 先核对整批字号与区域框尺寸合理性，再一次保存清单。空值清除固定字号。 */
-export function set_image_font_sizes(directory, fontSizes) {
-  const resolved = path.resolve(directory);
-  const root = path.join(resolved, "package");
-  const { book } = read_image_package_manifest(root);
-  const sizes = read_image_font_sizes(book, fontSizes);
-  for (const page of book.pages) {
-    for (const region of page.regions) {
-      const size = sizes.get(page.pageId + "/" + region.regionId);
-      if (size === undefined) continue;
-      if (size === null) {
-        delete region.fontSize;
-        continue;
-      }
-      const [, , width, height] = region.box;
-      const limit = Math.min(width, height) * FONT_SIZE_BOX_ALLOWANCE;
-      if (size > limit) {
-        throw new Error(
-          `Font size ${size} exceeds region ${region.regionId} box (${width}x${height}) on page ${page.pageId}`,
-        );
-      }
-      region.fontSize = size;
-    }
-  }
-  replace_json(path.join(root, IMAGE_STATE_MEMBER), book);
-  return { directory: resolved, updated: sizes.size };
-}
-
-/** 先核对整批区域目标与包契约，再一次原子保存清单。 */
-function update_image_regions(directory, updates, label, apply) {
-  if (!Array.isArray(updates)) throw new Error(`Invalid image ${label}`);
+/** 批量修改区域样式并按单源包契约整包校验后原子保存；字段省略保持原值，`null`（或 `angle: 0`）清除恢复自动。 */
+export function set_image_styles(directory, styles) {
+  if (!Array.isArray(styles)) throw new Error("Invalid image styles");
   const resolved = path.resolve(directory);
   const root = path.join(resolved, "package");
   const { book, records } = read_image_package_manifest(root);
   const targets = new Map(
     book.pages.flatMap((page) =>
-      page.regions.map((region) => [page.pageId + "/" + region.regionId, region]),
+      page.regions.map((region) => [page.pageId + "/" + region.regionId, { page, region }]),
     ),
-  );
-  for (const item of updates) {
-    if (!is_record(item)) throw new Error(`Invalid image ${label}`);
+  ); // `pageId/regionId` 索引，单批内命中后即删除以拒绝重复目标。
+  for (const item of styles) {
+    if (!is_record(item)) throw new Error("Invalid image styles");
     const key = item.pageId + "/" + item.regionId;
-    const region = targets.get(key);
-    if (!targets.delete(key)) throw new Error(`Unknown or duplicate image ${label} target`);
-    apply(region, item);
+    const target = targets.get(key);
+    if (!targets.delete(key)) throw new Error("Unknown or duplicate image style target");
+    const { page, region } = target;
+    let changed = false; // 要求每条更新至少显式改动一个样式字段。
+    for (const [field, value] of Object.entries(item)) {
+      if (field === "pageId" || field === "regionId") continue;
+      if (!REGION_STYLE_KEYS.has(field)) throw new Error(`Unknown image style field: ${field}`);
+      if (value === undefined) continue;
+      changed = true;
+      if (field === "textColor") {
+        region.textColor = value;
+      } else if (field === "angle") {
+        if (value === null || value === 0) delete region.angle;
+        else region.angle = value;
+      } else if (field === "fontSize") {
+        if (value === null) {
+          delete region.fontSize;
+        } else {
+          const [, , width, height] = region.box;
+          const limit = Math.min(width, height) * FONT_SIZE_BOX_ALLOWANCE; // 区域短边放宽余量后的物理上限。
+          if (typeof value === "number" && value > limit) {
+            throw new Error(
+              `Font size ${value} exceeds region ${region.regionId} box (${width}x${height}) on page ${page.pageId}`,
+            );
+          }
+          region.fontSize = value;
+        }
+      } else if (field === "font") {
+        if (value === null) delete region.font;
+        else region.font = typeof value === "string" ? value.trim() : value;
+      } else if (value === null) {
+        delete region[field];
+      } else {
+        region[field] = value;
+      }
+    }
+    if (!changed) throw new Error(`Empty image style update for ${key}`);
   }
   read_image_book(book, records); // 复用包契约校验修改后的字段类型与取值范围。
   replace_json(path.join(root, IMAGE_STATE_MEMBER), book);
-  return { directory: resolved, updated: updates.length };
-}
-
-/** 批量校验后保存字色。未指定描边时清除旧实测值，恢复自动反色。 */
-export function set_image_text_colors(directory, textColors) {
-  return update_image_regions(
-    directory,
-    textColors,
-    "text colors",
-    (region, { textColor, strokeColor }) => {
-      region.textColor = textColor;
-      if (strokeColor === undefined || strokeColor === null) delete region.strokeColor;
-      else region.strokeColor = strokeColor;
-    },
-  );
-}
-
-/** 先核对整批旋转角目标与范围契约，再一次保存清单。传 0 或 null 清除旋转归正。 */
-export function set_image_angles(directory, angles) {
-  return update_image_regions(directory, angles, "angles", (region, { angle }) => {
-    if (angle === null || angle === 0) delete region.angle;
-    else if (angle === undefined) throw new Error("Invalid image angles"); // 避免缺省字段经 Optional 放行后静默归正。
-    else region.angle = angle;
-  });
+  return { directory: resolved, updated: styles.length };
 }

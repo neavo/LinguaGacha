@@ -10,8 +10,8 @@ import {
   AGENT_IMAGE_MAX_EDGE,
   IMAGE_TEXT_RULES,
   ProjectAssetPathIndex,
-  read_image_font_sizes,
   read_image_package_manifest,
+  read_image_text_style,
   read_image_writeback,
   render_image_text,
   select_image_regions,
@@ -51,15 +51,7 @@ function plan_qa_segments(relativePath, reportPath, width, height) {
 }
 
 /** 从同一份快照按模式生成译图、双语双拼图或 QA 对照图。所有目标页成功后才发布目录。 */
-export async function render({
-  asset_path,
-  source,
-  input,
-  output,
-  pageIds,
-  fontSizes,
-  mode = "all",
-}) {
+export async function render({ asset_path, source, input, output, pageIds, style, mode = "all" }) {
   if (!/\.image$/iu.test(asset_path)) throw new Error("Expected an .image asset path");
   if (!RENDER_MODES.has(mode)) throw new Error(`Invalid image render mode: ${String(mode)}`);
   const emitDeliver = mode !== "qa";
@@ -80,7 +72,13 @@ export async function render({
     JSON.parse(await readFile(input, "utf8")),
     records.filter(({ pageId, regionId }) => selected.has(pageId + "/" + regionId)),
   );
-  const sizes = fontSizes === undefined ? new Map() : read_image_font_sizes(book, fontSizes);
+  const parsedStyle = style === undefined ? undefined : read_image_text_style(style); // 校验渲染期整册样式覆盖契约。
+  const styleOverride = parsedStyle
+    ? {
+        ...parsedStyle,
+        ...(parsedStyle.font !== undefined && { font: parsedStyle.font.trim() }),
+      }
+    : undefined; // 入口一次性清洗字体族名空白，后续整册直接透传覆盖包内字段。
   const byPage = Map.groupBy(writeback, ({ pageId }) => pageId);
   // 仅校验本次实际产出的路径冲突；QA 追加扩展名后可能产生译图目录里没有的文件与目录冲突。
   const outputPaths = emitDeliver ? new ProjectAssetPathIndex() : null;
@@ -114,7 +112,7 @@ export async function render({
     const paths = { assetRoot, previews, scratch: path.join(stage, "scratch") };
     const destination = { source, stage, emitDeliver, emitQa, summary };
     const files = [];
-    for (const batch of page_batches(pages, byPage, rows, sizes, paths)) {
+    for (const batch of page_batches(pages, byPage, rows, styleOverride, paths)) {
       await mkdir(paths.scratch);
       const layoutPlans = batch.filter((plan) => plan.layout); // 本批存在待绘字区域的页
       const paintsByPlan = new Map(); // 页计划到宿主绘字结果列表的映射
@@ -166,11 +164,11 @@ export async function render({
 }
 
 /** 按页数和预估素材体积限制在途批次，超出批次预算的单页仍按原有单页限制处理。 */
-function* page_batches(pages, byPage, rows, sizes, paths) {
+function* page_batches(pages, byPage, rows, styleOverride, paths) {
   let batch = [];
   let bytes = 0;
   for (const [index, page] of pages.entries()) {
-    const plan = plan_page(page, byPage.get(page.pageId) ?? [], rows, sizes, paths, index);
+    const plan = plan_page(page, byPage.get(page.pageId) ?? [], rows, styleOverride, paths, index);
     if (
       batch.length &&
       (batch.length === MAX_BATCH_PAGES || bytes + plan.bytes > MAX_BATCH_BYTES)
@@ -186,7 +184,7 @@ function* page_batches(pages, byPage, rows, sizes, paths) {
 }
 
 /** 从当前版式确定报告条目与待绘字区域。 */
-function plan_page(page, records, rows, sizes, { assetRoot, scratch, previews }, index) {
+function plan_page(page, records, rows, styleOverride, { assetRoot, scratch, previews }, index) {
   const regions = new Map(page.regions.map((region) => [region.regionId, region]));
   const entries = [];
   const byRegion = new Map();
@@ -208,10 +206,9 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch, previews },
     else if (decision.output === null) entry.reason = "translation_incomplete";
     else {
       const { text } = decision;
-      const size = sizes.get(page.pageId + "/" + region.regionId);
-      const fontSize = size === null ? undefined : (size ?? region.fontSize); // null 只在本次试排恢复自动。
+      // 包内字段由 `helper.py` 经 `layout.layout_fields` 统一读取；此处仅附带渲染期强制覆写项。
       const lettering = text.trim()
-        ? { regionId: region.regionId, text, ...(fontSize !== undefined && { fontSize }) }
+        ? { regionId: region.regionId, text, ...styleOverride }
         : undefined;
       byRegion.set(regionId, { region, patches, lettering, entry });
     }

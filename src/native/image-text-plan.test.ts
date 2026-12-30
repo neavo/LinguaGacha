@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { ImageTextRegion } from "../shared/image-text";
-import { plan_image_text, type MeasuredSegments } from "./image-text-plan";
+import { plan_image_text, resolve_image_text_font, type MeasuredSegments } from "./image-text-plan";
 
 /** 用固定字宽隔离浏览器字体差异，保留词界和显式换行。 */
 function measure_text(text: string, vertical: boolean): MeasuredSegments {
@@ -75,7 +75,14 @@ function plan(
   options: Partial<
     Pick<
       ImageTextRegion,
-      "kind" | "fontSize" | "sourceFontSize" | "angle" | "align" | "lineHeight" | "paragraphGap"
+      | "kind"
+      | "fontSize"
+      | "sourceFontSize"
+      | "strokeWidth"
+      | "angle"
+      | "align"
+      | "lineHeight"
+      | "paragraphGap"
     >
   > = {},
 ) {
@@ -476,4 +483,29 @@ it("气泡与无框共用原稿字号软锚定：空容器自动刹停、锁定�
     plan("horizontal-tb", longText, 140, 80, crowded, { kind: "bubble", sourceFontSize: 40 })!
       .fontSize,
   ).toBe(plan("horizontal-tb", longText, 140, 80, crowded, { kind: "bubble" })!.fontSize);
+});
+
+it("解析区域字体安全转义引号并拼内置兜底，关闭描边释放窄框字号空间", () => {
+  expect(resolve_image_text_font({})).toEqual({
+    key: "400 ImageText",
+    family: "ImageText",
+    weight: 400,
+    canvasFont: "400 100px ImageText",
+    custom: false,
+  });
+  expect(resolve_image_text_font({ font: '  My "Comic" Font  ', fontWeight: 700 })).toEqual({
+    key: '700 "My \\"Comic\\" Font", ImageText',
+    family: '"My \\"Comic\\" Font", ImageText',
+    weight: 700,
+    canvasFont: '700 100px "My \\"Comic\\" Font", ImageText',
+    custom: true,
+  });
+
+  const strip = rect_distance(200, 30);
+  const defaultStroke = plan("horizontal-tb", "突发新闻", 200, 30, strip, { kind: "block" })!;
+  const noStroke = plan("horizontal-tb", "突发新闻", 200, 30, strip, {
+    kind: "block",
+    strokeWidth: 0,
+  })!;
+  expect(noStroke.fontSize).toBeGreaterThan(defaultStroke.fontSize);
 });

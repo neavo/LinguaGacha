@@ -5,16 +5,35 @@ import IMAGE_TEXT_RENDERER_SCRIPT from "virtual:image-text-renderer";
 import { default_native_fs as fs } from "./native-fs";
 import { create_reusable_window_runner } from "./window-task";
 import type { ImageTextBatchPlan } from "./image-text-renderer";
-import { IMAGE_TEXT_RULES, type ImageTextHost, type ImageTextPaint } from "../shared/image-text";
+import {
+  IMAGE_TEXT_RULES,
+  type ImageTextBatchResult,
+  type ImageTextFontInfo,
+  type ImageTextHost,
+  type ImageTextHostOperation,
+  type ImageTextListFontsOperation,
+  type ImageTextPaint,
+  type ImageTextRenderOperation,
+} from "../shared/image-text";
 
-const INTERNAL_ORIGIN = "http://image-text.internal"; // 隔离会话独占虚拟源，零拷贝提供字体与脚本
+// 隔离会话独占 HTTPS 虚拟源：零拷贝提供内置双字重字体与脚本，同时满足 `queryLocalFonts` 安全上下文。
+const INTERNAL_ORIGIN = "https://image-text.internal";
 const CSP =
   "default-src 'none'; script-src 'self'; font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"; // 仅允许加载内部源脚本与字体
+const BUILTIN_FONTS: Readonly<Record<string, string>> = {
+  "/font-regular.ttf": IMAGE_TEXT_RULES.fontFile,
+  "/font-bold.ttf": IMAGE_TEXT_RULES.boldFontFile,
+}; // 内部虚拟路由到随包内置字体文件名的映射。
+// 渲染壳页面：同时注册内置常规/粗体双字重并加载同源打包渲染脚本。
 const SHELL_HTML = [
   "<!doctype html>",
   '<meta charset="utf-8">',
   `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
-  "<style>@font-face{font-family:ImageText;src:url(/font.ttf) format('truetype');font-weight:400;font-style:normal}html,body{margin:0;background:transparent}body{overflow:hidden}</style>",
+  "<style>",
+  "@font-face{font-family:ImageText;src:url(/font-regular.ttf) format('truetype');font-weight:100 500;font-style:normal}",
+  "@font-face{font-family:ImageText;src:url(/font-bold.ttf) format('truetype');font-weight:600 900;font-style:normal}",
+  "html,body{margin:0;background:transparent}body{overflow:hidden}",
+  "</style>",
   '<script src="/renderer.js"></script>',
 ].join("");
 
@@ -49,15 +68,14 @@ function check_region_bitmap(
 export function create_image_text_host(resources: {
   fontsDirectory: string;
 }): ImageTextHost & { dispose: () => Promise<void> } {
-  const fontPath = path.join(resources.fontsDirectory, IMAGE_TEXT_RULES.fontFile); // 绘字专用 TTF 字体路径
-  let cachedFont: Buffer | undefined; // 首次绘字时读入内存，跨批复用并在 dispose 时释放
+  const cachedFonts = new Map<string, Buffer>(); // 首次绘字时按需缓存随附常规/粗体字体，dispose 时统一释放
   let browserSession: Session | undefined; // 首次绘字时懒创建独立隔离会话
 
   /** 按需创建并配置仅服务内部虚拟源的隔离 Chromium 会话。 */
   const ensure_session = (): Session => {
     if (browserSession) return browserSession;
     browserSession = session.fromPartition(`image-text-${randomUUID()}`, { cache: false });
-    browserSession.protocol.handle("http", (request) => {
+    browserSession.protocol.handle("https", (request) => {
       const url = new URL(request.url);
       if (url.origin !== INTERNAL_ORIGIN) return new Response(null, { status: 403 });
       if (url.pathname === "/") {
@@ -65,9 +83,14 @@ export function create_image_text_host(resources: {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
-      if (url.pathname === "/font.ttf") {
-        cachedFont ??= fs.read_file(fontPath);
-        return new Response(new Uint8Array(cachedFont), {
+      const fontFile = BUILTIN_FONTS[url.pathname];
+      if (fontFile) {
+        let bytes = cachedFonts.get(fontFile);
+        if (!bytes) {
+          bytes = fs.read_file(path.join(resources.fontsDirectory, fontFile));
+          cachedFonts.set(fontFile, bytes);
+        }
+        return new Response(new Uint8Array(bytes), {
           headers: { "content-type": "font/ttf" },
         });
       }
@@ -81,8 +104,12 @@ export function create_image_text_host(resources: {
     browserSession.webRequest.onBeforeRequest((details, callback) =>
       callback({ cancel: !details.url.startsWith(`${INTERNAL_ORIGIN}/`) }),
     );
-    browserSession.setPermissionRequestHandler((_contents, _permission, callback) =>
-      callback(false),
+    // 仅允许当前独立隔离会话读取本机已安装字体清单，拒绝其余一切权限。
+    browserSession.setPermissionRequestHandler((_contents, permission, callback) =>
+      callback(permission === "local-fonts"),
+    );
+    browserSession.setPermissionCheckHandler(
+      (_contents, permission) => permission === "local-fonts",
     );
     return browserSession;
   };
@@ -118,17 +145,40 @@ export function create_image_text_host(resources: {
       );
     },
     onDispose: async () => {
-      cachedFont = undefined;
-      browserSession?.protocol.unhandle("http");
+      cachedFonts.clear();
+      browserSession?.protocol.unhandle("https");
       browserSession?.webRequest.onBeforeRequest(null);
       await browserSession?.clearStorageData();
       browserSession = undefined;
     },
   });
 
-  const host: ImageTextHost = async (operation, signal) => {
+  /** 串行调度常驻绘字窗口执行本机字体查询或批量排版截图。 */
+  async function host(
+    operation: ImageTextRenderOperation,
+    signal?: AbortSignal,
+  ): Promise<ImageTextBatchResult>;
+  async function host(
+    operation: ImageTextListFontsOperation,
+    signal?: AbortSignal,
+  ): Promise<ImageTextFontInfo[]>;
+  async function host(
+    operation: ImageTextHostOperation,
+    signal?: AbortSignal,
+  ): Promise<ImageTextBatchResult | ImageTextFontInfo[]>;
+  async function host(
+    operation: ImageTextHostOperation,
+    signal?: AbortSignal,
+  ): Promise<ImageTextBatchResult | ImageTextFontInfo[]> {
     if (runner.disposed) throw new Error("Image text host disposed.");
     signal?.throwIfAborted();
+    if (operation.kind === "list_image_text_fonts") {
+      return runner.run(signal, async (window, step) => {
+        return (await step("list_fonts", () =>
+          window.webContents.executeJavaScript("ImageTextRenderer.list_local_fonts()", true),
+        )) as ImageTextFontInfo[];
+      });
+    }
     if (operation.pages.length === 0) return { sheets: [], pages: [] };
     return runner.run(signal, async (window, step) => {
       const debuggerPort = window.webContents.debugger;
@@ -199,7 +249,7 @@ export function create_image_text_host(resources: {
       );
       return { sheets, pages };
     });
-  };
+  }
 
   return Object.assign(host, { dispose: () => runner.dispose() });
 }

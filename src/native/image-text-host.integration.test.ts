@@ -80,7 +80,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
                     '    const marks = Array.from(line.children, mark => ({',
                     '      text: mark.textContent, advance: mark.getBoundingClientRect().height,',
                     '    }));',
-                    '    return { text: line.textContent, size: parseFloat(font.fontSize), left: parseFloat(line.style.left), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, color: font.color, strokeColor: font.webkitTextStrokeColor, marks };',
+                    '    return { text: line.textContent, size: parseFloat(font.fontSize), left: parseFloat(line.style.left), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, fontFamily: font.fontFamily, fontWeight: font.fontWeight, color: font.color, strokeColor: font.webkitTextStrokeColor, strokeWidth: font.webkitTextStrokeWidth, marks };',
                     '  })',
                     ')',
                   ].join(' ')
@@ -323,6 +323,49 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             await fs.writeFile(report+'/vertical-rotated.png', crop_paint(rotatedBatch, verticalRotated));
             await fs.writeFile(report+'/vertical-to-latin-rotated.png', crop_paint(rotatedBatch, latinRotated));
           }
+
+          // 验证本机字体查询、内置常规/粗体真实区分、自定义本机字体横竖排与描边开关/尺寸均复用同一常驻窗口。
+          const installedFonts = await host({ kind: 'list_image_text_fonts' });
+          assert(Array.isArray(installedFonts) && installedFonts.length > 0, 'Should enumerate installed system fonts');
+          const preferredFamilies = ['Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'KaiTi', 'SimHei', 'Arial'];
+          const systemFamily =
+            preferredFamilies.find(name => installedFonts.some(item => item.family === name)) ??
+            installedFonts[0].family;
+          layouts = [];
+          const styledBatch = await host({
+            kind: 'render_image_text',
+            pages: [[
+              {...region('horizontal-tb', '粗细对照', [0,0,0], 140, 56), regionId: 'style-reg', fontSize: 28, strokeWidth: 0},
+              {...region('horizontal-tb', '粗细对照', [0,0,0], 140, 56), regionId: 'style-bold', fontSize: 28, fontWeight: 700, strokeWidth: 0},
+              {...region('horizontal-tb', '粗细对照', [0,0,0], 140, 56), regionId: 'style-fallback', font: 'NoSuchFont_LG_Fallback', fontSize: 28, strokeWidth: 0},
+              {...region('horizontal-tb', '无边测试', [20,40,200], 140, 56), regionId: 'style-stroke0', strokeWidth: 0},
+              {...region('horizontal-tb', '粗边测试', [255,255,255], 160, 64), regionId: 'style-stroke5', strokeColor: [200,20,40], strokeWidth: 5},
+              {...region('horizontal-tb', '突发新闻', [0,0,0], 200, 30, undefined, 'block'), regionId: 'style-sys-h', font: systemFamily, fontWeight: 700},
+              {...region('vertical-rl', '本机竖排测试', [0,0,0], 96, 140), regionId: 'style-sys-v', font: systemFamily, fontWeight: 700},
+            ]],
+          });
+          const [styleReg, styleBold, styleFallback, styleStroke0, styleStroke5, styleSysH, styleSysV] = styledBatch.pages[0];
+          assert(styledBatch.pages[0].every(paint => paint.sheet !== null), 'All custom style and system font samples must pass pixel gate');
+          const [regLine, boldLine, fallbackLine, stroke0Line, stroke5Line, sysHLine, sysVLine] = layouts;
+          layouts = undefined;
+          assert.equal(regLine[0].fontWeight, '400');
+          assert.equal(boldLine[0].fontWeight, '700');
+          assert.equal(stroke0Line[0].strokeWidth, '0px');
+          assert.equal(stroke5Line[0].strokeWidth, '5px');
+          assert.equal(stroke5Line[0].strokeColor, 'rgb(200, 20, 40)');
+          assert(sysHLine[0].fontFamily.includes(systemFamily) && sysHLine[0].fontFamily.includes('ImageText'));
+          assert(sysVLine[0].fontFamily.includes(systemFamily) && sysVLine[0].fontFamily.includes('ImageText'));
+          // 内置粗体墨迹像素严格多于常规体，且未知字体名精确回退内置常规体。
+          const count_opaque = (paint) => {
+            const bmp = nativeImage.createFromBuffer(Buffer.from(styledBatch.sheets[paint.sheet])).crop({
+              x: paint.rect[0], y: paint.rect[1], width: paint.rect[2], height: paint.rect[3],
+            }).toBitmap();
+            let count = 0;
+            for (let i = 3; i < bmp.length; i += 4) if (bmp[i] > 0) count++;
+            return count;
+          };
+          assert(count_opaque(styleBold) > count_opaque(styleReg), 'Built-in bold font should produce heavier ink than regular');
+          assert.equal(count_opaque(styleFallback), count_opaque(styleReg), 'Unknown font family should fall back to built-in regular');
 
           assert.equal(BrowserWindow.getAllWindows().length, 1);
           assert.equal(createdWindows, 1);

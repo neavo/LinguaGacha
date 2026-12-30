@@ -108,16 +108,19 @@ export type TextSlotProbe = {
 
 /** 只在掩码内生成安全行带，竖排从右向左。 */
 export function image_text_slots(
-  region: Pick<ImageTextRegion, "size" | "direction" | "kind" | "lineHeight">,
+  region: Pick<ImageTextRegion, "size" | "direction" | "kind" | "lineHeight" | "strokeWidth">,
   distance: Float32Array,
+  fontBleedEm = 0,
 ) {
   const [width, height] = region.size;
   const vertical = region.direction === "vertical-rl";
   const paddingEm = region.kind === "block" ? BLOCK_PADDING_EM : BUBBLE_PADDING_EM; // 按区域类型选用阅读留白。
+  // 取阅读留白与外部字体溢墨率的较大值：无框兜住像素门禁，气泡不重复扣边压缩字号（内置字体恒为 0）。
+  const effectivePaddingEm = Math.max(paddingEm, fontBleedEm);
   const lineHeight = region.lineHeight ?? RULES.lineHeight; // 优先沿用原图测算行距，缺省回退默认行距。
   const inline = vertical ? height : width; // 沿阅读方向的容器跨度。
   const block = vertical ? width : height; // 沿换行方向的容器跨度。
-  const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * paddingEm))); // 单行含上下留白时的字号几何上界。
+  const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * effectivePaddingEm))); // 单行含上下留白时的字号几何上界。
   // 将逻辑阅读/换行坐标映射到物理距离场索引，竖排从右向左。
   const at = (u: number, v: number) =>
     distance[vertical ? u * width + width - 1 - v : v * width + u]!;
@@ -163,10 +166,10 @@ export function image_text_slots(
   function safe_spans(size: number): Span[][] {
     return spans(
       Math.ceil(
-        image_text_stroke_width(size) / 2 +
+        image_text_stroke_width(size, region.strokeWidth) / 2 +
           RULES.antialiasingAllowance +
           RULES.squareDistanceCorrection +
-          size * paddingEm,
+          size * effectivePaddingEm,
       ),
     );
   }

@@ -10,6 +10,7 @@ import type {
   WorkspaceRenderImageTextRequest,
   WorkspaceRenderImageTextResult,
 } from "../../tools/render-image-text";
+import type { ImageTextFontInfo } from "../../../../shared/image-text";
 import type { SourceInspection } from "../../../../shared/project-file-changes";
 import type { WorkspaceInspectSourcesRequest } from "../../tools/inspect-sources";
 import type { Static } from "typebox";
@@ -45,6 +46,10 @@ export type WorkspaceOperations = {
     request: WorkspaceRenderImageTextRequest;
     response: WorkspaceRenderImageTextResult;
   };
+  list_image_text_fonts: {
+    request: { kind: "list_image_text_fonts" };
+    response: ImageTextFontInfo[];
+  }; // 枚举绘字宿主所在机器的已安装字体族列表。
   generate_files: {
     request: WorkspaceGenerateFilesRequest;
     response: TranslationFileGenerationResult;

@@ -7,6 +7,7 @@ import type {
 } from "../../shared/backend-runtime";
 import { BackendRuntimeClient } from "./backend-runtime-client";
 import type { PDFHost } from "../../shared/pdf";
+import type { ImageTextHost } from "../../shared/image-text";
 import type { AgentImageHost } from "../../shared/agent-image";
 
 const worker_threads_mock = await vi.hoisted(async () => {
@@ -98,7 +99,10 @@ describe("BackendRuntimeClient", () => {
       .mockResolvedValueOnce(image)
       .mockImplementation(abortable);
 
-    const { client } = create_client(pdf_host, image_host);
+    const fonts = [{ family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] }];
+    const image_text_host = vi.fn(async () => fonts) as unknown as ImageTextHost;
+
+    const { client } = create_client(pdf_host, image_host, image_text_host);
     const start = client.start();
     const worker = get_worker();
     worker.emit("message", { type: "ready", data: READY } satisfies BackendRuntimeWorkerMessage);
@@ -121,8 +125,9 @@ describe("BackendRuntimeClient", () => {
       mimeType: "image/png",
       outputMimeType: "image/webp",
     });
+    send("fonts-ok", { kind: "list_image_text_fonts" });
     send("open-err", { kind: "open_directory", path: "E:/output" });
-    await vi.waitFor(() => expect(worker.posted_messages).toHaveLength(3));
+    await vi.waitFor(() => expect(worker.posted_messages).toHaveLength(4));
     expect(worker.posted_messages).toEqual(
       expect.arrayContaining([
         {
@@ -131,6 +136,7 @@ describe("BackendRuntimeClient", () => {
           result: { ok: true, data: new Uint8Array([1, 2, 3]) },
         },
         { type: "host_response", requestId: "img-ok", result: { ok: true, data: image } },
+        { type: "host_response", requestId: "fonts-ok", result: { ok: true, data: fonts } },
         {
           type: "host_response",
           requestId: "open-err",
@@ -216,6 +222,7 @@ function create_client(
   imageHost: AgentImageHost = async () => {
     throw new Error("unexpected");
   },
+  imageTextHost?: ImageTextHost,
 ) {
   const on_unexpected_exit = vi.fn();
   return {
@@ -237,6 +244,7 @@ function create_client(
       }),
       pickSavePath: vi.fn(async () => null),
       ...(pdfHost === undefined ? {} : { pdfHost }),
+      ...(imageTextHost === undefined ? {} : { imageTextHost }),
       imageHost,
       onUnexpectedExit: on_unexpected_exit,
     }),

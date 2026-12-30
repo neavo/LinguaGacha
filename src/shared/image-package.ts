@@ -2,7 +2,12 @@ import { check_schema } from "../domain/check-schema";
 import { Type, type Static } from "typebox";
 import { is_portable_relative_path } from "./utils/file-name";
 import { GENERIC_ITEM_SCHEMA } from "./generic-package";
-import { IMAGE_FONT_SIZE_SCHEMA, IMAGE_ID_SCHEMA, IMAGE_TEXT_FIELDS } from "./image-text-schema";
+import {
+  IMAGE_ID_SCHEMA,
+  IMAGE_TEXT_FIELDS,
+  IMAGE_TEXT_STYLE_SCHEMA,
+  type ImageTextStyle,
+} from "./image-text-schema";
 import { resolve_raster_image_extension } from "./image-formats";
 
 const SHA256 = Type.String({ pattern: "^[a-f0-9]{64}$" }); // 原图内容身份。
@@ -11,7 +16,7 @@ export const IMAGE_BOX_SCHEMA = Type.Tuple([
   Type.Integer({ minimum: 0 }),
   Type.Integer({ minimum: 1 }),
   Type.Integer({ minimum: 1 }),
-]);
+]); // 旋正原图坐标系下的像素外接框 [x, y, width, height]。
 const REGION_SCHEMA = Type.Object(
   {
     ...IMAGE_TEXT_FIELDS,
@@ -31,7 +36,7 @@ const REGION_SCHEMA = Type.Object(
     layout: Type.Optional(Type.Literal("whole")),
   },
   { additionalProperties: false },
-);
+); // 单个图片区域的包内结构契约。
 
 /** 图片书完整结构契约，用于 `.image` 归档校验。 */
 export const IMAGE_BOOK_SCHEMA = Type.Object(
@@ -57,9 +62,9 @@ export const IMAGE_BOOK_SCHEMA = Type.Object(
   { additionalProperties: false },
 );
 
-export type ImageBook = Static<typeof IMAGE_BOOK_SCHEMA>;
-export type ImagePage = ImageBook["pages"][number];
-export type ImageRegion = ImagePage["regions"][number];
+export type ImageBook = Static<typeof IMAGE_BOOK_SCHEMA>; // 图片包顶层清单类型。
+export type ImagePage = ImageBook["pages"][number]; // 单页清单类型。
+export type ImageRegion = ImagePage["regions"][number]; // 单个打包区域清单类型。
 
 /** 默认选分格。版式只决定哪些区域参与翻译，区域本身仍可保留原图。 */
 export function select_image_regions(book: ImageBook): Map<string, ImageRegion> {
@@ -76,30 +81,10 @@ export function select_image_regions(book: ImageBook): Map<string, ImageRegion> 
   return selected;
 }
 
-const IMAGE_FONT_SIZES_SCHEMA = Type.Array(
-  Type.Object(
-    {
-      pageId: IMAGE_ID_SCHEMA,
-      regionId: IMAGE_ID_SCHEMA,
-      fontSize: Type.Union([IMAGE_FONT_SIZE_SCHEMA, Type.Null()]),
-    },
-    { additionalProperties: false },
-  ),
-);
-
-/** 同一批字号修改必须指向现有区域，每个区域只有一个值。 */
-export function read_image_font_sizes(book: ImageBook, value: unknown): Map<string, number | null> {
-  if (!check_schema(IMAGE_FONT_SIZES_SCHEMA, value)) throw new Error("Invalid image font sizes");
-  const regions = new Set(
-    book.pages.flatMap((page) => page.regions.map(({ regionId }) => page.pageId + "/" + regionId)),
-  );
-  const sizes = new Map<string, number | null>();
-  for (const { pageId, regionId, fontSize } of value) {
-    const key = pageId + "/" + regionId;
-    if (!regions.delete(key)) throw new Error("Unknown or duplicate image font size target");
-    sizes.set(key, fontSize);
-  }
-  return sizes;
+/** 校验渲染期整册样式覆盖参数并拒绝领域外字段。 */
+export function read_image_text_style(value: unknown): ImageTextStyle {
+  if (!check_schema(IMAGE_TEXT_STYLE_SCHEMA, value)) throw new Error("Invalid image text style");
+  return value;
 }
 
 /** 物理区域单独保存掩码，整泡复用子格路径。 */
