@@ -156,3 +156,27 @@ it("自定义行距生效，顺排多行按首缘起排且 probe 复用安全行
   expect(searched.length).toBeGreaterThan(0);
   expect(searched.every((stack) => stack[0]!.blockStart > first!.blockStart)).toBe(true);
 });
+
+it("关闭描边释放安全行带余量，大描边与外部字体溢墨按需收紧留边且气泡不双重扣边", () => {
+  const { region, distance } = fixture(200, 30, false, "block");
+  const size = 24;
+  // 默认描边下 24px 在 30px 薄条无安全行带，关闭描边（strokeWidth: 0）后可排入。
+  expect([...image_text_slots(region, distance).stacks(size, false, 1)]).toHaveLength(0);
+  expect([
+    ...image_text_slots({ ...region, strokeWidth: 0 }, distance).stacks(size, false, 1),
+  ]).toHaveLength(1);
+  // 增大描边或外部字体溢墨率后，无框紧框的最大可行字号与留边同步收紧。
+  const heavyStroke = image_text_slots({ ...region, strokeWidth: 12 }, distance);
+  expect([...heavyStroke.stacks(20, false, 1)]).toHaveLength(0);
+  const withBleed = image_text_slots(region, distance, 0.16);
+  expect(withBleed.maximumFontSize).toBeLessThan(
+    image_text_slots(region, distance).maximumFontSize,
+  );
+  // 气泡自带 0.14em 阅读留白：外部字体溢墨未超该值时不双重叠加，超过时按较大值兜底门禁。
+  const bubble = fixture(120, 80, false, "bubble");
+  const bubbleDefault = image_text_slots(bubble.region, bubble.distance).maximumFontSize;
+  expect(image_text_slots(bubble.region, bubble.distance, 0.1).maximumFontSize).toBe(bubbleDefault);
+  expect(image_text_slots(bubble.region, bubble.distance, 0.2).maximumFontSize).toBeLessThan(
+    bubbleDefault,
+  );
+});

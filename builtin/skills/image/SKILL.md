@@ -12,7 +12,7 @@ description: 翻译、审校、分析、修改独立图片、漫画、用户指�
 |参考文件|读取时机|
 |---|---|
 |[视觉 QA 执行指南](references/qa.md)|仅 QA 子代理在「写回与验证」中按派发指令直接读取|
-|[维护、排障与精修指南](references/maintenance.md)|仅当 QA 返回非空 `repairsByAsset`、识图 2 次续跑仍失败或需设备排障、维护/迁移已有 `.image` 资产，或用户显式指定页面手工精修时，由主代理按需读取|
+|[维护、排障与精修指南](references/maintenance.md)|仅当 QA 返回非空 `repairsByAsset`、识图 2 次续跑仍失败或需设备排障、维护/迁移已有 `.image` 资产，或用户显式指定页面/逐区样式精修时，由主代理按需读取|
 
 阶段例外：
 
@@ -140,6 +140,14 @@ console.log({ pages: qaPlan.totalPages, shards: qaPlan.shards.map((s) => s.shard
 |首轮整册核验|`mode: 'qa'`，省略 `pageIds`|`qa_path`|
 |定点复核|`mode: 'qa'`，非空不重复 `pageIds`|`qa_path`|
 |最终交付|`mode: 'deliver'`，省略 `pageIds`|`output_path`、`bilingual_output_path`|
+
+**手动指定排版样式**（仅在用户明确指定时启用，未指定时保持自动排版）：
+
+|需求范围|处理方式|
+|---|---|
+|整册统一覆写|向 `render({ ..., style })` 传 `{ font?, fontWeight?, fontSize?, textColor?, strokeColor?, strokeWidth? }`，首轮 QA、`deliver` 与定点复核传入同一 `style`（`strokeWidth: 0` 关闭描边，`strokeColor: null` 恢复自动反色）；整册 `style` 强制覆盖包内同名字段，需逐区差异化时省略该键并改用 `setStyles`|
+|逐区或按类持久化|按 [维护、排障与精修指南](references/maintenance.md) 调 `image.setStyles` 写入包内并提交 `files.replaces`|
+|本机字体核名|指定非默认字体前，先调 `await image.listFonts()`，对照返回项的 `family` / `fullNames`（中文字体名常在 `fullNames`）匹配精确 `family`（缺字或未安装自动回退内置字体）；仅加粗内置字体时省略 `font`、传 `fontWeight: 700`（`100..900`）|
 
 ## 2. 派发与收拢全册视觉 QA
 

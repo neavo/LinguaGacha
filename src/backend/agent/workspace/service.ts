@@ -440,6 +440,8 @@ export class AgentWorkspaceService {
           nativeFs: this.native_fs,
           host: imageTextHost,
         }),
+        listImageTextFonts: (list_signal) =>
+          imageTextHost({ kind: "list_image_text_fonts" }, list_signal),
       }),
       getOutputPaths: this.options.generation.read_output_paths.bind(this.options.generation),
       printPDF: create_pdf_printer({

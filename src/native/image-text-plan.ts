@@ -762,19 +762,94 @@ function resolve_direction(
     : region.direction;
 }
 
+const FONT_BLEED_SAMPLE = "永国漫画测试！？Agjpqy"; // 采样汉字、标点与拉丁升降部，估算外部本机字体相对 1em 行盒的溢墨率。
+const MAX_FONT_BLEED_EM = 0.25; // 溢墨安全余量上限（单位 em），避免异常字体过度压缩字号。
+
+/** 区域解析后的字体样式，排版测量与 Chromium 渲染共用同一套族名与字重。 */
+export type ResolvedImageTextFont = {
+  key: string; // 缓存分桶键（含字重与族名链）。
+  family: string; // CSS `font-family` 值，自定义字体始终以内置 `ImageText` 垫底防缺字。
+  weight: number; // CSS `font-weight` 数值。
+  canvasFont: string; // `MEASURE_SIZE` 下的 Canvas / Pretext 字体简写串。
+  custom: boolean; // 是否显式指定了外部本机字体。
+};
+
+/** 规范化区域字体族名与字重，转义引号防样式注入并统一拼接内置兜底字体。 */
+export function resolve_image_text_font(
+  region: Pick<ImageTextRegion, "font" | "fontWeight">,
+): ResolvedImageTextFont {
+  const customFamily = region.font?.trim(); // 去除首尾空白后的外部字体族名。
+  const custom = Boolean(customFamily);
+  const family = customFamily ? `${JSON.stringify(customFamily)}, ImageText` : "ImageText";
+  const weight = region.fontWeight ?? RULES.defaultFontWeight; // 缺省沿用常规字重 400。
+  return {
+    key: `${weight} ${family}`,
+    family,
+    weight,
+    canvasFont: `${weight} ${MEASURE_SIZE}px ${family}`,
+    custom,
+  };
+}
+
+/** 仅对外部本机字体测一次代表字样相对 1em 行盒的溢墨率，兜住大字面字体（如微软雅黑）在紧框上的像素门禁。 */
+function measure_font_bleed_em(font: ResolvedImageTextFont, cache: Map<string, number>): number {
+  if (!font.custom) return 0; // 内置字体已针对 1em 校准，保持 0 零回归。
+  const cached = cache.get(font.key);
+  if (cached !== undefined) return cached;
+  let bleed = 0; // 最终采用的溢墨率（单位 em）。
+  if (typeof OffscreenCanvas !== "undefined") {
+    const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+    if (ctx) {
+      ctx.font = font.canvasFont;
+      const metrics = ctx.measureText(FONT_BLEED_SAMPLE);
+      const fontAscent = metrics.fontBoundingBoxAscent;
+      const fontDescent = metrics.fontBoundingBoxDescent;
+      if (Number.isFinite(fontAscent) && Number.isFinite(fontDescent)) {
+        // `line-height: 1` 下行盒超出 1em 的单侧半额，反映大字面字体在横竖排的真实墨盒扩展。
+        const boxBleed = Math.max(
+          0,
+          (fontAscent + fontDescent - MEASURE_SIZE) / (2 * MEASURE_SIZE),
+        );
+        const halfLeading = (MEASURE_SIZE - (fontAscent + fontDescent)) / 2; // `line-height: 1` 下行盒与设计高度的半差（大字面字体为负）。
+        const actualTop = Math.max(0, metrics.actualBoundingBoxAscent - (fontAscent + halfLeading));
+        const actualBottom = Math.max(
+          0,
+          metrics.actualBoundingBoxDescent - (fontDescent + halfLeading),
+        );
+        const inkBleed = Math.max(actualTop, actualBottom) / MEASURE_SIZE; // 实测采样字形冲出 1em 行盒的最大单侧溢墨率。
+        bleed = clamp(Math.max(boxBleed, inkBleed), 0, MAX_FONT_BLEED_EM);
+      }
+    }
+  }
+  cache.set(font.key, bleed);
+  return bleed;
+}
+
 /** 在真实竖排直立环境下批量测量缺失字素的纵向前进量（单位 em），单次排版最多触发一次回流。 */
-function measure_vertical_graphemes(text: string, cache: Map<string, number>): void {
+function measure_vertical_graphemes(
+  text: string,
+  font: ResolvedImageTextFont,
+  cache: Map<string, number>,
+): void {
   const missing = new Set<string>();
   for (const { segment } of graphemes.segment(text)) {
     if (!/[\r\n]/.test(segment) && !cache.has(segment)) missing.add(segment);
   }
   if (!missing.size) return;
   const probe = document.createElement("div");
-  probe.style.cssText = `
-    position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;
-    font:${MEASURE_SIZE}px/1 ImageText;font-synthesis:none;
-    white-space:pre;writing-mode:vertical-rl;text-orientation:upright;
-  `;
+  probe.style.position = "fixed";
+  probe.style.left = "0";
+  probe.style.top = "0";
+  probe.style.visibility = "hidden";
+  probe.style.pointerEvents = "none";
+  probe.style.fontFamily = font.family;
+  probe.style.fontWeight = String(font.weight);
+  probe.style.fontSize = `${MEASURE_SIZE}px`;
+  probe.style.lineHeight = "1";
+  probe.style.fontSynthesis = "none";
+  probe.style.whiteSpace = "pre";
+  probe.style.writingMode = "vertical-rl";
+  probe.style.textOrientation = "upright";
   const spans = [...missing].map((grapheme) => {
     const span = document.createElement("span");
     span.textContent = grapheme;
@@ -792,9 +867,10 @@ function measure_vertical_graphemes(text: string, cache: Map<string, number>): v
 function prepare_unit_text(
   text: string,
   vertical: boolean,
-  verticalMetrics: Map<string, number>,
+  font: ResolvedImageTextFont,
+  verticalMetricsByFont: Map<string, Map<string, number>>,
 ): MeasuredSegments {
-  const prepared = prepareWithSegments(text, MEASURE_SIZE + "px ImageText", {
+  const prepared = prepareWithSegments(text, font.canvasFont, {
     whiteSpace: "pre-wrap",
   });
   if (!vertical) {
@@ -804,7 +880,12 @@ function prepare_unit_text(
       widths: Array.from(prepared.widths, (width) => width / MEASURE_SIZE),
     };
   }
-  measure_vertical_graphemes(text, verticalMetrics);
+  let verticalMetrics = verticalMetricsByFont.get(font.key);
+  if (!verticalMetrics) {
+    verticalMetrics = new Map();
+    verticalMetricsByFont.set(font.key, verticalMetrics);
+  }
+  measure_vertical_graphemes(text, font, verticalMetrics);
   const widths = prepared.segments.map((segment) => {
     let advance = 0;
     for (const { segment: grapheme } of graphemes.segment(segment)) {
@@ -844,9 +925,11 @@ function format_vertical_marks(run: string, marks: string[]): string {
 export function plan_image_text(
   region: ImageTextRegion,
   distance: Float32Array,
-  verticalMetrics: Map<string, number>,
+  verticalMetrics: Map<string, Map<string, number>>,
   measure?: (text: string, vertical: boolean) => MeasuredSegments,
+  fontBleedCache?: Map<string, number>,
 ): PlacedText | undefined {
+  const font = resolve_image_text_font(region); // 本区排版与测量使用的规范字体配置。
   const direction = resolve_direction(region);
   const vertical = direction === "vertical-rl";
   const flow = (!vertical && region.align === "start") || (region.kind === "block" && vertical);
@@ -867,9 +950,17 @@ export function plan_image_text(
     ? RULES.lineHeight
     : (region.lineHeight ?? RULES.lineHeight); // 当前排版物理轴实际生效的行距倍率。
   const paragraphGap = directionChanged ? 0 : (region.paragraphGap ?? 0); // 当前生效的段间额外留距（单位 em）。
+  const fontBleedEm = measure ? 0 : measure_font_bleed_em(font, fontBleedCache ?? new Map()); // 测试注入固定测距器时跳过真实字体溢墨测量。
   const slots = image_text_slots(
-    { size: workSize, direction, kind: region.kind, lineHeight: effectiveLineHeight },
+    {
+      size: workSize,
+      direction,
+      kind: region.kind,
+      lineHeight: effectiveLineHeight,
+      ...(region.strokeWidth !== undefined && { strokeWidth: region.strokeWidth }),
+    },
     workDistance,
+    fontBleedEm,
   );
   const coverageTarget = resolve_coverage_target(slots.fillRatio); // 按容器矩形度确定的目标填充率。
   const minimum = region.fontSize ?? RULES.minimumFontSize;
@@ -883,7 +974,7 @@ export function plan_image_text(
   // 已保存的换行是硬断点，额外的软换行由当前行带宽度与 DP 均衡决定。
   const prepared = measure
     ? measure(layoutText, vertical)
-    : prepare_unit_text(layoutText, vertical, verticalMetrics);
+    : prepare_unit_text(layoutText, vertical, font, verticalMetrics);
   const entries = parse_text_entries(prepared);
   // 无框顺排多段（纯单 `\n` 分段）走 `O(P)` 线性逐段流式核，按实测行距与段距推进游标。
   const singleBlock = entries.length === 1 ? entries[0] : undefined;

@@ -1293,16 +1293,18 @@ def _write_text_layout(root, job, maximum_bytes):
             crop[top - y : top - y + height, left - x : left - x + width] |= (
                 _read_packaged_area(root, page["pageId"], regions[part_id])
             )
-        output.append(
-            {
-                **target,
-                **layout.layout_fields(region),
-                "kind": region["kind"],
-                "size": [w, h],
-                **_text_colors(region["textColor"], region.get("strokeColor")),
-                "distance": _distance_field(crop),
-            }
-        )
+        item = {
+            **layout.layout_fields(region),
+            "kind": region["kind"],
+            "size": [w, h],
+            **_text_colors(region["textColor"], region.get("strokeColor")),
+            **target,
+            "distance": _distance_field(crop),
+        }
+        # 渲染期显式传 `strokeColor: null` 时清除包内实测描边色，恢复自动反色。
+        if item.get("strokeColor") is None:
+            item.pop("strokeColor", None)
+        output.append(item)
     Path(job["output"]).write_text(
         json.dumps(output, ensure_ascii=False, allow_nan=False),
         encoding="utf-8",
@@ -1770,6 +1772,15 @@ def edit_regions(args, runtime):
                     "patch": patch,
                     **({"angle": angle} if angle is not None else {}),
                 }
+                # 按需透传新建区域携带的可选字体与描边样式，`font` 同步去除首尾空白。
+                for key in ("font", "fontWeight", "fontSize", "strokeWidth"):
+                    value = spec.get(key)
+                    if value is not None:
+                        region[key] = (
+                            value.strip()
+                            if key == "font" and isinstance(value, str)
+                            else value
+                        )
                 page["regions"].append(region)
                 by_id[rid] = region
                 _insert_page_record(

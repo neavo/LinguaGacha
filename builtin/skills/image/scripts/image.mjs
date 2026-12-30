@@ -19,13 +19,9 @@ export const PIP_DEPENDENCIES = [
   "pillow==13.0.0",
 ];
 
-export {
-  scan,
-  inspect_page as inspectPage,
-  set_image_font_sizes as setFontSizes,
-  set_image_text_colors as setTextColors,
-  set_image_angles as setAngles,
-} from "./pages.mjs";
+export { list_image_text_fonts as listFonts } from "@lg/image";
+
+export { scan, inspect_page as inspectPage, set_image_styles as setStyles } from "./pages.mjs";
 
 /** 旧图片包只安全展开，Agent 在 `package/` 中按实际语义构造当前材料。 */
 export async function unpack(source, directory) {

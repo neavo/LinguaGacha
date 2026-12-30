@@ -38,14 +38,14 @@ if (next) {
 每批 1 行合法 JSON，`reviewedPages` 必填，无记录的可选字段整键省略：
 
 ```json
-{"reviewedPages":["book/01.jpg"],"itemUpdates":[{"item_id":12,"status":"PROCESSED","reason":"启用旁白"},{"item_id":15,"dst":"修正译文","status":"PROCESSED","reason":"补漏字"}],"packageRepairs":[{"asset_path":"book.image","action":"setTextColors","params":[{"pageId":"<完整UUID>","regionId":"r0002","textColor":[255,255,255]}]}],"acceptedMinor":["book/01.jpg r0003 轻微碰边"],"unresolved":[{"asset_path":"book.image","pageId":"<完整UUID>","path":"book/01.jpg","regionId":"","issue":"左下角小字漏检"}]}
+{"reviewedPages":["book/01.jpg"],"itemUpdates":[{"item_id":12,"status":"PROCESSED","reason":"启用旁白"},{"item_id":15,"dst":"修正译文","status":"PROCESSED","reason":"补漏字"}],"packageRepairs":[{"asset_path":"book.image","action":"setStyles","params":[{"pageId":"<完整UUID>","regionId":"r0002","textColor":[255,255,255],"strokeColor":null}]}],"acceptedMinor":["book/01.jpg r0003 轻微碰边"],"unresolved":[{"asset_path":"book.image","pageId":"<完整UUID>","path":"book/01.jpg","regionId":"","issue":"左下角小字漏检"}]}
 ```
 
 |字段|结构与约束|
 |---|---|
 |`reviewedPages`|已核页面路径数组，如 `["book/01.jpg"]`|
 |`itemUpdates`|`[{ item_id, dst?, status?, reason? }]`；**启用准确预译时仅传 `{ item_id, status: "PROCESSED" }`，严禁复述抄写 `dst`**（防长段截断）；无需改动项省略|
-|`packageRepairs`|`[{ asset_path, action, params }]`；`action` 仅限 `editRegions`（仅原区切 `erase: "auto" \| "contour"`，**禁传 `polygons`/`mode`/`create`**）、`setFontSizes`、`setAngles`、`setTextColors`；`params` 统一为对象数组，每项须带完整 `pageId` 与真实 `regionId`|
+|`packageRepairs`|`[{ asset_path, action, params }]`；`action` 仅限 `editRegions`（仅原区切 `erase: "auto" \| "contour"`，**禁传 `polygons`/`mode`/`create`**）与 `setStyles`；`params` 统一为对象数组，每项须带完整 `pageId` 与真实 `regionId`|
 |`acceptedMinor`|放行轻微瑕疵简述数组|
 |`unresolved`|`[{ asset_path, pageId, path, regionId, issue }]`；记录跨分片争议、难修视觉问题，以及常规流程不手画框的偶现漏检（`regionId` 填 `""`，写明位置与原文概要）|
 
@@ -54,9 +54,7 @@ if (next) {
 |action|`params` 项附加字段|
 |---|---|
 |`editRegions`|`erase`: `'auto' \| 'contour'`（禁传 `polygons`/`mode`/`create`）|
-|`setFontSizes`|`fontSize`: 整数 `>= 4` 或 `null`（恢复自动）；仅对超大字向下封顶，须小于当前 `fs` 且不超区域短边|
-|`setAngles`|`angle`: 顺时针度数 `(-180, 180]`，传 `0` 或 `null` 归正|
-|`setTextColors`|`textColor`: RGB `[r, g, b]`，可选 `strokeColor`: RGB `[r, g, b]`（省略则自动反色）|
+|`setStyles`|按需组合：`textColor`（RGB `[r, g, b]`，不可为 `null`）、`strokeColor`（RGB 或 `null` 恢复自动反色）、`strokeWidth`（`0..30` 或 `null`）、`angle`（`(-180, 180]`，`0`/`null` 归正）、`fontSize`（整数 `>= 4` 或 `null`，仅对超大字向下封顶且小于当前 `fs` 与短边）、`font`/`fontWeight`（仅按用户明确要求时修改）|
 
 ## 3. 内容取舍准则
 
@@ -79,7 +77,7 @@ if (next) {
 |已译 `bubble` 与相邻区域|对照左图修正明显 OCR 误读（专名、词义、引号偏差，经 `itemUpdates` 改 `dst`）；连体气泡分布失衡或串句时经 `itemUpdates` 重分或对调各格 `dst`；单泡误拆或拆碎的相邻 `block` 由主区填完整译文，被吸收邻区设 `PROCESSED` + `dst: ""`（仅消字）；属不译项或消字损画的非核心 `block` 设 `EXCLUDED` 还原原图|
 |黄粗框 `translation_incomplete` / `EXTREME_SMALL`|缺译文补译或设 `EXCLUDED`；`EXTREME_SMALL` 删硬换行 `\n`、精简译文、查串框或设 `EXCLUDED`，**禁锁高字号试排**|
 |红粗框 `erase_failed` / `layout_no_fit`|`erase_failed` 非核心设 `EXCLUDED`，必译项用 `editRegions` 切 `erase: 'contour' \| 'auto'`；`layout_no_fit` 删硬换行、精简译文或排除误框（**禁锁字号试排**）|
-|融色、歪斜与大泡单字巨字|彩底融色用 `setTextColors` 一次给 `[0,0,0]`/`[255,255,255]` 或同页正常色；明显误倾用 `setAngles` 传 `0` 归正；仅明显超大字（远高于同页常规字号）用 `setFontSizes` **向下封顶**，**严禁对低字号或小框锁高字号**|
+|融色、歪斜与大泡单字巨字|经 `setStyles` 一步修正：彩底融色给 `textColor`（配 `strokeColor: null` 恢复自动反色或指定描边色）；明显误倾传 `angle: 0` 归正；仅明显超大字（远高于同页常规字号）传 `fontSize` **向下封顶**，**严禁对低字号或小框锁高字号**|
 |偶现画面漏检|常规流程禁手画多边形；记入 `unresolved`（`regionId: ""`）留待交付说明汇报|
 
 - **必须修复（禁入 `acceptedMinor`）**：漏译青细框应译正文、明显 OCR 误读、连体气泡分布失衡/串序、串页串框、未擦原字、跨框线、LOGO 擦毁叠字、彩底融色、`EXTREME_SMALL`、黄红框及明显残笔/误擦。

@@ -8,6 +8,7 @@ import {
   execute_render_image_text_request,
   type WorkspaceRenderImageTextPort,
 } from "../../tools/render-image-text";
+import type { ImageTextFontInfo } from "../../../../shared/image-text";
 import { execute_search_request } from "../../search/request";
 import type { SearchPort } from "../../search/schema";
 import { execute_image_request } from "../../tools/emit-image";
@@ -49,7 +50,8 @@ export type AgentWorkspaceRunRequest = AgentExecutionRequest &
     scriptPath: string; // 同一执行的脚本与两路日志路径由 WorkspaceService 唯一确定
     workDirectory?: string; // 仅子代理传入专属目录的绝对路径，运行时据此收窄 `ws` 能力。
     search?: SearchPort; // 本次执行的凭据留在宿主闭包中。
-    renderImageText?: WorkspaceRenderImageTextPort;
+    renderImageText?: WorkspaceRenderImageTextPort; // 漫画批量绘字宿主端口。
+    listImageTextFonts?: (signal: AbortSignal) => Promise<ImageTextFontInfo[]>; // 枚举本机已安装字体族端口。
     generateFiles?: WorkspaceGenerateFilesPort;
     getOutputPaths?: WorkspaceGetOutputPathsPort;
     printPDF?: WorkspacePrintPDFPort;
@@ -299,6 +301,10 @@ export class AgentWorkspaceRunner {
           execute_generate_files_request(request, request_signal, run_request.generateFiles),
         render_image_text: (_id, request, request_signal) =>
           execute_render_image_text_request(request, request_signal, run_request.renderImageText),
+        list_image_text_fonts: (_id, _request, request_signal) => {
+          if (!run_request.listImageTextFonts) throw new Error("Image text renderer unavailable.");
+          return run_request.listImageTextFonts(request_signal);
+        },
         print_pdf: (_id, request, request_signal) =>
           execute_print_pdf_request(request, request_signal, run_request.printPDF),
         inspect_sources: (_id, request, request_signal) =>

@@ -184,6 +184,7 @@ export class BackendRuntimeClient {
       let data: unknown;
       switch (operation.kind) {
         case "render_image_text":
+        case "list_image_text_fonts":
           if (!this.options.imageTextHost) throw new Error("Image text host missing");
           data = await this.options.imageTextHost(operation, controller.signal);
           break;

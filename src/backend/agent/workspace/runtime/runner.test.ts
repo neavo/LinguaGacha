@@ -105,9 +105,13 @@ describe("AgentWorkspaceRunner", () => {
     let finish_pending: (v: "mirror") => void = () => undefined;
     let calls = 0;
     const print_host = vi.fn(async () => ({ path: "work/result.pdf" }));
+    const fonts_host = vi.fn(async () => [
+      { family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] },
+    ]);
     request = {
       ...request,
       printPDF: print_host,
+      listImageTextFonts: fonts_host,
       packageSource: async (signal) => {
         if (++calls === 1) return "official";
         if (calls === 2)
@@ -130,7 +134,8 @@ describe("AgentWorkspaceRunner", () => {
       request: { kind: "export_pdf", file_path: "a.pdf" },
     });
     child.emit("message", { type: "request", id: 4, request: { kind: "resolve_package_source" } });
-    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(4));
+    child.emit("message", { type: "request", id: 5, request: { kind: "list_image_text_fonts" } });
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(5));
     expect(child.send).toHaveBeenCalledWith(
       { type: "response", id: 1, result: { ok: true, value: "official" } },
       expect.any(Function),
@@ -161,14 +166,26 @@ describe("AgentWorkspaceRunner", () => {
       },
       expect.any(Function),
     );
+    expect(child.send).toHaveBeenCalledWith(
+      {
+        type: "response",
+        id: 5,
+        result: {
+          ok: true,
+          value: [{ family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] }],
+        },
+      },
+      expect.any(Function),
+    );
     expect(print_host).not.toHaveBeenCalled();
+    expect(fonts_host).toHaveBeenCalledOnce();
 
     child.emit("message", { type: "cancel", id: 4 });
     expect(pending_sig?.aborted).toBe(true);
     finish_pending("mirror");
     child.emit("close", 0);
     await result;
-    expect(child.send).toHaveBeenCalledTimes(4);
+    expect(child.send).toHaveBeenCalledTimes(5);
   });
 
   it("进程退出或监管失败均等待在途宿主请求收尾，运行期与登记期取消经监管器回收", async () => {

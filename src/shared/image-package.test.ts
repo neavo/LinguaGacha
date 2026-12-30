@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { image_fixture } from "../test/image-fixture";
-import { read_image_book } from "./image-package";
+import { read_image_book, read_image_text_style } from "./image-package";
 
 it("图片相对路径拒绝越界与大小写冲突", () => {
   const escaped = image_fixture(["p1"]);
@@ -46,11 +46,14 @@ it.each(["box", "patch"] as const)("拒绝超出页面的 %s", (kind) => {
   expect(() => read_image_book(book, records)).toThrow("Image region bounds exceed page");
 });
 
-it("图片包保留原稿版式、字号与描边色，拒绝越界参数和未知对齐方式", () => {
+it("图片包保留原稿版式、字体、字重、字号与描边样式，拒绝越界和非法字符", () => {
   const { book, records } = image_fixture(["page"]);
   const region = book.pages[0]!.regions[0]!;
   const layout = {
     direction: "horizontal-tb",
+    font: "Microsoft YaHei",
+    fontWeight: 700,
+    strokeWidth: 0,
     angle: -35.8,
     align: "start",
     lineHeight: 1.65,
@@ -63,6 +66,14 @@ it("图片包保留原稿版式、字号与描边色，拒绝越界参数和未�
   region.angle = 180;
   expect(read_image_book(book, records).pages[0]!.regions[0]!.angle).toBe(180);
   for (const invalid of [
+    { font: "   " },
+    { font: "Arial;color:red" },
+    { font: "Font\nName" },
+    { fontWeight: 50 },
+    { fontWeight: 950 },
+    { fontWeight: 450.5 },
+    { strokeWidth: -0.5 },
+    { strokeWidth: 31 },
     { angle: -180 },
     { angle: 181 },
     { align: "left" },
@@ -78,4 +89,15 @@ it("图片包保留原稿版式、字号与描边色，拒绝越界参数和未�
       "Invalid image state",
     );
   }
+  expect(
+    read_image_text_style({
+      font: "KaiTi",
+      fontWeight: 700,
+      fontSize: 24,
+      textColor: [10, 20, 30],
+      strokeColor: null,
+      strokeWidth: 2.5,
+    }),
+  ).toMatchObject({ font: "KaiTi", strokeColor: null, strokeWidth: 2.5 });
+  expect(() => read_image_text_style({ unknown: true })).toThrow("Invalid image text style");
 });
