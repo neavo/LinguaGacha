@@ -379,10 +379,12 @@ def _layout(session, data):
 
 
 def _mask(session, data):
-    """分割模型接收 RGB 与提示掩码四通道，输出消字、字芯与实色描边三通道概率图。"""
-    mask = session.run(None, {session.get_inputs()[0].name: data})[0]
+    """分割模型接收 RGB 与提示掩码四通道，同步输出三通道笔画概率图与区域方向倾角。"""
+    mask, orient = session.run(["mask", "orient"], {"input": data})
     _check(mask, (1, 3, *data.shape[2:]), probability=True)
-    return mask
+    _check(orient, (1, 3))  # 校验 [is_vertical, sin_theta, cos_theta] 均为有限值。
+    _check(orient[:, :1], (1, 1), probability=True)  # 仅 ch0 (is_vertical) 为概率。
+    return mask, orient
 
 
 def _inpaint(session, data):

@@ -1,4 +1,4 @@
-"""二值掩码原语、背景形态分析、纯色平滑填充与基于三通道 LGTextMask 的文字样式取色。
+"""二值掩码原语、背景形态分析、纯色平滑填充与基于 LGTextMask 的文字样式取色。
 
 像素数组使用 OpenCV 通道序（3 通道 BGR 或 4 通道 BGRA），返回的文字与描边主色为 3 通道 RGB。
 """
@@ -54,7 +54,7 @@ CONTEXT_BORDER = math.ceil(
     0.5 + TRANSITION_WIDTH
 )  # 调用方裁窗预留的边界像素，确保边缘距离场准确。
 
-# 基于三通道 LGTextMask 概率图的文字主色与描边色提取常量。
+# 基于 LGTextMask 概率图的文字主色与描边色提取常量。
 CORE_HIGH_PROB, CORE_MAIN_PROB, CORE_LOW_PROB = (
     0.72,
     0.55,
@@ -572,7 +572,7 @@ def sample_text_style(
     opaque_only=False,
     solid_bg=False,
 ):
-    """由三通道 `LGTextMask` 的字芯与描边概率图直接提取 `(textColor, strokeColor)`。"""
+    """由 `LGTextMask` 的字芯与描边概率图直接提取 `(textColor, strokeColor)`。"""
     src_bgr = original[:, :, :3]
     valid = None if region is None else (region > 0)  # 可选采样范围掩码，缺省覆盖整窗。
     if original.shape[2] == 4:
@@ -604,10 +604,13 @@ def sample_text_style(
                 core_bgr, bin_size=TEXT_CORE_BIN, distance=TEXT_CORE_DISTANCE
             )
         )
+        # 独立 Sigmoid 头下描边与字芯互斥采样，防交界重叠混色或虚增描边面积。
+        not_core = core_prob < CORE_MAIN_PROB
+        stroke_mask = not_core if sample_mask is None else (sample_mask & not_core)
         stroke_bgr, stroke_count = _select_layer_bgr(
             src_bgr,
             stroke_prob,
-            sample_mask,
+            stroke_mask,
             high_th=STROKE_HIGH_PROB,
             main_th=STROKE_MAIN_PROB,
             low_th=None,
