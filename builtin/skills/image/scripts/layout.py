@@ -8,47 +8,29 @@ import cv2
 import fill
 import numpy as np
 
-# 分割、取色与版式测量共用 `fill.CORE_MAIN_PROB`，淡字仅在方向判断时降低门槛。
-CORE_FALLBACK_PROB = 0.42  # 极细淡字芯不足时的回退门槛。
+# 分割、取色与版式测量共用 `fill.CORE_MAIN_PROB` 与低档回退 `fill.CORE_LOW_PROB`。
 CORE_ALIGN_PROB = 0.45  # 换行轴行带投影切分（原字号、左对齐与行段距）门槛。
 GLYPH_MIN_AREA = 4  # 有效字块连通域最小像素面积。
 GLYPH_MIN_RATIO = 0.08  # 有效字块相对最大连通域的面积占比下限（排噪与标点）。
 SOURCE_FONT_SIZE_MIN = 4  # 输出原文字号估计值的下限（与绘字最小字号规则一致）。
-SOURCE_FONT_SIZE_SCALE = (
-    1.15  # 换行轴主行带墨高到绘字字号的校准倍率（对齐 LGBaseFont 实测墨高比）。
-)
+# 换行轴主行带墨高到绘字字号的校准倍率（对齐 LGBaseFont 实测墨高比）。
+SOURCE_FONT_SIZE_SCALE = 1.15
 
-# 各向异性定向连带横竖排分类参数。
-DIR_MIN_PIXELS = 10  # 像素级方向判断所需的最少字芯像素。
-DIR_SINGLE_LINE_RATIO = 1.85  # 跨轴宽度不超该倍数且显长时直接判单行/单列。
-DIR_SINGLE_ASPECT = 1.25  # 单行/单列直接判定的最小长宽比。
-DIR_CLOSE_SCALE = (
-    0.50  # 沿阅读轴焊合字距的核长比例：覆盖紧邻字距同时避免跨列/跨行误焊。
-)
-DIR_BAND_MIN_AREA = 12.0  # 参与条带伸长率统计的最小连通块面积。
-DIR_BLOB_MAX_CROSS = 2.0  # 条带中位厚度超过字号此倍数时施加胖块惩罚。
-DIR_VALLEY_WEIGHT = 1.5  # 投影空谷分离度评分权重。
-DIR_CONFIDENT_MARGIN = 0.18  # 纵横分差达此值才视为高置信结果。
-DIR_SINGLE_LINE_MARGIN = 9.0  # 明确单行/单列多字区的高置信分差。
-DIR_SHORT_WORD_CHARS = 3  # 实质字数不超过此值时不具备稳定排列方向，不参与高置信投票。
-DIR_SHORT_SPAN_RATIO = 2.5  # 无文本时以字芯跨度相对字号的倍数判别极短文本。
-DIR_FALLBACK_RATIO = 1.30  # 像素不足时凭框形判竖排的高宽比下限。
-DIR_TIE_BUBBLE_RATIO = 1.15  # 低置信气泡凭泡形打破平局的高宽比门槛。
-WORD_CHAR_RE = re.compile(
-    r"\w", re.UNICODE
-)  # 统计文本中的实质字符（字母、汉字、假名、数字）。
+# 方向与显著倾角门控参数（消费 LGTextMask orient 头，过滤空字芯、短文本与正立微偏）。
+DIR_MIN_PIXELS = 10  # 信任模型方向与倾角所需的最少字芯像素数。
+ORIENT_CONFIDENT_PROB = 0.75  # 高置信方向最低单向概率（竖排 >= 0.75 或横排 <= 0.25）。
+# 实质字数不超过此值时缺乏稳定排列轴，禁自动倾角并交由框形或同页共识裁决。
+DIR_SHORT_WORD_CHARS = 3
+DIR_SHORT_SPAN_RATIO = 2.5  # 字芯外接跨度相对字号不足该倍数时按短文本处理。
+DIR_BOX_RATIO = 1.15  # 缺排列轴时凭框形倾向竖排或横排的长短边比门槛。
+WORD_CHAR_RE = re.compile(r"\w", re.UNICODE)  # 匹配实质字符（字母、汉字、假名、数字）。
 
-# 显著倾斜角度自动检测与定向文本框矫正参数（优先避免将正立文本判斜）。
-ANGLE_MAX_DEG = 40.0  # 自动扫角上限（避开 45° 正交边界翻转）。
-ANGLE_DEADZONE_DEG = 10.0  # 小于该倾角归零，避免扫图与手写微斜扰动普通正立排版。
-ANGLE_MIN_PIXELS = 40  # 参与扫角的最少字芯像素数。
-ANGLE_MAX_SAMPLES = 4000  # 扫角抽样的目标点数，按整数步长等距取点。
-ANGLE_MIN_SPAN = 32  # 参与扫角的最短外接长边（像素）。
-ANGLE_MIN_ASPECT = 2.0  # 单行文本触发自动倾角所需的旋正长宽比下限。
-ANGLE_SINGLE_BAND_RATIO = 1.9  # 旋正后换行轴跨度不超字号此倍数视为单行。
-ANGLE_MIN_GAIN_SINGLE = 1.22  # 单行相对 0° 集中度的最小增益倍率。
-ANGLE_MIN_GAIN_MULTI = 1.25  # 多行相对 0° 集中度的最小增益倍率。
-ANGLE_MIN_ORTH_RATIO = 1.10  # 主峰相对正交角（±90°）集中度的最小倍率。
+# 小于死区归零滤除手写微歪与行长参差微偏；上限对齐模型 ±45° 训练域拦截极端离群值。
+ANGLE_DEADZONE_DEG = 8.0
+ANGLE_MAX_DEG = 50.0
+ANGLE_MIN_SPAN = 32  # 启用倾斜排版所需的最短字芯外接长边（像素），拦截极小像素 UI 误倾。
+
+# 无框定向紧缩框留白参数。
 OBBOX_EM_PAD_RATIO = 0.10  # 无框紧缩框承接 em-square 相对墨高差值的单侧留白比例。
 OBBOX_ROTATION_PAD = 0.5  # 倾斜旋正距离场采样扣减的对称补偿像素。
 OBBOX_STROKE_RATIO = 0.16  # 与 src/shared/image-text.ts 共用的绘字描边比例。
@@ -137,188 +119,54 @@ def glyph_size(stats):
     return float(np.percentile(sizes, 80))
 
 
-def _band_metrics(band_img, char_sz, *, vertical):
-    """计算定向闭运算连带后的加权伸长率（带胖块惩罚）与跨轴空谷占比。"""
-    count, _, stats, _ = cv2.connectedComponentsWithStats(band_img)
-    if count <= 1:
-        return 0.0, 0.0
-    areas = stats[1:, cv2.CC_STAT_AREA].astype(np.float64)
-    widths = stats[1:, cv2.CC_STAT_WIDTH].astype(np.float64)
-    heights = stats[1:, cv2.CC_STAT_HEIGHT].astype(np.float64)
-    keep = areas >= max(DIR_BAND_MIN_AREA, float(areas.max()) * GLYPH_MIN_RATIO)
-    areas, widths, heights = areas[keep], widths[keep], heights[keep]
-    if not len(areas):
-        return 0.0, 0.0
-    elong = (
-        (heights / np.maximum(1.0, widths))
-        if vertical
-        else (widths / np.maximum(1.0, heights))
-    )
-    weighted_elong = float(np.sum(elong * areas) / np.sum(areas))
-    proj = (band_img > 0).sum(axis=0 if vertical else 1).astype(np.float64)
-    valley = float(np.mean(proj <= max(1.0, float(proj.max()) * 0.05)))
-    med_cross = float(np.median(widths if vertical else heights))
-    limit = char_sz * DIR_BLOB_MAX_CROSS
-    penalty = 1.0 if med_cross <= limit else limit / med_cross
-    return weighted_elong * penalty, valley
-
-
-def _estimate_direction(core_prob, binary, char_sz, box_wh, kind, *, short_text=False):
-    """字芯稀疏时放宽方向判断，字号和倾角仍以原置信度为准；返回 `(方向, 高置信, 分差)`。"""
-    if cv2.countNonZero(binary) < DIR_MIN_PIXELS:
-        binary = (core_prob >= CORE_FALLBACK_PROB).astype(np.uint8)
-        if cv2.countNonZero(binary) < DIR_MIN_PIXELS:
-            bw, bh = box_wh
-            vertical = bh > bw * DIR_FALLBACK_RATIO
-            return ("vertical-rl" if vertical else "horizontal-tb"), False, 0.0
-
-    x, y, tw, th = cv2.boundingRect(binary)
-    sub = binary[y : y + th, x : x + tw]
-    char_sz = char_sz or float(min(tw, th))
-    if not short_text and max(tw, th) < char_sz * DIR_SHORT_SPAN_RATIO:
-        short_text = True
-
-    # 明确单列或单行直接判定；极短文本仍置低置信，避免单字偏旁污染同页投票。
-    if tw <= char_sz * DIR_SINGLE_LINE_RATIO and th > tw * DIR_SINGLE_ASPECT:
-        return (
-            "vertical-rl",
-            not short_text,
-            0.0 if short_text else DIR_SINGLE_LINE_MARGIN,
-        )
-    if th <= char_sz * DIR_SINGLE_LINE_RATIO and tw > th * DIR_SINGLE_ASPECT:
-        return (
-            "horizontal-tb",
-            not short_text,
-            0.0 if short_text else DIR_SINGLE_LINE_MARGIN,
-        )
-
-    # 跨轴严格锁 1px，避免日漫竖排振假名与主列横向焊死。
-    k_long = max(3, round(char_sz * DIR_CLOSE_SCALE) | 1)
-    v_band = cv2.morphologyEx(sub, cv2.MORPH_CLOSE, np.ones((k_long, 1), np.uint8))
-    h_band = cv2.morphologyEx(sub, cv2.MORPH_CLOSE, np.ones((1, k_long), np.uint8))
-
-    v_elong, v_val = _band_metrics(v_band, char_sz, vertical=True)
-    h_elong, h_val = _band_metrics(h_band, char_sz, vertical=False)
-    v_score = math.log1p(v_elong) + DIR_VALLEY_WEIGHT * v_val
-    h_score = math.log1p(h_elong) + DIR_VALLEY_WEIGHT * h_val
-    margin = abs(v_score - h_score)
-    if not short_text and margin >= DIR_CONFIDENT_MARGIN:
-        return ("vertical-rl" if v_score > h_score else "horizontal-tb"), True, margin
-
-    bw, bh = box_wh
-    if kind == "bubble":
-        if bh > bw * DIR_TIE_BUBBLE_RATIO:
-            return "vertical-rl", False, margin
-        if bw > bh * DIR_TIE_BUBBLE_RATIO:
-            return "horizontal-tb", False, margin
-    return ("vertical-rl" if th >= tw else "horizontal-tb"), False, margin
-
-
 @dataclass(slots=True)
 class TextMetrics:
-    """一次连通域分析的结果，供同页气泡方向投票、自动扫角与无框紧缩框共用。"""
+    """单次区域版式裁决结果，供同页气泡共识与后续原字号、紧缩框计算使用。"""
 
-    direction: str  # 测得的书写方向（horizontal-tb 或 vertical-rl）。
-    confident: bool  # 只有方向明确的多字气泡才能参与同页投票。
-    direction_margin: float  # 纵横排分差，供同页强共识覆盖边缘弱误判。
-    char_size: float | None  # 方向与扫角阶段使用的字芯连通域粗尺度。
-    points: (
-        tuple[np.ndarray, np.ndarray] | None
-    )  # 有效字芯的局部坐标（仅过滤小于最小面积的离散噪点），紧缩框和扫角共用。
+    direction: str  # 书写方向（`horizontal-tb` 或 `vertical-rl`）。
+    confident: bool  # 具备稳定排列轴的高置信结果（参与气泡投票且不被共识覆盖）。
+    angle: float  # 过滤短文本与死区后的顺时针倾角（度，0.0 表示正立）。
 
 
-def measure(core, box_wh, kind, *, text=""):
-    """只分析本区字芯；不把整窗标签图带到下一阶段。"""
-    binary = (core >= fill.CORE_MAIN_PROB).astype(np.uint8)
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(binary)
-    stats = stats[1:]  # 去掉背景标签。
-    size = glyph_size(stats)
-    short_text = bool(text) and len(WORD_CHAR_RE.findall(text)) <= DIR_SHORT_WORD_CHARS
-    direction, confident, margin = _estimate_direction(
-        core, binary, size, box_wh, kind, short_text=short_text
-    )
-    points = None
-    if len(stats):
-        keep = stats[:, cv2.CC_STAT_AREA] >= GLYPH_MIN_AREA
-        ys, xs = np.nonzero(np.r_[False, keep][labels])
-        if len(xs):
-            points = xs, ys
-    return TextMetrics(
-        direction,
-        confident,
-        margin,
-        size,
-        points,
-    )
+def measure(core, box_wh, *, is_vertical, raw_angle, text=""):
+    """结合本区字芯尺度与 LGTextMask 方向头输出，裁决方向、置信度与有效倾角。"""
+    bw, bh = box_wh
+    binary = (core >= fill.CORE_MAIN_PROB).astype(np.uint8)  # 主档字芯二值图。
+    if cv2.countNonZero(binary) < DIR_MIN_PIXELS:
+        # 极细淡字回退至低档字芯门槛；仍不足时模型方向不可信，直接按框形兜底。
+        binary = (core >= fill.CORE_LOW_PROB).astype(np.uint8)
+        if cv2.countNonZero(binary) < DIR_MIN_PIXELS:
+            direction = "vertical-rl" if bh > bw * DIR_BOX_RATIO else "horizontal-tb"
+            return TextMetrics(direction, False, 0.0)
 
+    _, _, stats, _ = cv2.connectedComponentsWithStats(binary)
+    _, _, tw, th = cv2.boundingRect(binary)  # 有效字芯的紧凑外接宽高。
+    ref_size = glyph_size(stats[1:]) or float(min(tw, th))  # 参考字芯主尺度（像素）。
+    # 1~3 字或外接跨度过短时缺乏稳定排列基线，禁自动旋转并交由框形与同页共识裁决。
+    short_text = (
+        bool(text) and len(WORD_CHAR_RE.findall(text)) <= DIR_SHORT_WORD_CHARS
+    ) or max(tw, th) < ref_size * DIR_SHORT_SPAN_RATIO
 
-def estimate_angle(metrics):
-    """沿换行轴粗扫、精扫字芯投影集中度，仅保留相对正立与正交方向均有显著增益的角度。"""
-    if (
-        metrics.points is None
-        or metrics.char_size is None
-        or len(metrics.points[0]) < ANGLE_MIN_PIXELS
-    ):
-        return 0.0
-    xs, ys = metrics.points
-    char_sz = metrics.char_size
-    if len(ys) > ANGLE_MAX_SAMPLES:
-        step = len(ys) // ANGLE_MAX_SAMPLES
-        xs, ys = xs[::step], ys[::step]
-    dx = xs.astype(np.float64) - float(xs.mean())
-    dy = ys.astype(np.float64) - float(ys.mean())
-    if (
-        max(float(dx.max() - dx.min() + 1), float(dy.max() - dy.min() + 1))
-        < ANGLE_MIN_SPAN
-    ):
-        return 0.0
+    model_dir = "vertical-rl" if is_vertical >= 0.5 else "horizontal-tb"  # 模型原始方向预测。
+    if short_text:
+        if bh > bw * DIR_BOX_RATIO:
+            direction = "vertical-rl"
+        elif bw > bh * DIR_BOX_RATIO:
+            direction = "horizontal-tb"
+        else:
+            direction = model_dir
+        return TextMetrics(direction, False, 0.0)
 
-    bin_w = max(1.5, min(6.0, char_sz * 0.20))
-    vertical = metrics.direction == "vertical-rl"
-    inv_n2 = 1.0 / (len(dx) ** 2)
-
-    def score_angle(deg, *, orth=False):
-        """将点集逆时针旋正 `-deg`（对应顺时针倾角 `deg`），衡量换行轴投影集中度。"""
-        rad = math.radians(deg)
-        c, s = math.cos(rad), math.sin(rad)
-        u = c * dx + s * dy
-        v = -s * dx + c * dy
-        proj, read = (u, v) if vertical != orth else (v, u)
-        bins = np.floor((proj - float(proj.min())) / bin_w).astype(np.int32)
-        counts = np.bincount(bins)
-        conc = float(np.sum(counts.astype(np.float64) ** 2)) * inv_n2
-        return (
-            conc,
-            float(read.max() - read.min() + 1),
-            float(proj.max() - proj.min() + 1),
+    confident = max(is_vertical, 1.0 - is_vertical) >= ORIENT_CONFIDENT_PROB  # 单向概率达标才参与投票。
+    angle = (
+        round(raw_angle, 1)
+        if (
+            max(tw, th) >= ANGLE_MIN_SPAN
+            and ANGLE_DEADZONE_DEG <= abs(raw_angle) <= ANGLE_MAX_DEG
         )
-
-    coarse = range(-int(ANGLE_MAX_DEG), int(ANGLE_MAX_DEG) + 1, 2)
-    best_coarse = max(coarse, key=lambda deg: score_angle(deg)[0])
-    fine = [
-        best_coarse + k * 0.5
-        for k in range(-4, 5)
-        if abs(best_coarse + k * 0.5) <= ANGLE_MAX_DEG
-    ]
-    best_deg, best_conc, best_read, best_proj = float(best_coarse), -1.0, 0.0, 0.0
-    for deg in fine:
-        conc, read_span, proj_span = score_angle(deg)
-        if conc > best_conc:
-            best_deg, best_conc, best_read, best_proj = deg, conc, read_span, proj_span
-
-    if abs(best_deg) < ANGLE_DEADZONE_DEG:
-        return 0.0
-    single_line = best_proj <= char_sz * ANGLE_SINGLE_BAND_RATIO
-    if single_line and best_read / max(1.0, best_proj) < ANGLE_MIN_ASPECT:
-        return 0.0
-    zero_conc = score_angle(0.0)[0]
-    min_gain = ANGLE_MIN_GAIN_SINGLE if single_line else ANGLE_MIN_GAIN_MULTI
-    if best_conc < zero_conc * min_gain:
-        return 0.0
-    orth_conc = score_angle(best_deg, orth=True)[0]
-    if best_conc < orth_conc * ANGLE_MIN_ORTH_RATIO:
-        return 0.0
-    return round(best_deg, 1)
+        else 0.0
+    )
+    return TextMetrics(model_dir, confident, angle)
 
 
 def _block_pad(ref_font_size, angle):
@@ -334,37 +182,51 @@ def _block_pad(ref_font_size, angle):
     )
 
 
-def oriented_block_mask(metrics, angle, origin, page_shape, *, font_size=None):
+def oriented_block_mask(core, angle, origin, page_shape, *, font_size=None):
     """按倾角将无框字芯包围盒紧缩并对称预留像素门禁留白（`angle == 0` 退化为正立紧缩框）。"""
-    ref_size = (
-        font_size if font_size is not None else metrics.char_size
-    )  # 优先用实测原字号，缺失时回退连通域粗尺度。
-    if metrics.points is None or ref_size is None:
+    binary = (core >= fill.CORE_MAIN_PROB).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(binary)
+    stats = stats[1:]  # 去掉背景标签。
+    if not len(stats):
         return None
-    xs, ys = metrics.points
+    keep = stats[:, cv2.CC_STAT_AREA] >= GLYPH_MIN_AREA  # 滤除离散小噪点连通域。
+    if not keep.any():
+        return None
+    # 优先用实测原字号计算门禁留白，缺失时回退字芯连通域粗尺度。
+    ref_size = font_size if font_size is not None else glyph_size(stats)
+    if ref_size is None:
+        return None
+
     ox, oy = origin
     page_h, page_w = page_shape
-    pad = _block_pad(float(ref_size), angle)
+    pad = _block_pad(float(ref_size), angle)  # 无框紧缩框四周安全留白（像素）。
 
-    # 正立无框直接求轴对齐紧缩框，跳过旋转三角变换与凸多边形填充；邻区避让由下游 writable 护栏统一负责。
+    # 正立无框直接由有效连通域统计求外接框，免分配像素坐标并跳过旋转凸包；邻区避让交由下游 writable 护栏。
     if angle == 0.0:
-        bx0 = max(0, math.floor(ox + float(xs.min()) - pad))
-        by0 = max(0, math.floor(oy + float(ys.min()) - pad))
-        bx1 = min(page_w, math.ceil(ox + float(xs.max()) + 1.0 + pad))
-        by1 = min(page_h, math.ceil(oy + float(ys.max()) + 1.0 + pad))
+        kept = stats[keep]
+        x0 = float(kept[:, cv2.CC_STAT_LEFT].min())
+        y0 = float(kept[:, cv2.CC_STAT_TOP].min())
+        x1 = float((kept[:, cv2.CC_STAT_LEFT] + kept[:, cv2.CC_STAT_WIDTH]).max())
+        y1 = float((kept[:, cv2.CC_STAT_TOP] + kept[:, cv2.CC_STAT_HEIGHT]).max())
+        bx0 = max(0, math.floor(ox + x0 - pad))
+        by0 = max(0, math.floor(oy + y0 - pad))
+        bx1 = min(page_w, math.ceil(ox + x1 + pad))
+        by1 = min(page_h, math.ceil(oy + y1 + pad))
         if bx1 <= bx0 or by1 <= by0:
             return None
         return [bx0, by0, bx1 - bx0, by1 - by0], np.full(
             (by1 - by0, bx1 - bx0), 255, np.uint8
         )
 
+    # 仅倾斜无框提取有效字芯点集，旋正求定向包围盒并填成凸多边形掩码。
+    ys, xs = np.nonzero(np.r_[False, keep][labels])
     cx, cy = float(xs.mean()), float(ys.mean())
     dx = xs.astype(np.float64) - cx
     dy = ys.astype(np.float64) - cy
     rad = math.radians(angle)
     c, s = math.cos(rad), math.sin(rad)
-    u = c * dx + s * dy
-    v = -s * dx + c * dy
+    u = c * dx + s * dy  # 旋正后水平轴坐标。
+    v = -s * dx + c * dy  # 旋正后垂直轴坐标。
     u0, u1 = float(u.min()) - pad, float(u.max()) + pad
     v0, v1 = float(v.min()) - pad, float(v.max()) + pad
 
@@ -374,7 +236,7 @@ def oriented_block_mask(metrics, angle, origin, page_shape, *, font_size=None):
             for cu, cv in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
         ],
         dtype=np.float64,
-    )
+    )  # 定向紧缩框四角在整页坐标系下的浮点位置。
     bx0 = max(0, math.floor(corners[:, 0].min()))
     by0 = max(0, math.floor(corners[:, 1].min()))
     bx1 = min(page_w, math.ceil(corners[:, 0].max()))

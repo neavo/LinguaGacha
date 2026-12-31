@@ -53,7 +53,6 @@ BUBBLE_FENCE_MIN, BUBBLE_FENCE_MAX = (
 PAGE_DIR_MIN_BUBBLES = 3  # 计算同页气泡主导方向所需的最少高置信气泡数。
 PAGE_DIR_UNANIMOUS_MIN = 2  # 少量气泡页全票一致时允许触发同页方向共识的最少气泡数。
 PAGE_DIR_MAJOR_RATIO = 0.75  # 同页气泡方向共识所需的单向占比下限。
-PAGE_DIR_OVERRIDE_MARGIN = 0.55  # 同页强共识覆盖反向边缘气泡的最大像素分差上限。
 STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
 SOLID_BLOCK_DILATE_RADIUS = 1  # 纯色无框笔画外扩像素，覆盖细字抗锯齿与 JPEG 振铃灰边。
 EDIT_RING_RADIUS = 6  # 采样无框或手工选区外环背景的半径（像素）。
@@ -847,14 +846,15 @@ def _valid_core(seg, owners, index):
 
 
 def _measure_page(active, segments, owners, selected):
-    """排除其他区域的笔画，同页气泡形成强共识时统一覆盖低置信与弱对抗气泡。"""
-    measurements = []
-    votes = []
+    """排除其他区域的笔画，同页气泡形成强共识时统一接管短文本与低置信气泡。"""
+    measurements = []  # 与 active 一一对应的单区版式裁决结果。
+    votes = []  # 本页高置信气泡投出的主导书写方向票池。
     for index, (candidate, seg) in enumerate(zip(active, segments, strict=True), 1):
         metrics = layout.measure(
             _valid_core(seg, owners, index),
             candidate["area"][2:],
-            candidate["kind"],
+            is_vertical=seg.is_vertical,
+            raw_angle=seg.angle,
             text=selected[candidate["regionId"]],
         )
         measurements.append(metrics)
@@ -870,12 +870,10 @@ def _measure_page(active, segments, owners, selected):
     elif len(votes) == PAGE_DIR_UNANIMOUS_MIN and votes[0] == votes[1]:
         majority = votes[0]
 
+    # 高置信气泡保留自身方向以支持混排，共识仅接管短文本与低置信气泡。
     if majority is not None:
         for candidate, metrics in zip(active, measurements, strict=True):
-            if candidate["kind"] == "bubble" and (
-                not metrics.confident
-                or metrics.direction_margin < PAGE_DIR_OVERRIDE_MARGIN
-            ):
+            if candidate["kind"] == "bubble" and not metrics.confident:
                 metrics.direction = majority
     return measurements
 
@@ -966,7 +964,7 @@ def _render_repair(plan, image, inference, matte_bg, context, bubble_filled, run
 
 
 def _prepare_page(page, selected, *, root, output, args, runtime):
-    """全选中区前置像素级内腔精修与 LGTextMask-20261229，统一驱动版式、消字与取色。"""
+    """全选中区前置像素级内腔精修与 LGTextMask 分割，统一驱动版式、消字与取色。"""
     page_id = page["pageId"]
     panels = page.pop("panels", [])
     candidates = page.pop("candidates")
@@ -1005,7 +1003,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
 
         sw = seg.window
         direction = metrics.direction
-        angle = layout.estimate_angle(metrics)
+        angle = metrics.angle
         valid_core = _valid_core(seg, owners, index)
         source_font_size = layout.estimate_source_font_size(
             valid_core, direction, angle
@@ -1024,7 +1022,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         else:
             geom = None
             tight = layout.oriented_block_mask(
-                metrics,
+                valid_core,
                 angle,
                 (sw[1].start, sw[0].start),
                 shape,
@@ -1169,7 +1167,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         _plan_erase(plan, image, layout_mask, erase_in_win, protected)
         plans[rid] = plan
 
-    # 开始修复前释放各区的概率图、围栏掩码和字芯点集，避免与 LaMa 的内存峰值叠加。
+    # 开始修复前释放各区的概率图和围栏掩码，避免与 LaMa 的内存峰值叠加。
     del segments, measurements, geoms, seg, metrics
     # 背景分析完成后复用占位图为 LaMa 遮挡图，并汇总气泡填色区以消除连体切口接缝。
     bubble_filled = np.zeros(shape, np.uint8)
@@ -1535,14 +1533,15 @@ def _erase_region_mask(
 def _sample_manual_text(
     original, inference, local_mask, origin, bg, direction, angle, runtime, *, sample_style
 ):
-    """为手工新建区域以局部多边形驱动三通道 LGTextMask，按需提取字色描边并估算原稿字号。"""
-    # 仅消费字芯与描边通道，关闭大字膨胀以跳过无用的消字连通域统计。
+    """为手工新建区域以局部多边形驱动 LGTextMask，按需提取字色描边并估算原稿字号。"""
+    # 仅消费字芯与描边通道，关闭大字膨胀与方向重采样以跳过无用连通域统计。
     segmented = repair.text_mask(
         inference,
         local_mask,
         origin,
         lambda tensor: runtime.submit("text_mask", tensor).result(),
         large_dilate=False,
+        read_orient=False,
     )
     text_color = stroke_color = None
     if sample_style:

@@ -89,10 +89,10 @@ export const IMAGE_RESOURCES = Object.freeze({
     ],
   },
   text_mask: {
-    file: "lg_text_mask_20261229/model.onnx",
+    file: "lg_text_mask_20270101/model.onnx",
     urls: [
-      "https://modelscope.cn/models/neavo7/LGTextMask-20261229/resolve/master/onnx/model.onnx",
-      "https://huggingface.co/neavo/LGTextMask-20261229/resolve/main/onnx/model.onnx",
+      "https://modelscope.cn/models/neavo7/LGTextMask-20270101/resolve/master/onnx/model.onnx",
+      "https://huggingface.co/neavo/LGTextMask-20270101/resolve/main/onnx/model.onnx",
     ],
   },
   inpaint: {
