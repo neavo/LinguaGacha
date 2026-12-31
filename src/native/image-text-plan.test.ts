@@ -207,7 +207,7 @@ it("竖排标点映射与行首禁则、纯数字方向、显式空行与固定�
   ).toBeUndefined();
 });
 
-it("凹口气泡避开居中空洞，无框薄条与矩形旁白框字号高于椭圆气泡", () => {
+it("凹口气泡避开居中空洞，无框薄条字号高于同尺寸气泡", () => {
   const notched = plan(
     "horizontal-tb",
     "避开空洞",
@@ -230,11 +230,6 @@ it("凹口气泡避开居中空洞，无框薄条与矩形旁白框字号高于�
     kind: "block",
   })!;
   expect(block.fontSize).toBeGreaterThan(bubble.fontSize);
-
-  const caption = "全国进入高度戒备，袭击的幕后主使仍不明朗。";
-  expect(plan("horizontal-tb", caption, 200, 68, rect_distance(200, 68))!.fontSize).toBeGreaterThan(
-    plan("horizontal-tb", caption, 226, 77, ellipse_distance(226, 77))!.fontSize,
-  );
 });
 
 it("斜长条启用旋转后字号显著提升，竖排斜框转英文横排仍沿用原角度", () => {
@@ -465,12 +460,12 @@ it("气泡与无框共用原稿字号软锚定：空容器自动刹停、锁定�
   const blockAnchored = plan(...args, { kind: "block", sourceFontSize: 24 })!.fontSize;
   const bubbleAnchored = plan(...args, { kind: "bubble", sourceFontSize: 24 })!.fontSize;
 
-  // 空容器下气泡与无框均受统一软锚定收敛在原字号 ~1.25x 附近，不再吹成巨字。
+  // 空容器下气泡与无框均受统一软锚定收敛在原字号 ~1.15x 附近，不再吹成巨字。
   expect(blockAnchored).toBeGreaterThanOrEqual(24);
-  expect(blockAnchored).toBeLessThanOrEqual(32);
+  expect(blockAnchored).toBeLessThanOrEqual(29);
   expect(blockAnchored).toBeLessThan(unanchored);
   expect(bubbleAnchored).toBeGreaterThanOrEqual(24);
-  expect(bubbleAnchored).toBeLessThanOrEqual(32);
+  expect(bubbleAnchored).toBeLessThanOrEqual(29);
   expect(bubbleAnchored).toBeLessThan(plan(...args, { kind: "bubble" })!.fontSize);
 
   // 显式锁定字号不受软锚定影响。
@@ -483,6 +478,27 @@ it("气泡与无框共用原稿字号软锚定：空容器自动刹停、锁定�
     plan("horizontal-tb", longText, 140, 80, crowded, { kind: "bubble", sourceFontSize: 40 })!
       .fontSize,
   ).toBe(plan("horizontal-tb", longText, 140, 80, crowded, { kind: "bubble" })!.fontSize);
+
+  // 软锚定压住字号且覆盖率偏低时，横泡与竖泡均不靠过度拆行蹭行缝而挤成窄柱或横扁条。
+  const wideHorizontal = plan(
+    "horizontal-tb",
+    "你妈大概在上班，但你爸肯定在你的空间站上。他坐在上面监测你的归来。他已经这样好几个月了。",
+    460,
+    280,
+    ellipse_distance(460, 280),
+    { kind: "bubble", sourceFontSize: 25 },
+  )!;
+  expect(wideHorizontal.lines.length).toBeLessThanOrEqual(5);
+
+  const tallVertical = plan(
+    "vertical-rl",
+    "因为拍了各种攒了不少",
+    560,
+    960,
+    ellipse_distance(560, 960),
+    { kind: "bubble", sourceFontSize: 80 },
+  )!;
+  expect(tallVertical.lines.length).toBeLessThanOrEqual(3);
 });
 
 it("解析区域字体安全转义引号并拼内置兜底，关闭描边释放窄框字号空间", () => {

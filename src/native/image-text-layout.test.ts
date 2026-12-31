@@ -56,7 +56,6 @@ it("文字占比仅以容器掩码面积为分母，忽略空洞区域", () => {
 
   const slots = image_text_slots(region, distance);
   expect(slots.coverage(24)).toBeCloseTo(0.4);
-  expect(slots.fillRatio).toBeCloseTo(0.6);
 });
 
 it("无框紧框不叠加气泡内留白，薄条下仍满足像素门禁底线", () => {
@@ -77,7 +76,7 @@ it("无框紧框不叠加气泡内留白，薄条下仍满足像素门禁底线"
         ).toBeGreaterThanOrEqual(margin);
 });
 
-it("旋正距离场收缩斜矩形包围盒、还原占比并保持逆映射保守余量", () => {
+it("旋正距离场收缩斜矩形包围盒并保持逆映射保守余量", () => {
   expect(rotate_distance_field([10, 10], new Float32Array(100), -25)).toBeUndefined();
 
   const w = 224;
@@ -103,12 +102,8 @@ it("旋正距离场收缩斜矩形包围盒、还原占比并保持逆映射保�
   const [rotW, rotH] = rotated.size;
   expect(rotW).toBeGreaterThanOrEqual(halfW * 2);
   expect(rotH).toBeLessThan(h / 2);
-  expect(
-    image_text_slots(
-      { size: rotated.size, direction: "horizontal-tb", kind: "block" },
-      rotated.distance,
-    ).fillRatio,
-  ).toBeGreaterThan(0.85);
+  const positive = rotated.distance.filter((value) => value > 0).length;
+  expect(positive / (rotW * rotH)).toBeGreaterThan(0.85);
 
   // 验证旋正画布上每个正值像素按 transform 逆映回原图解析距离时均满足保守下界。
   const { originX, originY, offsetX, offsetY } = rotated.transform;
@@ -179,4 +174,27 @@ it("关闭描边释放安全行带余量，大描边与外部字体溢墨按需�
   expect(image_text_slots(bubble.region, bubble.distance, 0.2).maximumFontSize).toBeLessThan(
     bubbleDefault,
   );
+});
+
+it("安全腔体跨度自动扣除细尾巴与边距，无安全像素时归零", () => {
+  // 主体 200x120，下方附加宽 10px、长 80px 的细尾巴（距离值 <= 5），不应计入安全腔体高度。
+  const width = 200;
+  const height = 200;
+  const distance = Float32Array.from({ length: width * height }, (_, index) => {
+    const x = index % width;
+    const y = Math.floor(index / width);
+    if (y < 120) return Math.min(x + 1, y + 1, width - x, 120 - y);
+    if (x >= 95 && x < 105) return Math.min(x - 94, 105 - x, height - y);
+    return 0;
+  });
+  const slots = image_text_slots(
+    { size: [width, height], direction: "horizontal-tb", kind: "bubble" },
+    distance,
+  );
+  const extent = slots.safeExtent(24);
+  expect(extent.inline).toBeGreaterThan(160);
+  expect(extent.block).toBeGreaterThan(80);
+  expect(extent.block).toBeLessThan(120);
+  // 留边超过主体最大内切半径（60px）时，不存在安全像素并归零。
+  expect(slots.safeExtent(400)).toEqual({ inline: 0, block: 0 });
 });

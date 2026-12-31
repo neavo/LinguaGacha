@@ -6,6 +6,14 @@ import {
 
 type Span = readonly [start: number, end: number]; // 行内连续可写区间 [start, end)。
 
+/** 单一留边下的安全行区间与主体腔体有效跨度（已自动扣除细尾巴与边距）。 */
+type SafeArea = {
+  rows: Span[][]; // 按换行轴索引的各行连续安全区间。
+  firstValid: number; // 首个存在安全区间的换行方向坐标（全空时为 `block`）。
+  safeInline: number; // 安全腔体沿阅读方向的最大连续跨度（像素）。
+  safeBlock: number; // 安全腔体沿换行方向的有效总跨度（像素）。
+};
+
 const BUBBLE_PADDING_EM = 0.14; // 气泡在打包阶段已内缩外缘，字层外只留克制的阅读留白（单位 em）。
 const BLOCK_PADDING_EM = 0; // 无框区本身是文字紧框，保留描边与像素门禁余量即可，不叠加气泡内留白。
 const ROTATION_DISTANCE_ALLOWANCE = 0.5; // 旋正采样保守余量（像素），兜住凹角插值误差与旋转斜边抗锯齿展宽。
@@ -19,7 +27,7 @@ export type ImageTextTransform = {
   angle: number; // 顺时针旋转角度（度）。
 };
 
-/** 将原图欧氏距离场绕中心反向旋正为紧凑画布，使排版引擎零改动复用并还原真实 fillRatio。 */
+/** 将原图欧氏距离场绕中心反向旋正为紧凑画布，使排版引擎零改动复用。 */
 export function rotate_distance_field(
   size: readonly [number, number],
   distance: Float32Array,
@@ -32,7 +40,7 @@ export function rotate_distance_field(
   const cos = Math.cos(radians);
   const sin = Math.sin(radians);
 
-  // 仅统计有效像素中心旋正后的紧凑包围盒，避免斜框携带大片空白角拉低 fillRatio。
+  // 仅统计有效像素中心旋正后的紧凑包围盒，避免斜框携带大片空白角。
   let minU = Infinity;
   let maxU = -Infinity;
   let minV = Infinity;
@@ -55,8 +63,8 @@ export function rotate_distance_field(
 
   const offsetX = Math.floor(minU - 0.5); // 旋正紧凑画布相对原中心的左偏移。
   const offsetY = Math.floor(minV - 0.5); // 旋正紧凑画布相对原中心的上偏移。
-  const rotWidth = Math.ceil(maxU + 0.5) - offsetX; // 至少存在一个有效像素，差值恒 >= 1。
-  const rotHeight = Math.ceil(maxV + 0.5) - offsetY;
+  const rotWidth = Math.ceil(maxU + 0.5) - offsetX; // 旋正紧凑画布宽（至少含一像素，恒 >= 1）。
+  const rotHeight = Math.ceil(maxV + 0.5) - offsetY; // 旋正紧凑画布高（恒 >= 1）。
   const rotated = new Float32Array(rotWidth * rotHeight); // 旋正并扣除保守余量后的距离场。
 
   /** 越界采样视为区域外（距离 0），供双线性插值安全读邻域。 */
@@ -124,10 +132,10 @@ export function image_text_slots(
   // 将逻辑阅读/换行坐标映射到物理距离场索引，竖排从右向左。
   const at = (u: number, v: number) =>
     distance[vertical ? u * width + width - 1 - v : v * width + u]!;
-  let containerArea = 0;
-  let weight = 0;
-  let x = 0;
-  let y = 0;
+  let containerArea = 0; // 掩码内有效像素总数，用作文字覆盖率分母。
+  let weight = 0; // 按距离平方累计的质心总权重。
+  let x = 0; // 有效像素加权横坐标累计。
+  let y = 0; // 有效像素加权纵坐标累计。
   // 细尾巴的距离值小，对主体中心的影响自然较小。
   for (let i = 0; i < distance.length; i++) {
     const value = distance[i]!;
@@ -138,32 +146,47 @@ export function image_text_slots(
     x += ((i % width) + 0.5) * mass;
     y += (Math.floor(i / width) + 0.5) * mass;
   }
-  const fillRatio = width * height ? containerArea / (width * height) : 0; // 掩码占外接框面积比，区分椭圆气泡与矩形框。
   const inlineCenter = weight ? (vertical ? y : x) / weight : inline / 2; // 掩码主体沿阅读方向的加权重心。
   const blockCenter = weight ? (vertical ? width - x / weight : y / weight) : block / 2; // 掩码主体沿换行方向的加权重心。
 
-  const spansByMargin = new Map<number, Span[][]>(); // 留边取整，多个字号可以复用同一组区间。
-  /** 逐行提取满足留边的连续区间。 */
-  function spans(margin: number): Span[][] {
+  const spansByMargin = new Map<number, SafeArea>(); // 留边取整，多个字号可以复用同一组安全区间与腔体跨度。
+  /** 逐行提取满足留边的连续区间，并同步统计扣除细尾巴后的安全腔体两轴跨度。 */
+  function spans(margin: number): SafeArea {
     const cached = spansByMargin.get(margin);
     if (cached) return cached;
     const rows: Span[][] = [];
+    let firstValid = block; // 首个非空安全行坐标，未命中时保持 `block`。
+    let lastValid = -1; // 末个非空安全行坐标，未命中时保持 `-1`。
+    let safeInline = 0; // 腔体沿阅读方向的最大连续安全跨度。
     for (let v = 0; v < block; v++) {
       const row: Span[] = [];
       for (let u = 0; u < inline;) {
         const start = u;
         while (u < inline && at(u, v) >= margin) u++;
-        if (u > start) row.push([start, u]);
+        if (u > start) {
+          row.push([start, u]);
+          if (u - start > safeInline) safeInline = u - start;
+        }
         u++;
+      }
+      if (row.length > 0) {
+        if (firstValid === block) firstValid = v;
+        lastValid = v;
       }
       rows.push(row);
     }
-    spansByMargin.set(margin, rows);
-    return rows;
+    const area: SafeArea = {
+      rows,
+      firstValid,
+      safeInline,
+      safeBlock: lastValid >= firstValid ? lastValid - firstValid + 1 : 0,
+    };
+    spansByMargin.set(margin, area);
+    return area;
   }
 
   /** 从可写掩码先扣除字层的像素余量，再留出阅读空间。 */
-  function safe_spans(size: number): Span[][] {
+  function safe_spans(size: number): SafeArea {
     return spans(
       Math.ceil(
         image_text_stroke_width(size, region.strokeWidth) / 2 +
@@ -174,11 +197,10 @@ export function image_text_slots(
     );
   }
 
-  /** 查找当前留边下首个非空安全行的换行方向起点。 */
-  function first_valid_block(rows: Span[][]): number {
-    let v = 0;
-    while (v < block && rows[v]!.length === 0) v++;
-    return v;
+  /** 返回指定字号下扣除细尾巴与边距后的安全腔体两轴有效跨度。 */
+  function safeExtent(size: number): { inline: number; block: number } {
+    const { safeInline, safeBlock } = safe_spans(size);
+    return { inline: safeInline, block: safeBlock };
   }
 
   /** 取整条行带都能容纳的区间，优先靠近文字的对齐点。 */
@@ -206,10 +228,10 @@ export function image_text_slots(
 
   /** 构造指定字号的轻量行带探针，供流式逐段排布共享 `safe_spans` 缓存。 */
   function probe(size: number): TextSlotProbe {
-    const rows = safe_spans(size);
+    const { rows, firstValid } = safe_spans(size);
     return {
       block,
-      firstValid: first_valid_block(rows),
+      firstValid,
       bandAt(start: number): TextSlot | undefined {
         if (start < 0 || start + size > block) return undefined;
         return band(rows, size, start);
@@ -225,9 +247,8 @@ export function image_text_slots(
     minimumLines = 1,
     leadingAnchor = false,
   ): IterableIterator<TextSlot[]> {
-    const rows = safe_spans(size);
+    const { rows, firstValid } = safe_spans(size);
     const pitch = size * lineHeight; // 相邻行带起点沿换行方向的步进像素。
-    const firstValid = first_valid_block(rows); // 当前留边下首个存在安全区间的换行方向起点。
     for (let count = Math.max(1, minimumLines); count <= maximumLines; count++) {
       const extent = (count - 1) * pitch + size; // 整组行带沿换行方向占用的总像素跨度。
       const limit = Math.floor(block - extent); // 从这个范围取起点，最后一条行带仍在掩码尺寸内。
@@ -268,5 +289,5 @@ export function image_text_slots(
     return containerArea ? area / containerArea : 0;
   }
 
-  return { maximumFontSize, fillRatio, coverage, stacks, probe };
+  return { maximumFontSize, coverage, safeExtent, stacks, probe };
 }

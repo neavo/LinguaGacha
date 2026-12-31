@@ -8,10 +8,7 @@ import {
   type TextSlotProbe,
 } from "./image-text-layout";
 
-const ELLIPSE_COVERAGE_TARGET = 0.43; // 椭圆类气泡的真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
-const RECT_COVERAGE_TARGET = 0.58; // 矩形旁白框与无框文字区的占比目标，避免按椭圆标准留出大片空边。
-const ELLIPSE_FILL_RATIO = Math.PI / 4; // 理想椭圆占外接框面积比，低于此值维持椭圆目标。
-const RECT_FILL_RATIO = 0.96; // 高矩形度容器界线，达到后采用矩形占比目标。
+const COVERAGE_TARGET = 0.58; // 全区域统一的真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
 const COVERAGE_FLOOR = 1e-6; // 对数覆盖率偏差下限，防止极小占比出现 -Infinity。
 const UNALIGNED_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才放弃首缘严格对齐（竖排顶对齐 / 横排左对齐）。
 const SHORT_LINE_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才允许 CJK 多列出现单字行。
@@ -19,7 +16,8 @@ const BROKEN_WORD_PENALTY = 0.2; // 跨字号择优时避免为微弱字号增�
 const BREAK_WORD_COST = 0.25; // 普通词界换行相对标点/空格断点的轻代价（单位 em²）。
 const BREAK_MID_WORD_COST = 3.0; // 切断词内部的 DP 代价（单位 em²），约等价于容忍约 1.7em 长度差以保全词语。
 const OFFSET_COVERAGE_THRESHOLD = 0.2; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
-const SOURCE_SIZE_INFLATE_WEIGHT = 4.5; // 自动字号超过原稿估算字号时的单侧对数二次锚定权重，空容器平衡点约 1.25x。
+const SOURCE_SIZE_INFLATE_WEIGHT = 7.0; // 自动字号超过原稿估算字号时的单侧对数二次锚定权重，空容器平衡点约 1.15x。
+const SQUEEZE_PENALTY_WEIGHT = 0.35; // 非流式多行过度折行挤窄（换行轴占比超过阅读轴占比）时的单侧对数惩罚权重。
 const PARAGRAPH_GAP_SHRINK = 0.65; // 窄框弹性微缩段距倍率，允许轻度收紧段间呼吸距换取更舒展字号。
 const PARAGRAPH_GAP_SHRINK_PENALTY = 0.05; // 弹性缩段距时的轻微评分偏好，优先维持原图段间留白。
 const RAGGED_STACK_EXTRA_LINES = 2; // 顺排多空行组从首个可行行数起最多多试的富裕行数，剪除无效拉空组合。
@@ -81,7 +79,7 @@ export type MeasuredSegments = Pick<PreparedTextWithSegments, "segments" | "kind
 
 /** 不可再拆分的最小排版单元，携带 em 宽度与段内软换行代价。 */
 type Atom = {
-  text: string;
+  text: string; // 原子可见文本内容。
   width: number; // 单位 em（相对 1px 字号的倍宽）。
   trailingText: string; // 仅同行内保留的可折叠空格，软换行行尾不占宽。
   trailingWidth: number; // 单位 em。
@@ -92,7 +90,7 @@ type Atom = {
 
 /** 由连续非空显式段落组成的扁平文本组及前缀和缓存。 */
 type TextBlock = {
-  atoms: Atom[];
+  atoms: Atom[]; // 组内按阅读顺序排列的原子列表。
   prefixWidth: number[]; // 含 trailingWidth 的前缀和（单位 em），O(1) 求任意行宽。
   prefixWords: number[]; // 实质文字数前缀和，O(1) 判定短列/纯符号列。
   totalWidth: number; // 组内各显式段落含行内空格的总宽（单位 em）。
@@ -107,7 +105,7 @@ type TextEntry = TextBlock | null; // null 表示显式空行，固定占一条�
 type LineStyle = {
   flow: boolean; // 流式顺排：写满前行、留短尾、阅读轴一律贴首缘（横排左对齐或无框竖排）。
   shareStart: boolean; // 多行/列时共享阅读轴起点（流式顺排或竖排气泡齐顶）。
-  cjk: boolean;
+  cjk: boolean; // 正文是否含东亚字符，决定是否施加 CJK 单字行软惩罚。
 };
 
 /** 排版完成后的单行几何与文本结果。 */
@@ -132,7 +130,7 @@ type PlacedText = {
 
 /** 单组或多组排版落位后的行序列与软硬罚分汇总。 */
 type BlockPlan = {
-  lines: PlannedLine[];
+  lines: PlannedLine[]; // 落位后的行序列。
   emptyLines: number; // 多行/列组中不含实质文字的纯符号行数（硬红线）。
   shortLines: number; // CJK 多行/列组中单实质字的行数（可权衡软偏好）。
   brokenWords: number; // 在多字词内部切断的软换行次数。
@@ -254,7 +252,7 @@ function parse_text_entries(prepared: MeasuredSegments): TextEntry[] {
   let pendingWords = 0;
   let hasContent = false; // 当前显式段落是否已出现非空白可见内容。
 
-  // 将尚未粘连的缩进或开括号冲刷为独立原子。
+  /** 将尚未粘连的缩进或开括号冲刷为独立原子。 */
   const flush_pending = () => {
     if (!pendingText) return;
     blockAtoms.push({
@@ -271,7 +269,7 @@ function parse_text_entries(prepared: MeasuredSegments): TextEntry[] {
     pendingWords = 0;
   };
 
-  // 将当前连续非空段落封装为一个文本组并重置组内状态。
+  /** 将当前连续非空段落封装为一个文本组并重置组内状态。 */
   const flush_block = () => {
     if (!blockAtoms.length) return;
     entries.push(build_block(blockAtoms, paragraphId));
@@ -280,7 +278,7 @@ function parse_text_entries(prepared: MeasuredSegments): TextEntry[] {
     paragraphStart = 0;
   };
 
-  // 结束当前显式段落；空段拆开前后文本组并插入空白行带标记。
+  /** 结束当前显式段落；空段拆开前后文本组并插入空白行带标记。 */
   const finish_paragraph = () => {
     if (!hasContent) {
       // 纯空白或空行拆开前后文本组，并占用一条显式空白行带。
@@ -896,16 +894,6 @@ function prepare_unit_text(
   return { segments: prepared.segments, kinds: prepared.kinds, widths };
 }
 
-/** 按容器矩形度在椭圆与矩形目标占比之间平滑插值，无框紧缩矩形自动落入矩形目标。 */
-function resolve_coverage_target(fillRatio: number): number {
-  const ratio = clamp(
-    (fillRatio - ELLIPSE_FILL_RATIO) / (RECT_FILL_RATIO - ELLIPSE_FILL_RATIO),
-    0,
-    1,
-  );
-  return ELLIPSE_COVERAGE_TARGET + ratio * (RECT_COVERAGE_TARGET - ELLIPSE_COVERAGE_TARGET);
-}
-
 /** 单个问叹号用字体自带的居中竖排字形，连续问叹号按纵中横占格。 */
 function format_vertical_marks(run: string, marks: string[]): string {
   const normalized = run.normalize("NFKC"); // 只展开问叹号，避免改写正文中的兼容字符。
@@ -930,9 +918,9 @@ export function plan_image_text(
   fontBleedCache?: Map<string, number>,
 ): PlacedText | undefined {
   const font = resolve_image_text_font(region); // 本区排版与测量使用的规范字体配置。
-  const direction = resolve_direction(region);
+  const direction = resolve_direction(region); // 纯字母竖排回退横排后的最终书写方向。
   const vertical = direction === "vertical-rl";
-  const flow = (!vertical && region.align === "start") || (region.kind === "block" && vertical);
+  const flow = (!vertical && region.align === "start") || (region.kind === "block" && vertical); // 横排左对齐或无框竖排走流式顺排。
   const style: LineStyle = {
     flow,
     shareStart: flow || vertical,
@@ -962,20 +950,19 @@ export function plan_image_text(
     workDistance,
     fontBleedEm,
   );
-  const coverageTarget = resolve_coverage_target(slots.fillRatio); // 按容器矩形度确定的目标填充率。
-  const minimum = region.fontSize ?? RULES.minimumFontSize;
+  const minimum = region.fontSize ?? RULES.minimumFontSize; // 字号搜索下界（锁定字号时与上界相等）。
   if (minimum > slots.maximumFontSize) return undefined;
   const marks: string[] = []; // 按阅读顺序保存每个占位符对应的半角符号。
   const layoutText = vertical
     ? region.text
         .replace(VERTICAL_PUNCTUATION_PATTERN, (char) => VERTICAL_PUNCTUATION[char]!)
         .replace(QUESTION_EXCLAMATION_RUN, (run) => format_vertical_marks(run, marks))
-    : region.text;
+    : region.text; // 竖排标点归一化与纵中横占位替换后的待测量文本。
   // 已保存的换行是硬断点，额外的软换行由当前行带宽度与 DP 均衡决定。
   const prepared = measure
     ? measure(layoutText, vertical)
     : prepare_unit_text(layoutText, vertical, font, verticalMetrics);
-  const entries = parse_text_entries(prepared);
+  const entries = parse_text_entries(prepared); // 按显式空行切分出的非空文本组与空行占位序列。
   // 无框顺排多段（纯单 `\n` 分段）走 `O(P)` 线性逐段流式核，按实测行距与段距推进游标。
   const singleBlock = entries.length === 1 ? entries[0] : undefined;
   const blockFlow = region.kind === "block" && style.flow; // 无框顺排：换行轴多行贴首缘、单换行多段走线性流式。
@@ -1006,27 +993,35 @@ export function plan_image_text(
 
   let best:
     | {
-        fontSize: number;
-        lines: PlannedLine[];
-        emptyLines: number;
-        unaligned: boolean;
-        coverage: number;
-        lineCost: number;
-        score: number;
+        fontSize: number; // 当前最优方案选定字号（像素）。
+        lines: PlannedLine[]; // 当前最优落位行序列。
+        emptyLines: number; // 纯符号行数（硬红线优先项）。
+        unaligned: boolean; // 是否被迫放弃首缘严格对齐。
+        coverage: number; // 真实视觉文字面积占容器掩码比例。
+        lineCost: number; // 组内行宽与断点的总代价（单位 em²）。
+        score: number; // 对数覆盖率、软锚定与美学惩罚综合评分（越低越优）。
       }
-    | undefined;
+    | undefined; // 跨字号与行带栈搜索迄今为止的最优方案。
 
   /** 按真实视觉文字面积计算覆盖率与综合评分，并在严格更优时更新 best。 */
   const evaluate_plan = (planned: BlockPlan, size: number, extraPenalty = 0) => {
     if (best && planned.emptyLines > best.emptyLines) return;
     // 真实视觉面积含单行墨盒与相邻非空行实际物理间距重叠段，自然兼顾自定义行距与段间呼吸距。
-    let visualArea = 0;
+    let visualArea = 0; // 全部非空行墨盒与相邻行间重叠区之和（平方像素）。
+    let nonEmptyLines = 0; // 实际包含正文的行数，单行不触发过度折行惩罚。
+    let maxLineWidth = 0; // 文本块沿阅读方向的最大行宽（像素）。
+    let firstBlockStart = Infinity; // 首个非空行沿换行方向的起点坐标。
+    let lastBlockEnd = -Infinity; // 末个非空行沿换行方向的终点坐标。
     let previous: PlannedLine | undefined;
     for (const line of planned.lines) {
       if (line.width <= 0 || !line.text.trim()) {
         previous = undefined;
         continue;
       }
+      nonEmptyLines++;
+      if (line.width > maxLineWidth) maxLineWidth = line.width;
+      if (line.slot.blockStart < firstBlockStart) firstBlockStart = line.slot.blockStart;
+      if (line.slot.blockStart + size > lastBlockEnd) lastBlockEnd = line.slot.blockStart + size;
       visualArea += line.width * size;
       if (previous) {
         const actualGap = Math.max(0, line.slot.blockStart - previous.slot.blockStart - size);
@@ -1047,9 +1042,22 @@ export function plan_image_text(
       size > region.sourceFontSize
         ? SOURCE_SIZE_INFLATE_WEIGHT * Math.log(size / region.sourceFontSize) ** 2
         : 0;
+    // 软锚定压住字号后若覆盖率仍低于目标，避免非流式多行靠多拆行蹭行缝把横泡挤成窄柱或把竖泡挤成扁条。
+    let squeezePenalty = 0;
+    if (nonEmptyLines >= 2 && !style.flow) {
+      const safe = slots.safeExtent(size);
+      if (safe.inline > 0 && safe.block > 0 && maxLineWidth > 0) {
+        const inlineFill = maxLineWidth / safe.inline; // 文本块沿阅读轴占安全腔体的比例。
+        const blockFill = (lastBlockEnd - firstBlockStart) / safe.block; // 文本块沿换行轴占安全腔体的比例。
+        if (blockFill > inlineFill) {
+          squeezePenalty = SQUEEZE_PENALTY_WEIGHT * Math.log(blockFill / inlineFill);
+        }
+      }
+    }
     const score =
-      Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / coverageTarget)) +
+      Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / COVERAGE_TARGET)) +
       inflatePenalty +
+      squeezePenalty +
       block_soft_cost(planned) +
       extraPenalty;
     const scoreDiff = best ? score - best.score : -1;
