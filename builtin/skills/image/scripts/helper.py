@@ -24,7 +24,7 @@ import repair
 
 cv2.setNumThreads(1)  # 页间由线程池并发，关闭 OpenCV 内部多线程避免线程超订。
 
-# LGLayout-20261229 推理与解码参数（类别 0: bubble, 1: block, 2: panel）。
+# LGLayout-20261231 推理与解码参数（类别 0: bubble, 1: block, 2: panel）。
 LAYOUT_MAX_EDGE = 1024  # 长边缩放上限。
 LAYOUT_MIN_LONG = 320  # 极小 UI 图温和上采样目标长边（防特征图过小漏检）。
 LAYOUT_MAX_UPSCALE = 4.0  # 极小图上采样倍率上限。
@@ -39,11 +39,10 @@ MIN_BUBBLE_SHORT_EDGE = (
 MIN_BUBBLE_INNER_RADIUS = (
     3.0  # 内缩后气泡自身最大内切圆半径下限，确保具备真实排字腔体。
 )
-BLOCK_CONTAIN_RATIO = 0.85  # 无框 `block` 嵌套包含去重覆盖率门槛。
-BLOCK_OUTER_COVER_RATIO = 0.70  # 低分外包大框被多个高分子框合围的抑制门槛。
+BLOCK_CONTAIN_RATIO = 0.85  # 判定泡内文字与无框嵌套包含的覆盖率门槛。
 BLOCK_BUBBLE_OVERLAP_RATIO = 0.50  # 低分外包大框跨盖独立气泡时的判定占比下限。
-PANEL_CONTAIN_RATIO = 0.70  # 判定合包分镜包含独立子分镜的覆盖率下限。
-PANEL_DUP_IOU = 0.50  # 判定同一分镜重复检测的交并比下限（保留低 IoU 画中画）。
+COMPOSITE_CONTAIN_RATIO = 0.70  # 判定合体父泡或合包分镜包含独立子区的覆盖率下限。
+DUP_BOX_IOU = 0.50  # 判定同一目标重复检测的交并比下限（区分独立子区与低 IoU 画中画）。
 
 BUBBLE_OVERMASK_RATIO = 0.85  # 泡内消字笔画占比过高时，模型误选了泡底或光晕。
 BUBBLE_OVERMASK_CORE_RATIO = 0.55  # 泡内字芯占比过高时，同样视为过分割不占背景样本。
@@ -293,10 +292,51 @@ def _bubble_owners(bubbles, shape):
     return raw_owner
 
 
+def _distinct_box_indices(boxes, areas, indices):
+    """按输入顺序（须已按分数降序）过滤高 IoU 重复框，返回彼此独立的下标列表。"""
+    distinct = []  # 已确认互不重复的目标下标。
+    for idx in indices:
+        box, area = boxes[idx], areas[idx]
+        if not any(
+            (ov := layout.overlap_area(box, boxes[prev]))
+            >= DUP_BOX_IOU * (area + areas[prev] - ov)
+            for prev in distinct
+        ):
+            distinct.append(idx)
+    return distinct
+
+
+def _composite_indices(boxes, areas):
+    """找出合包两个及以上独立子区的父框下标集合（输入须已按分数降序）。"""
+    composites = set()  # 识别出的合包父框下标集合。
+    for i, outer in enumerate(boxes):
+        children = [
+            j
+            for j, box in enumerate(boxes)
+            if areas[j] < areas[i]
+            and layout.overlap_area(outer, box) >= COMPOSITE_CONTAIN_RATIO * areas[j]
+        ]  # 被当前框显著包含的更小候选子区。
+        if len(children) >= 2 and len(_distinct_box_indices(boxes, areas, children)) >= 2:
+            composites.add(i)
+    return composites
+
+
+def _drop_composite_bubbles(bubbles):
+    """在像素竞争前剔除合包多个独立连体子泡的父泡，防高分父泡吞并子泡或残留寄生边。"""
+    if len(bubbles) < 3:
+        return bubbles
+    ordered = sorted(bubbles, key=lambda bubble: bubble["score"], reverse=True)  # 按置信度降序供独立子泡去重优先保高分。
+    boxes = [bubble["box"] for bubble in ordered]
+    areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
+    composites = _composite_indices(boxes, areas)
+    return [bubble for i, bubble in enumerate(ordered) if i not in composites]
+
+
 def _resolve_bubbles(bubbles, shape):
-    """剔除竞争后的碎片，沿气泡联合外边界内缩，保留共享切口。"""
+    """先剔除合体父泡，再去除竞争后的碎片，沿气泡联合外边界内缩并保留共享切口。"""
     if not bubbles:
         return []
+    bubbles = _drop_composite_bubbles(bubbles)
     raw_owner = _bubble_owners(bubbles, shape)
     cleaned_owner = np.zeros(shape, np.uint16)
     boxes = {}
@@ -331,7 +371,8 @@ def _resolve_bubbles(bubbles, shape):
 def _inside_bubble(box, bubbles):
     """同一段文字可能同时检出气泡与无框。按单个泡的实际轮廓去重，保留跨泡文字。"""
     x0, y0, x1, y1 = box
-    required = (x1 - x0) * (y1 - y0) * BLOCK_CONTAIN_RATIO
+    block_area = (x1 - x0) * (y1 - y0)  # 无框外接矩形面积。
+    required = block_area * BLOCK_CONTAIN_RATIO  # 判定落入泡外接框内的最小重叠面积。
     for x, y, w, h, mask, inset in bubbles:
         # 小气泡内缩后面积比例变化明显，按识图切片的同一半径还原泡壁。
         bounds = (x - inset, y - inset, x + w + inset, y + h + inset)
@@ -340,7 +381,12 @@ def _inside_bubble(box, bubbles):
         outline = cv2.dilate(np.pad(mask, inset), fill.ellipse(inset))
         left, top = bounds[:2]
         overlap = outline[max(0, y0 - top) : y1 - top, max(0, x0 - left) : x1 - left]
-        if cv2.countNonZero(overlap) >= required:
+        # 椭圆或斜泡的轮廓面积天然小于其外接矩形（约 π/4）；
+        # 外接框已满足包含门槛时，按 `min(无框面积, 泡轮廓面积)` 校验即可同时拦下泡内小字与同区双检。
+        if (
+            cv2.countNonZero(overlap)
+            >= min(block_area, cv2.countNonZero(outline)) * BLOCK_CONTAIN_RATIO
+        ):
             return True
     return False
 
@@ -350,47 +396,41 @@ def _dedup_blocks(blocks, bubbles):
     blocks = [b for b in blocks if not _inside_bubble(b["box"], bubbles)]
     if len(blocks) < 2:
         return blocks
-    boxes = [block["box"] for block in blocks]
+    ordered = sorted(blocks, key=lambda block: block["score"], reverse=True)  # 按置信度降序供子块去重优先保高分。
+    boxes = [block["box"] for block in ordered]
     areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
     bubble_boxes = [
-        (x, y, x + w, y + h, w * h) for x, y, w, h, _, _ in bubbles
+        ((x, y, x + w, y + h), w * h) for x, y, w, h, _, _ in bubbles
     ]  # 已独立检出的气泡外接框与面积。
-    # 同一对框只判断一次包含关系。先去掉包住多条独立正文或跨吞气泡的低分外框，再去掉存活外框内的残行。
-    children = [[] for _ in blocks]
-    drop = set()
+    # 先去掉包住多条独立高分正文或跨吞气泡的低分外框，再去掉存活外框内的残行。
+    children = [[] for _ in ordered]  # 每个外框包含的更小子框下标列表（保持分数降序）。
+    drop = set()  # 待剔除的无框下标集合。
     for i, outer in enumerate(boxes):
-        x0, y0, x1, y1 = outer
-        stronger = []
         for j, child in enumerate(boxes):
-            if areas[j] >= areas[i]:
-                continue
-            if layout.overlap_area(outer, child) < BLOCK_CONTAIN_RATIO * areas[j]:
-                continue
-            children[i].append(j)
-            if blocks[j]["score"] > blocks[i]["score"]:
-                stronger.append(child)
-        # 低分外框同时跨盖独立气泡与更高分无框子块时，直接弃外框保高分精准子块。
-        if stronger and any(
-            layout.overlap_area(outer, (bx0, by0, bx1, by1))
-            >= BLOCK_BUBBLE_OVERLAP_RATIO * b_area
-            for bx0, by0, bx1, by1, b_area in bubble_boxes
+            if (
+                areas[j] < areas[i]
+                and layout.overlap_area(outer, child) >= BLOCK_CONTAIN_RATIO * areas[j]
+            ):
+                children[i].append(j)
+        stronger = _distinct_box_indices(
+            boxes,
+            areas,
+            [j for j in children[i] if ordered[j]["score"] > ordered[i]["score"]],
+        )  # 外框内互不重复的更高分子块下标。
+        # 低分外框同时跨盖独立气泡与更高分无框子块，或包住两个及以上独立高分子块时，弃外框保精准子块。
+        if len(stronger) >= 2 or (
+            stronger
+            and any(
+                layout.overlap_area(outer, bbox) >= BLOCK_BUBBLE_OVERLAP_RATIO * b_area
+                for bbox, b_area in bubble_boxes
+            )
         ):
             drop.add(i)
-            continue
-        if len(stronger) >= 2:
-            # 子框可能相交，只累计它们在外框内的并集。
-            covered = np.zeros((y1 - y0, x1 - x0), np.uint8)
-            for left, top, right, bottom in stronger:
-                covered[
-                    max(0, top - y0) : bottom - y0, max(0, left - x0) : right - x0
-                ] = 1
-            if cv2.countNonZero(covered) >= BLOCK_OUTER_COVER_RATIO * areas[i]:
-                drop.add(i)
 
-    for i in sorted(range(len(blocks)), key=areas.__getitem__, reverse=True):
+    for i in sorted(range(len(ordered)), key=areas.__getitem__, reverse=True):
         if i not in drop:
             drop.update(children[i])
-    return [block for i, block in enumerate(blocks) if i not in drop]
+    return [block for i, block in enumerate(ordered) if i not in drop]
 
 
 def _dedup_panels(panels):
@@ -401,42 +441,12 @@ def _dedup_panels(panels):
     boxes = [panel["box"] for panel in ordered]
     areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
 
-    # 先剔除覆盖两个及以上独立子格的合包大框；避免合包框与较大子格因高 IoU 互相误杀，
-    # 同时对子格间做去重计数，防止同一子格被重复检测为多个子格而误伤真实画中画。
-    composites = set()  # 识别出的合包大框下标集合。
-    for i, box_i in enumerate(boxes):
-        children = [
-            j
-            for j in range(len(boxes))
-            if areas[j] < areas[i]
-            and layout.overlap_area(box_i, boxes[j]) >= PANEL_CONTAIN_RATIO * areas[j]
-        ]  # 被当前框显著包含的更小候选子格。
-        if len(children) < 2:
-            continue
-        distinct = []  # 彼此互不重复的独立子格集合。
-        for j in children:
-            if not any(
-                (ov := layout.overlap_area(boxes[j], boxes[k]))
-                >= PANEL_DUP_IOU * (areas[j] + areas[k] - ov)
-                for k in distinct
-            ):
-                distinct.append(j)
-        if len(distinct) >= 2:
-            composites.add(i)
-
-    # 再按分数降序过滤同格重复框（高 IoU），低 IoU 的真实画中画不受影响。
-    kept = []  # 最终保留的分镜下标列表。
-    for idx, box in enumerate(boxes):
-        if idx in composites:
-            continue
-        area = areas[idx]
-        if any(
-            (ov := layout.overlap_area(box, boxes[prev]))
-            >= PANEL_DUP_IOU * (area + areas[prev] - ov)
-            for prev in kept
-        ):
-            continue
-        kept.append(idx)
+    # 先剔除覆盖两个及以上独立子格的合包大框，避免合包框与较大子格因高 IoU 互相误杀；
+    # 再按分数降序过滤同格重复框，低 IoU 的真实画中画不受影响。
+    composites = _composite_indices(boxes, areas)  # 识别出的合包大框下标集合。
+    kept = _distinct_box_indices(
+        boxes, areas, [i for i in range(len(boxes)) if i not in composites]
+    )  # 最终保留的分镜下标列表。
     return [boxes[i] for i in kept]
 
 
