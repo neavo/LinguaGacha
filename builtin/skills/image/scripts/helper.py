@@ -672,9 +672,8 @@ class _RegionPlan:
     window: tuple[slice, slice]  # 原图上的紧凑操作窗口。
     area: np.ndarray  # 与区域框同尺寸的排版掩码。
     background: fill.Background  # 保留同一份背景判定，填色和修复共用。
-    own_erase: np.ndarray  # 本区消字掩码。
-    filled: np.ndarray | None = None
-    lama: np.ndarray | None = None
+    filled: np.ndarray | None = None  # 需纯色、渐变或透明填充的局部掩码。
+    lama: np.ndarray | None = None  # 需提交 LaMa 修复的局部笔画掩码。
 
     @property
     def origin(self):
@@ -881,11 +880,10 @@ def _measure_page(active, segments, owners, selected):
     return measurements
 
 
-def _plan_erase(plan, image, area, protected):
+def _plan_erase(plan, image, area, erase, protected):
     """按背景确定本区填色和 LaMa 各自覆盖的笔画，保留气泡黑框与其他区域内容。"""
     bg = plan.background
     bubble = plan.region["kind"] == "bubble"
-    erase = plan.own_erase
     if bg.mode == "transparent":
         # 透明底紧框外的描边可能仍与正文相连，只在保护区外延伸。
         seed = (erase > 0) & ~protected
@@ -1167,9 +1165,8 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
             window=win,
             area=layout_mask[by : by + bh, bx : bx + bw].copy(),
             background=bg,
-            own_erase=erase_in_win,
         )
-        _plan_erase(plan, image, layout_mask, protected)
+        _plan_erase(plan, image, layout_mask, erase_in_win, protected)
         plans[rid] = plan
 
     # 开始修复前释放各区的概率图、围栏掩码和字芯点集，避免与 LaMa 的内存峰值叠加。
@@ -1535,25 +1532,33 @@ def _erase_region_mask(
     return image, repaired, effective_mask, origin, bg
 
 
-def _sample_manual_text_style(original, inference, mask, bg, runtime):
-    """为手工新建区域直接以局部多边形掩码驱动三通道 LGTextMask 提取字芯与实色描边。"""
-    x, y, w, h = cv2.boundingRect(mask)
-    local_mask = mask[y : y + h, x : x + w]
+def _sample_manual_text(
+    original, inference, local_mask, origin, bg, direction, angle, runtime, *, sample_style
+):
+    """为手工新建区域以局部多边形驱动三通道 LGTextMask，按需提取字色描边并估算原稿字号。"""
+    # 仅消费字芯与描边通道，关闭大字膨胀以跳过无用的消字连通域统计。
     segmented = repair.text_mask(
         inference,
         local_mask,
-        (x, y),
+        origin,
         lambda tensor: runtime.submit("text_mask", tensor).result(),
+        large_dilate=False,
     )
-    return fill.sample_text_style(
-        original[segmented.window],
-        segmented.core,
-        segmented.stroke,
-        region=mask[segmented.window],
-        target=bg.target,
-        opaque_only=bg.opaque_only,
-        solid_bg=bg.mode in ("solid", "gradient"),
-    )
+    text_color = stroke_color = None
+    if sample_style:
+        text_color, stroke_color = fill.sample_text_style(
+            original[segmented.window],
+            segmented.core,
+            segmented.stroke,
+            region=segmented.prompt,
+            target=bg.target,
+            opaque_only=bg.opaque_only,
+            solid_bg=bg.mode in ("solid", "gradient"),
+        )
+    # 仅保留多边形提示区内字芯估算原字号，避免紧邻气泡的笔画干扰。
+    core_in_mask = np.where(segmented.prompt > 0, segmented.core, 0.0)
+    source_font_size = layout.estimate_source_font_size(core_in_mask, direction, angle)
+    return text_color, stroke_color, source_font_size
 
 
 def _apply_mask_edit(mask, poly_mask, mode, label, region_id):
@@ -1743,9 +1748,10 @@ def edit_regions(args, runtime):
                 mask = _rasterize_polygons(shape, spec.get("polygons"))
                 rid = _next_region_id(page["regions"])
                 x, y, w, h = cv2.boundingRect(mask)
+                area_mask = mask[y : y + h, x : x + w]  # 新建区域的紧凑二值排版掩码。
                 save(
                     _layout_area_path(root, page_id, rid),
-                    mask[y : y + h, x : x + w],
+                    area_mask,
                     parameters=_MASK_PNG_PARAMS,
                 )
                 erase_mode = spec.get("erase", "auto")
@@ -1762,17 +1768,29 @@ def edit_regions(args, runtime):
                     origin,
                     omit_unchanged=False,
                 )
-                text_color = spec.get("textColor")
-                stroke_color = spec.get("strokeColor")
-                if text_color is None:
-                    text_color, auto_stroke = _sample_manual_text_style(
-                        original, inference, mask, bg, runtime
-                    )
-                    if stroke_color is None:
-                        stroke_color = auto_stroke
                 angle = spec.get("angle")
                 if type(angle) in (int, float) and angle == 0:
                     angle = None
+                text_color = spec.get("textColor")
+                stroke_color = spec.get("strokeColor")
+                source_font_size = None  # 估算的原稿字号（像素），供自动排版软锚定与 QA 缩字检测。
+                # 需要自动取色或自动算字号时复用同一次 LGTextMask 推理，避免手工区缺少原字号锚点。
+                if text_color is None or spec.get("fontSize") is None:
+                    sampled_text, auto_stroke, source_font_size = _sample_manual_text(
+                        original,
+                        inference,
+                        area_mask,
+                        (x, y),
+                        bg,
+                        direction,
+                        angle or 0.0,
+                        runtime,
+                        sample_style=text_color is None,
+                    )
+                    if text_color is None:
+                        text_color = sampled_text
+                        if stroke_color is None:
+                            stroke_color = auto_stroke
                 region = {
                     "regionId": rid,
                     "kind": kind,
@@ -1781,6 +1799,11 @@ def edit_regions(args, runtime):
                     "box": [x, y, w, h],
                     "patch": patch,
                     **({"angle": angle} if angle is not None else {}),
+                    **(
+                        {"sourceFontSize": source_font_size}
+                        if source_font_size is not None
+                        else {}
+                    ),
                 }
                 # 按需透传新建区域携带的可选字体与描边样式，`font` 同步去除首尾空白。
                 for key in ("font", "fontWeight", "fontSize", "strokeWidth"):
