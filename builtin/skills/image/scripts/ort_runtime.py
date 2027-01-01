@@ -386,20 +386,21 @@ def _mask(session, data):
 
 
 def _inpaint(session, data):
-    """LaMa 分开接收图像和掩码。无效输出先重试 CPU，再由 repair 决定填色。"""
+    """LGInpaint 分开接收完整 RGB 与掩码，输出经图内 Clip 严格钳位在 [0, 1]。"""
     image = data[:, :3]
-    output = session.run(None, {"image": image, "mask": data[:, 3:]})[0]
-    _check(output, image.shape)
+    output = session.run(["inpainted"], {"image": image, "mask": data[:, 3:]})[0]
+    _check(output, image.shape, probability=True)
     return output
 
 
-# 输入通道数与空间步长。LaMa 的 FFT 要求比版面和笔画分割更严格。
+# 输入通道数与空间步长：版面与笔画分割对齐 32 步长，LGInpaint 对齐动态 64 步长。
 INPUTS = {
     "layout": (3, 32),
     "text_mask": (4, 32),
     "inpaint": (4, 64),
 }
+# 主通道（GPU 与多路 CPU 池）各模型键对应的推理函数。
 PRIMARY = {
     "layout": _layout,
     "inpaint": _inpaint,
-}  # 主通道（GPU 与多路 CPU 池）各模型键对应的推理函数。
+}

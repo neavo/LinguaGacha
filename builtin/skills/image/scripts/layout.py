@@ -25,10 +25,10 @@ DIR_SHORT_SPAN_RATIO = 2.5  # 字芯外接跨度相对字号不足该倍数时�
 DIR_BOX_RATIO = 1.15  # 缺排列轴时凭框形倾向竖排或横排的长短边比门槛。
 WORD_CHAR_RE = re.compile(r"\w", re.UNICODE)  # 匹配实质字符（字母、汉字、假名、数字）。
 
-# 小于死区归零滤除手写微歪与行长参差微偏；上限对齐模型 ±45° 训练域拦截极端离群值。
-ANGLE_DEADZONE_DEG = 8.0
-ANGLE_MAX_DEG = 50.0
-ANGLE_MIN_SPAN = 32  # 启用倾斜排版所需的最短字芯外接长边（像素），拦截极小像素 UI 误倾。
+# 倾角门控：小于死区归零滤除手写微偏，上限对齐模型 ±45° 训练域，短跨度拦截小像素 UI 误倾。
+ANGLE_DEADZONE_DEG = 8.0  # 启用倾斜排版的最小绝对倾角（度）。
+ANGLE_MAX_DEG = 50.0  # 允许的自动倾角上限（度）。
+ANGLE_MIN_SPAN = 32  # 启用倾斜排版所需的最短字芯外接长边（像素）。
 
 # 无框定向紧缩框留白参数。
 OBBOX_EM_PAD_RATIO = 0.10  # 无框紧缩框承接 em-square 相对墨高差值的单侧留白比例。
@@ -41,8 +41,10 @@ OBBOX_PIXEL_GATE_MARGIN = 1.0 + math.sqrt(2.0)  # 抗锯齿余量与像素门禁
 ALIGN_MIN_PIXELS = 20  # 投影切行带所需的最少字芯像素。
 ALIGN_MIN_HEIGHT = 4  # 极小文字的行高与左缘容差下限（像素）。
 BAND_PROJ_RATIO = 0.08  # 主行带投影门槛（相对非零投影 P75，免疫单根横杠尖峰）。
-BAND_SPLIT_RATIO = 0.25  # 单带含行间微粘连时的二次深谷切分门槛（相对非零投影 P75）。
+# 锚定基准行厚的骨干行带相对最大墨量下限，防大量碎带或振假名拉垮中位数。
+BAND_CORE_MASS_RATIO = 0.25
 BAND_MAIN_RATIO = 0.55  # 过滤振假名与零散标点条带的相对厚度下限。
+BAND_CAP_MAX_GAP = 2  # 主带吸纳紧邻窄升/降部或重音帽的最大非零浅谷宽（像素）。
 SPACING_MIN_LINE_HEIGHT = 1.12  # 不高于该值时省略 `lineHeight`，回退绘字默认行距。
 SPACING_MAX_LINE_HEIGHT = 2.05  # 测算行距倍率上限，避免稀疏布局过度撑宽。
 SPACING_MIN_PARAGRAPH_GAP = 0.25  # 有效段间额外留距下限（单位 em）。
@@ -59,9 +61,8 @@ ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO = 0.5  # 满行宽段落的严格左缘偏�
 
 # 分镜感知阅读顺序与页边出版长栏暂移常量。
 PANEL_MIN_COVERAGE = 0.45  # 区域至少有该比例面积落入分镜才归属该分镜。
-PANEL_CUT_OVERLAP_RATIO = (
-    0.12  # 顶层分镜切割容许的相邻边框微重叠占比上限，防止通栏微压边卡死切分。
-)
+# 递归 XY-cut 容许的相邻边框微重叠占比上限，防止通栏微压边卡死切分。
+PANEL_CUT_OVERLAP_RATIO = 0.12
 MARGIN_STRIP_EDGE_RATIO = 1 / 8  # 左/右页边带相对单页宽度的占比。
 MARGIN_STRIP_MIN_HEIGHT_RATIO = 1 / 3  # 长栏最低高度占页高比例。
 AUTO_SPREAD_MIN_ASPECT = 1.5  # 自动推断双页所需的最小宽高比。
@@ -147,7 +148,8 @@ def measure(core, box_wh, *, is_vertical, raw_angle, text=""):
         bool(text) and len(WORD_CHAR_RE.findall(text)) <= DIR_SHORT_WORD_CHARS
     ) or max(tw, th) < ref_size * DIR_SHORT_SPAN_RATIO
 
-    model_dir = "vertical-rl" if is_vertical >= 0.5 else "horizontal-tb"  # 模型原始方向预测。
+    # 模型原始方向预测与单向高置信投票门槛。
+    model_dir = "vertical-rl" if is_vertical >= 0.5 else "horizontal-tb"
     if short_text:
         if bh > bw * DIR_BOX_RATIO:
             direction = "vertical-rl"
@@ -157,7 +159,7 @@ def measure(core, box_wh, *, is_vertical, raw_angle, text=""):
             direction = model_dir
         return TextMetrics(direction, False, 0.0)
 
-    confident = max(is_vertical, 1.0 - is_vertical) >= ORIENT_CONFIDENT_PROB  # 单向概率达标才参与投票。
+    confident = max(is_vertical, 1.0 - is_vertical) >= ORIENT_CONFIDENT_PROB
     angle = (
         round(raw_angle, 1)
         if (
@@ -171,9 +173,10 @@ def measure(core, box_wh, *, is_vertical, raw_angle, text=""):
 
 def _block_pad(ref_font_size, angle):
     """按绘字像素门禁（描边半宽 + AA + √2）与 em-square 差值对称预留无框四周留白。"""
+    # 绘字描边宽度（像素），与 `src/shared/image-text.ts` 共用同一夹紧公式。
     stroke = min(
         OBBOX_STROKE_MAX, max(OBBOX_STROKE_MIN, ref_font_size * OBBOX_STROKE_RATIO)
-    )  # 绘字描边宽度（像素），与 image-text.ts 同公式。
+    )
     return math.ceil(
         stroke * 0.5
         + OBBOX_PIXEL_GATE_MARGIN
@@ -230,13 +233,14 @@ def oriented_block_mask(core, angle, origin, page_shape, *, font_size=None):
     u0, u1 = float(u.min()) - pad, float(u.max()) + pad
     v0, v1 = float(v.min()) - pad, float(v.max()) + pad
 
+    # 定向紧缩框四角反旋回整页坐标系的浮点顶点。
     corners = np.array(
         [
             [ox + cx + c * cu - s * cv, oy + cy + s * cu + c * cv]
             for cu, cv in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
         ],
         dtype=np.float64,
-    )  # 定向紧缩框四角在整页坐标系下的浮点位置。
+    )
     bx0 = max(0, math.floor(corners[:, 0].min()))
     by0 = max(0, math.floor(corners[:, 1].min()))
     bx1 = min(page_w, math.ceil(corners[:, 0].max()))
@@ -277,36 +281,62 @@ def _left_aligned(rows):
 
 
 def _project_bands(proj):
-    """以非零投影 P75 为基准切出主行带 `(start, end)`；单带含行间微粘连时尝试深谷复切。"""
+    """以非零投影 P75 切出主行带 `(start, end)`，按骨干墨量稳健过滤碎带并吸纳行内升/降部细帽。"""
     nz = proj[proj > 0]
     if not len(nz):
         return []
     ref = float(np.percentile(nz, 75))  # 非零投影 P75 基准，免疫单根横杠尖峰。
+    active = proj >= max(1.0, ref * BAND_PROJ_RATIO)
+    edges = np.diff(np.concatenate(([0], active.astype(np.int8), [0])))
+    # 完整保留全部连续游程，供后续主行带向两侧吸纳紧邻升/降部与重音细帽。
+    runs = [
+        (int(s), int(e))
+        for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+    ]
+    raw = [(idx, s, e) for idx, (s, e) in enumerate(runs) if e - s >= ALIGN_MIN_HEIGHT]
+    if not raw:
+        return []
 
-    def cut(ratio):
-        """按相对 P75 的门槛切出行带，并滤除振假名与零散标点条带。"""
-        active = proj >= max(1.0, ref * ratio)
-        edges = np.diff(np.concatenate(([0], active.astype(np.int8), [0])))
-        raw = [
-            (int(s), int(e))
-            for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
-            if e - s >= ALIGN_MIN_HEIGHT
-        ]
-        if not raw:
-            return []
-        med = float(np.median([e - s for s, e in raw]))
-        return [b for b in raw if (b[1] - b[0]) >= med * BAND_MAIN_RATIO] or raw
+    # 仅用墨量达标的骨干行带锚定基准行厚：防大量 4px 网点/振假名碎带压垮中位数，
+    # 同时保留与主行等高的段落自然短尾行。
+    masses = [float(proj[s:e].sum()) for _, s, e in raw]
+    min_core_mass = max(masses) * BAND_CORE_MASS_RATIO
+    ref_width = float(
+        np.median([e - s for (_, s, e), m in zip(raw, masses) if m >= min_core_mass])
+    )
+    main = [(idx, s, e) for idx, s, e in raw if (e - s) >= ref_width * BAND_MAIN_RATIO]
 
-    bands = cut(BAND_PROJ_RATIO)
-    if len(bands) == 1:
-        split = cut(BAND_SPLIT_RATIO)
-        if len(split) >= 2:
-            bands = split
-    return bands
+    # 主行带仅向紧邻的非零浅谷方向吸纳更窄的升/降部与重音帽，绝不合并两条相邻主行。
+    main_indices = {idx for idx, _, _ in main}
+    attached = []
+    for idx, start, end in main:
+        cap_limit = (end - start) * BAND_MAIN_RATIO
+        new_start, new_end = start, end
+        if idx > 0 and (idx - 1) not in main_indices:
+            prev_s, prev_e = runs[idx - 1]
+            if (
+                (prev_e - prev_s) < cap_limit
+                and start - prev_e <= BAND_CAP_MAX_GAP
+                and np.all(proj[prev_e:start] > 0)
+            ):
+                new_start = prev_s
+        if idx + 1 < len(runs) and (idx + 1) not in main_indices:
+            next_s, next_e = runs[idx + 1]
+            if (
+                (next_e - next_s) < cap_limit
+                and next_s - end <= BAND_CAP_MAX_GAP
+                and np.all(proj[end:next_s] > 0)
+            ):
+                new_end = next_e
+        attached.append((new_start, new_end))
+    return attached
 
 
-def estimate_source_font_size(core_prob, direction, angle=0.0):
+def estimate_source_font_size(core_prob, direction, angle=0.0, *, text=""):
     """沿旋正后的换行轴投影切出主行带厚度，统一估算气泡与无框的原稿字号。"""
+    # 纯标点/省略号区域（如 `...`、`……`）没有正文字高信息，省略锚点避免点高锁死字号。
+    if text and not WORD_CHAR_RE.search(text):
+        return None
     binary = (core_prob >= CORE_ALIGN_PROB).astype(np.uint8)
     if cv2.countNonZero(binary) < DIR_MIN_PIXELS:
         return None
@@ -318,15 +348,13 @@ def estimate_source_font_size(core_prob, direction, angle=0.0):
         c, s = math.cos(rad), math.sin(rad)
         dx = xs.astype(np.float64) - cx
         dy = ys.astype(np.float64) - cy
-        coord = (
-            (c * dx + s * dy) if vertical else (-s * dx + c * dy)
-        )  # 旋正后换行轴坐标。
+        # 旋正后投向换行轴并统计逐像素投影直方图。
+        coord = (c * dx + s * dy) if vertical else (-s * dx + c * dy)
         bins = np.floor(coord - math.floor(float(coord.min()))).astype(np.int32)
-        proj = np.bincount(bins).astype(np.float64)  # 旋正换行轴像素投影直方图。
+        proj = np.bincount(bins).astype(np.float64)
     else:
-        proj = binary.sum(axis=0 if vertical else 1).astype(
-            np.float64
-        )  # 正立换行轴像素投影。
+        # 正立区域直接沿换行轴累加像素投影。
+        proj = binary.sum(axis=0 if vertical else 1).astype(np.float64)
 
     bands = _project_bands(proj)
     if not bands:
@@ -372,25 +400,23 @@ def measure_block_bands(core_prob, direction):
     paragraph_gap = None
     if len(bands) >= 2:
         centers = [(start + end) * 0.5 for start, end, _, _ in bands]
+        # 相邻行带中心距序列：以低分位锚定段内基准行距，避免段间大距拉偏。
         pitches = np.asarray(
             [centers[i + 1] - centers[i] for i in range(len(centers) - 1)],
             dtype=np.float64,
-        )  # 相邻行带中心距序列。
-        p_low = float(
-            np.percentile(pitches, 35)
-        )  # 用低分位锚定段内正常行距，避免段间大距拉偏。
+        )
+        p_low = float(np.percentile(pitches, 35))
         intra = pitches[pitches <= p_low * SPACING_INTRA_RATIO]
         intra_pitch = (
             float(np.median(intra)) if len(intra) else float(np.median(pitches))
-        )  # 段内基准行距（像素）。
+        )
         # 与 `estimate_source_font_size` 共用同一换算尺度，保证绘字物理行步进守恒。
         font_base = band_size * SOURCE_FONT_SIZE_SCALE
         raw_lh = intra_pitch / max(1.0, font_base)
         if raw_lh > SPACING_MIN_LINE_HEIGHT:
             line_height = round(min(SPACING_MAX_LINE_HEIGHT, raw_lh), 2)
-        inter = pitches[
-            pitches > intra_pitch * SPACING_INTER_RATIO
-        ]  # 超出正常行距的显式段间距集群。
+        # 超出段内正常行距的间隔归入显式段间距集群。
+        inter = pitches[pitches > intra_pitch * SPACING_INTER_RATIO]
         if len(inter):
             raw_gap = (float(np.median(inter)) - intra_pitch) / max(1.0, font_base)
             if raw_gap >= SPACING_MIN_PARAGRAPH_GAP:
@@ -519,9 +545,8 @@ def page_group_order(groups, image, direction, is_spread=False, panels=None):
     rects = [(x, y, x + w, y + h) for _, (x, y, w, h) in groups]
     panel_rects = [tuple(p) for p in (panels or ())]
 
-    effective_spread = is_spread or _infer_wide_spread(
-        rects, image
-    )  # 显式跨页优先，否则按宽幅留白中缝兜底分半。
+    # 显式跨页标记优先，未指定时按宽幅留白中缝自动推断双页。
+    effective_spread = is_spread or _infer_wide_spread(rects, image)
 
     # 只有含气泡的分镜页才把出版长栏和同侧附着框移到页末，纯无框 CG 的首尾列仍属正文。
     page_width = width / 2 if effective_spread else width
