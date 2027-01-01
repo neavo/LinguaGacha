@@ -14,19 +14,18 @@ export { describe_package } from "@lg/media";
 export { ffmpeg } from "./ffmpeg.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
-// 平台对应的固定版本 FFmpeg 二进制包。
-export const NPM_DEPENDENCIES = [
-  `ffmpeg-static-electron-v5-${process.platform}-${process.arch}@5.2.5`,
-];
+// 仅需 FFmpeg（流信息、提取字幕、截帧）时的最小 Python 依赖。
+export const FFMPEG_DEPENDENCIES = Object.freeze(["imageio-ffmpeg==0.8.2"]);
 // 两个技能共用 uv 环境。升级 ORT 或视觉基础依赖时，同步更新 `image/scripts/image.mjs` 中相同包的版本。
-export const PIP_DEPENDENCIES = [
+export const PIP_DEPENDENCIES = Object.freeze([
+  ...FFMPEG_DEPENDENCIES,
   "kaldi-native-fbank==1.24.0",
   "numpy==2.5.5",
   "onnxruntime==1.32.0",
   "onnxruntime-ep-webgpu==0.6.0",
   "opencv-python-headless==5.1.0.95",
   "pyclipper==1.4.0",
-];
+]);
 
 const DURATION_TOLERANCE = 0.05; // 重新指定原文件时允许的时长误差（秒）。
 const CUSTOM_RENDERER = "render.mjs"; // 包内可选的定制渲染。

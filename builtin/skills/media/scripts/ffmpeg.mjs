@@ -1,11 +1,10 @@
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
-import { npm } from "@lg/npm";
+import { uv } from "@lg/uv";
 
 const STDERR_MAX_CHARS = 64 * 1024; // 按字符串字符数保留诊断尾部，限制长转码日志占用。
-export const FFMPEG_PACKAGE = `ffmpeg-static-electron-v5-${process.platform}-${process.arch}`;
 
 /** 外部工具共用日志与收尾，返回 stderr 尾部。工作区宿主负责停止进程树和控制超时。 */
 export async function execute(binary, args, options = {}) {
@@ -41,14 +40,49 @@ export async function execute(binary, args, options = {}) {
   }
 }
 
-/** 共享 npm 工程中随附 ffmpeg 的路径，Node 与 Python 两侧共用。 */
-export function ffmpeg_path() {
-  const binary = createRequire(path.join(npm.directory, "package.json"))(FFMPEG_PACKAGE);
-  return binary.path;
+/** 按跨平台 `.venv` 布局定位 `imageio_ffmpeg/binaries` 目录，缺失时返回 null。 */
+function locate_binaries_dir(directory) {
+  if (process.platform === "win32") {
+    const dir = path.join(directory, ".venv", "Lib", "site-packages", "imageio_ffmpeg", "binaries");
+    return existsSync(dir) ? dir : null;
+  }
+  const lib = path.join(directory, ".venv", "lib");
+  if (!existsSync(lib)) return null;
+  for (const entry of readdirSync(lib, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith("python")) continue;
+    const dir = path.join(lib, entry.name, "site-packages", "imageio_ffmpeg", "binaries");
+    if (existsSync(dir)) return dir;
+  }
+  return null;
 }
 
 /**
- * 截帧、提取字幕与转码共用入口。从共享 npm 工程解析二进制路径并添加 `-hide_banner`、`-nostdin`。
+ * 解析 FFmpeg 可执行文件路径，Node 与 Python 两侧共用。
+ * 优先采用环境变量 `LG_FFMPEG`；否则在共享 `.venv` 的 `imageio-ffmpeg` 中定位唯一随包二进制。
+ */
+export function ffmpeg_path() {
+  const override = process.env.LG_FFMPEG?.trim();
+  if (override) return override;
+  const dir = locate_binaries_dir(uv.directory);
+  // 随包二进制统一以 `ffmpeg-` 开头；`throwIfNoEntry: false` 同时过滤目录与悬空符号链接。
+  const matches = dir
+    ? readdirSync(dir).filter(
+        (name) =>
+          name.startsWith("ffmpeg-") &&
+          (process.platform !== "win32" || name.toLowerCase().endsWith(".exe")) &&
+          statSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile() === true,
+      )
+    : [];
+  if (matches.length === 1) return path.join(dir, matches[0]);
+  throw new Error(
+    matches.length > 1
+      ? `Multiple bundled ffmpeg binaries found in ${dir}: ${matches.join(", ")}. Reinstall imageio-ffmpeg via @lg/uv or set LG_FFMPEG.`
+      : `Bundled ffmpeg binary is missing in ${uv.directory}. Install imageio-ffmpeg (FFMPEG_DEPENDENCIES) via @lg/uv first, or set LG_FFMPEG.`,
+  );
+}
+
+/**
+ * 截帧、提取字幕与转码共用入口。按 `ffmpeg_path()` 解析二进制并自动添加 `-hide_banner`、`-nostdin`。
  * 返回 `stderr` 尾部字符串。默认非零退出抛错。输出文件由 `args` 指定。
  */
 export function ffmpeg(args, options) {

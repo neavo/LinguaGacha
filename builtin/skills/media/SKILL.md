@@ -33,41 +33,31 @@ description: 翻译、审校、分析、修改独立音视频、用户指定音�
 
 ## 环境与设备
 
-通过 `@lg-skill/media/scripts/media.mjs` 导入同包脚本。任何阶段首次使用前，先按本次任务在独立的 `workspace_run` 中检查对应缺口：
+通过 `@lg-skill/media/scripts/media.mjs` 导入同包脚本。首次使用前，按本次任务在独立 `workspace_run` 中检查缺口：
 
 |任务范围|需要检查|
 |---|---|
-|调查流信息、提取字幕、截帧|npm|
-|生成纯音频双语成片|npm、Python|
-|本地识别、画面检测、对白对齐|npm、Python、推理模型|
+|调查流信息、提取字幕、截帧|`uv.missing(media.FFMPEG_DEPENDENCIES)`|
+|生成纯音频双语成片|`uv.missing(media.PIP_DEPENDENCIES)`|
+|本地识别、画面检测、对白对齐|`uv.missing(media.PIP_DEPENDENCIES)`、`media.missing_models()`|
 
 ```js
-import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
 import * as media from '@lg-skill/media/scripts/media.mjs';
 
-const missingNpm = npm.missing(media.NPM_DEPENDENCIES);
-const missingPip = uv.missing(media.PIP_DEPENDENCIES); // 仅流信息或提字幕时省略
+const missingPip = uv.missing(media.PIP_DEPENDENCIES); // 仅流信息、提字幕或截帧时改用 media.FFMPEG_DEPENDENCIES
 const missingModels = media.missing_models(); // 仅识别、检测或对齐时需要
-console.log({ missingNpm, missingPip, missingModels });
+console.log({ missingPip, missingModels });
 ```
 
-按检查结果准备环境：
-
-1. **无缺口**：直接进入后续步骤。
-2. **有缺口**：先告知用户待更新的共享依赖或模型（全套模型约 460 MB，可跨工程复用），再在独立调用中只补缺项：
-   - npm 依赖：`await npm.run(['install', '--save-exact', ...missingNpm])`
-   - Python 依赖：`await uv.run(['add', ...missingPip])`
-   - 推理模型：`await media.prepare_models()`
-   - 准备失败时如实报告原始错误。
-3. **跨调用生效**：安装或升级依赖后，在**下一次** `workspace_run` 中再运行脚本（原始音视频随后按「来源调查」执行 `media.inspect(来源)`）。
+- **补齐缺口**：有缺口时先告知用户待更新的共享依赖或模型（全套模型约 460 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await media.prepare_models()`），失败时如实报告原始错误；依赖变更从**下一次** `workspace_run` 生效（原始音视频随后执行 `media.inspect(来源)`）。
+- **自定义 FFmpeg**：默认使用随附的 `imageio-ffmpeg`；仅用户指定或排障时，可通过环境变量 `LG_FFMPEG` 覆盖可执行文件路径。
 
 设备选择与降级：
 
-- **分工与默认值**：对白识别与时间对齐固定使用 CPU，不占用 `gpu` 租约；`prepare`、`scan` 与 `refine` 的画面检测默认省略 `device`，优先使用独立显卡或 macOS 硬件 GPU，其余情况使用 CPU。
-- **GPU 租约管理**：画面检测内部按需申请 `gpu` 租约（不可重入，外层不得重复申请）；多工程排队期间可能暂时无输出，不要重跑。
-- **自动降级**：WebGPU 故障时脚本自动改用 CPU 完成当前步骤；若日志或返回值 `runtime.fallback` 提示降级，向用户说明原因并直接沿用结果。
-- **手动强制 CPU**：仅在用户指定 CPU 或排查设备问题时，在选项中传入 `device: 'cpu'`。
+- **默认策略**：对白识别与对齐固定使用 CPU，不占 `gpu` 租约；`prepare`、`scan`、`refine` 的画面检测默认省略 `device`，自动启用独显或 macOS GPU 及平台视频硬解，不可用时各自自动回退至 CPU（出现 `runtime.fallback` 时向用户说明原因并沿用结果）。
+- **GPU 租约**：画面检测内部按需申请 `gpu` 租约（不可重入，外层不得重复申请）；多工程排队期间可能暂时无输出，不要重跑。
+- **强制 CPU**：仅用户指定 CPU 或排查设备问题时传入 `device: 'cpu'`（同步跳过 WebGPU 与视频硬解）。
 
 ## 本地识别
 
@@ -236,7 +226,7 @@ start 和 end 从本段开头起算，单位为秒，保留两位小数。
 
 |脚本|公开入口|用途|
 |---|---|---|
-|`scripts/media.mjs`|`NPM_DEPENDENCIES`、`PIP_DEPENDENCIES`|固定版本依赖清单|
+|`scripts/media.mjs`|`FFMPEG_DEPENDENCIES`、`PIP_DEPENDENCIES`|固定版本 Python 依赖清单（前者仅含 FFmpeg）|
 ||`missing_models`、`prepare_models`|检查与准备识别模型|
 ||`describe_package`、`unpack`|获取当前包字段声明，安全展开旧包|
 ||`inspect`、`ffmpeg`|读取媒体信息，执行截帧、提取字幕等 FFmpeg 操作|
