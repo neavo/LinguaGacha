@@ -59,7 +59,7 @@
 - Motores de Jogo
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
   - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
-  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker` `ANIM/CROWD`
 
 ## 🛸 Fluxo Básico de Uso
 - Baixe o aplicativo na [página de Releases](https://github.com/neavo/LinguaGacha/releases)
@@ -100,9 +100,13 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261227 v0.156.0
-  - Velocidade e qualidade da `extração de glossário` e da `revisão de tradução` significativamente melhoradas com `Subagentes` [#1292](../../issues/1292)
-  - Correções e melhorias [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
+- 20270102 v0.157.0
+  - Melhorias na tradução de `quadrinhos` [#1297](../../issues/1297)
+    - Qualidade da diagramação de texto significativamente melhorada
+    - Qualidade do layout de quadrinhos estilo `CG` significativamente melhorada
+    - Agora é possível pedir ao `AGENT` para alterar estilos de texto como fonte, peso, tamanho, cor e contorno [#1309](../../issues/1309)
+  - Nova habilidade de formato para a engine `ANIM/CROWD` [#1303](../../issues/1303)
+  - Correções e melhorias [#1304](../../issues/1304) [#1305](../../issues/1305) [#1315](../../issues/1315) [#1316](../../issues/1316)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

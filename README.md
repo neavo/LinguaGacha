@@ -56,7 +56,7 @@
 - 游戏引擎
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
   - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
-  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker` `ANIM/CROWD`
 
 ## 🛸 基本流程
 - 从 [发布页](https://github.com/neavo/LinguaGacha/releases) 下载应用
@@ -97,9 +97,13 @@
 - 你可以在 [Wiki](https://github.com/neavo/LinguaGacha/wiki) 找到各项功能的更详细介绍
 
 ## 📅 近期更新
-- 20261227 v0.156.0
-  - 通过 `子代理` 机制显著改善了 `术语提取` 和 `译文审校` 的速度和效果 [#1292](../../issues/1292)
-  - 修复与改进 [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
+- 20270102 v0.157.0
+  - `漫画` 翻译能力改进 [#1297](../../issues/1297)
+    - 显著改善了嵌字效果
+    - 显著提升了 `CG` 类漫画的排版效果
+    - 现在可以要求 `AGENT` 修改字体、字重、字号、字色与描边等文字样式了 [#1309](../../issues/1309)
+  - 新增格式技能 `ANIM/CROWD` 引擎 [#1303](../../issues/1303)
+  - 修复与改进 [#1304](../../issues/1304) [#1305](../../issues/1305) [#1315](../../issues/1315) [#1316](../../issues/1316)
 
 ## ❓ 常见问题
 - 可以不使用 `AGENT` 翻译吗\

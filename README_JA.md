@@ -59,7 +59,7 @@
 - ゲームエンジン
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
   - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
-  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker` `ANIM/CROWD`
 
 ## 🛸 ワークフロー
 - [リリースページ](https://github.com/neavo/LinguaGacha/releases) からアプリケーションをダウンロード
@@ -100,9 +100,13 @@
 - 各機能の詳しい説明は [Wiki](https://github.com/neavo/LinguaGacha/wiki) をご覧ください
 
 ## 📅 最近の更新
-- 20261227 v0.156.0
-  - `サブエージェント` 機構により `用語抽出` と `訳文レビュー` の速度と品質が大幅に向上 [#1292](../../issues/1292)
-  - 修正と改善 [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
+- 20270102 v0.157.0
+  - `漫画` 翻訳機能の改善 [#1297](../../issues/1297)
+    - 写植の仕上がりを大幅に改善
+    - `CG` 系漫画のレイアウト品質を大幅に向上
+    - `AGENT` にフォント、太さ、サイズ、文字色、縁取りなどのテキストスタイル変更を依頼可能に [#1309](../../issues/1309)
+  - `ANIM/CROWD` エンジン向けの形式スキルを追加 [#1303](../../issues/1303)
+  - 修正と改善 [#1304](../../issues/1304) [#1305](../../issues/1305) [#1315](../../issues/1315) [#1316](../../issues/1316)
 
 ## ❓ よくある質問
 - `AGENT` を使わずに翻訳できますか\

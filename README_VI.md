@@ -56,7 +56,7 @@
 - Engine game
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
   - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
-  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker` `ANIM/CROWD`
 
 ## 🛸 Quy trình cơ bản
 - Tải ứng dụng từ [trang Releases](https://github.com/neavo/LinguaGacha/releases)
@@ -97,9 +97,13 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261227 v0.156.0
-  - Cải thiện đáng kể tốc độ và chất lượng của `trích xuất thuật ngữ` và `rà soát bản dịch` nhờ cơ chế `Tác tử phụ` [#1292](../../issues/1292)
-  - Sửa lỗi và cải tiến [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
+- 20270102 v0.157.0
+  - Cải tiến khả năng dịch `truyện tranh` [#1297](../../issues/1297)
+    - Cải thiện đáng kể chất lượng dàn chữ
+    - Nâng cao đáng kể chất lượng bố cục cho truyện tranh dạng `CG`
+    - Giờ có thể yêu cầu `AGENT` thay đổi kiểu chữ như phông chữ, độ đậm, cỡ chữ, màu chữ và viền chữ [#1309](../../issues/1309)
+  - Thêm kỹ năng định dạng cho engine `ANIM/CROWD` [#1303](../../issues/1303)
+  - Sửa lỗi và cải tiến [#1304](../../issues/1304) [#1305](../../issues/1305) [#1315](../../issues/1315) [#1316](../../issues/1316)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

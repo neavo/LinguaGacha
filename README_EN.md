@@ -59,7 +59,7 @@
 - Game Engines
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
   - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
-  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker` `ANIM/CROWD`
 
 ## 🛸 Basic Workflow
 - Download application from [Releases page](https://github.com/neavo/LinguaGacha/releases)
@@ -100,9 +100,13 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261227 v0.156.0
-  - Significantly improved speed and quality of `glossary extraction` and `translation review` via `Subagents` [#1292](../../issues/1292)
-  - Fixes and improvements [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
+- 20270102 v0.157.0
+  - Improved `comic` translation [#1297](../../issues/1297)
+    - Significantly improved typesetting quality
+    - Significantly improved layout quality for `CG`-style comics
+    - You can now ask `AGENT` to customize text styles such as font, font weight, font size, text color, and stroke [#1309](../../issues/1309)
+  - Added format skill for the `ANIM/CROWD` engine [#1303](../../issues/1303)
+  - Fixes and improvements [#1304](../../issues/1304) [#1305](../../issues/1305) [#1315](../../issues/1315) [#1316](../../issues/1316)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\

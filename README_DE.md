@@ -56,7 +56,7 @@
 - Spiel-Engines
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
   - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
-  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker` `ANIM/CROWD`
 
 ## 🛸 Erste Schritte
 - Laden Sie die Anwendung von der [Release-Seite](https://github.com/neavo/LinguaGacha/releases) herunter
@@ -97,9 +97,13 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261227 v0.156.0
-  - Geschwindigkeit und Qualität von `Glossarextraktion` und `Übersetzungsprüfung` durch `Subagenten` deutlich verbessert [#1292](../../issues/1292)
-  - Fehlerbehebungen und Verbesserungen [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
+- 20270102 v0.157.0
+  - Übersetzung von `Comics` verbessert [#1297](../../issues/1297)
+    - Qualität des Textsatzes deutlich verbessert
+    - Layoutqualität bei `CG`-Comics deutlich gesteigert
+    - `AGENT` kann nun Textstile wie Schriftart, Schriftstärke, Schriftgröße, Textfarbe und Kontur anpassen [#1309](../../issues/1309)
+  - Format-Skill für die `ANIM/CROWD`-Engine hinzugefügt [#1303](../../issues/1303)
+  - Fehlerbehebungen und Verbesserungen [#1304](../../issues/1304) [#1305](../../issues/1305) [#1315](../../issues/1315) [#1316](../../issues/1316)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\
