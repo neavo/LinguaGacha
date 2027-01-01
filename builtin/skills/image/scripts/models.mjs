@@ -79,28 +79,26 @@ async function read_remote_sha256(model) {
   }
 }
 
+const MODEL_FILE = "onnx/model.onnx"; // 各视觉权重仓库内的 ONNX 文件相对路径。
+/** 构造单个权重仓库的 ModelScope / HuggingFace 主备镜像地址列表。 */
+const mirrors = (repo, file = MODEL_FILE) => [
+  `https://modelscope.cn/models/neavo7/${repo}/resolve/master/${file}`,
+  `https://huggingface.co/neavo/${repo}/resolve/main/${file}`,
+];
+
 /** 图片技能推理模型清单；已有文件沿用，缺失时从远端主备镜像拉取。 */
 export const IMAGE_RESOURCES = Object.freeze({
   layout: {
-    file: "lg_layout_20270101/model.onnx",
-    urls: [
-      "https://modelscope.cn/models/neavo7/LGLayout-20270101/resolve/master/onnx/model.onnx",
-      "https://huggingface.co/neavo/LGLayout-20270101/resolve/main/onnx/model.onnx",
-    ],
+    file: "lg_layout_20270101_v2/model.onnx",
+    urls: mirrors("LGLayout-20270101-v2"),
   },
   text_mask: {
-    file: "lg_text_mask_20270101/model.onnx",
-    urls: [
-      "https://modelscope.cn/models/neavo7/LGTextMask-20270101/resolve/master/onnx/model.onnx",
-      "https://huggingface.co/neavo/LGTextMask-20270101/resolve/main/onnx/model.onnx",
-    ],
+    file: "lg_text_mask_20270101_v2/model.onnx",
+    urls: mirrors("LGTextMask-20270101-v2"),
   },
   inpaint: {
-    file: "lg_inpaint_20270101/model.onnx",
-    urls: [
-      "https://modelscope.cn/models/neavo7/LGInpaint-20270101/resolve/master/onnx/model.onnx",
-      "https://huggingface.co/neavo/LGInpaint-20270101/resolve/main/onnx/model.onnx",
-    ],
+    file: "lg_inpaint_20270101_v2/model.onnx",
+    urls: mirrors("LGInpaint-20270101-v2"),
   },
 });
 

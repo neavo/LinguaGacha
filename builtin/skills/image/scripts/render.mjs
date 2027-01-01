@@ -206,7 +206,7 @@ function plan_page(page, records, rows, styleOverride, { assetRoot, scratch, pre
     else if (decision.output === null) entry.reason = "translation_incomplete";
     else {
       const { text } = decision;
-      // 包内字段由 `helper.py` 经 `layout.layout_fields` 统一读取；此处仅附带渲染期强制覆写项。
+      // 包内字段由 `compose.py` 经 `layout.layout_fields` 统一读取；此处仅附带渲染期强制覆写项。
       const lettering = text.trim()
         ? { regionId: region.regionId, text, ...styleOverride }
         : undefined;
