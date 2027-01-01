@@ -2,6 +2,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
   CompactionEntry,
+  SystemEntry,
   UserEntry,
   type ConversationId,
   type EntryId,
@@ -92,9 +93,25 @@ it("摘要与旧响应同时间戳时重新估算，新输入到来后允许再�
   expect(snapshot.tokens).toBeGreaterThan(AGENT_KEEP_RECENT_TOKENS);
   expect(snapshot.tokens).toBeLessThan(120_000);
   expect(snapshot.compactable).toBe(false);
+
+  // 仅追加系统提示基线或被排除终态的失败助手条目时，不存在新可切内容，不误报可压缩。
+  chat.append({
+    kind: SystemEntry.kind,
+    model: [{ role: "system", content: "系统指令", timestamp: 1 }],
+  });
+  chat.append({
+    kind: AssistantEntry.kind,
+    model: [{ ...response(120_000), stopReason: "error", errorMessage: "context overflow" }],
+  });
+  chat.append({
+    kind: AssistantEntry.kind,
+    model: [{ ...response(120_000), stopReason: "aborted" }],
+  });
+  expect(chat.read().compactable).toBe(false);
+
   chat.append({
     kind: UserEntry.kind,
-    model: [{ role: "user", content: "继续", timestamp: 1 }],
+    model: [{ role: "user", content: "继续", timestamp: 2 }],
   });
   expect(chat.read().compactable).toBe(true);
 });

@@ -99,6 +99,7 @@ console.log(JSON.stringify(result, null, 2));
 |`invalid_change`（Godot 包变化）|外部包集合已变动。重新调用 `inspectSources`，与用户确认新的完整覆盖顺序后再提交|
 |`merge_conflict`|同批记录对同一对象、同一 `source_path` 或同一显式 `file_path` 重复或冲突。按 `line` 与 `conflicts` 去重修正后重提|
 |`fp_mismatch`|工程文件清单在快照后已变动。重读最新 `project_meta.json`，核对前序操作或用户编辑是否已完成同类变更，再基于最新快照重做清单|
+|`receipt_file`|回执超长截断时的完整 JSON 路径；需逐项核对 `rejected`、`parse_failed` 或 `contested` 时用脚本读取该文件|
 |`runtime.busy`|工程正有其他写入或批量翻译进行。告知占用状态或待空闲后再提交，不反复盲目重试|
 
 > `inspectSources` 仅识别来源，不保证内容解析成功，最终资产状态以提交回执为准。

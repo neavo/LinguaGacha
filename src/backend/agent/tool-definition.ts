@@ -9,6 +9,9 @@ import type { JsonRecord } from "../../domain/json";
 import { is_app_error, type AppError } from "../../shared/error";
 import { JsonTool } from "../../shared/utils/json-tool";
 
+/** 产品工具出口的全局硬熔断字节上限；各工具自管更低结构化额度，此处仅防异常大回执毒化上下文。 */
+export const AGENT_TOOL_OUTPUT_MAX_BYTES = 128 * 1024;
+
 /** 工具直接采用 durable 的参数与调用上下文；副作用默认不可安全重放。 */
 export function define_agent_tool<TParams extends object, TDetails extends JsonValue = JsonValue>(
   definition: ToolRegistration<TParams, TDetails>,
@@ -24,10 +27,10 @@ export function define_agent_tool<TParams extends object, TDetails extends JsonV
       `Agent tool "${definition.name}" parameters must use a plain object root schema`,
     );
   }
-  // 产品工具已经拥有输出额度；SDK 再次裁剪会破坏结构化 JSON 和图片说明。
+  // 仅设字节熔断底线，禁用行数限额以免误切含多行正文、技能文件或 `<available_skills>` 的合法输出。
   return defineTool({
     replay: "unsafe",
-    outputLimits: { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: Number.MAX_SAFE_INTEGER },
+    outputLimits: { maxBytes: AGENT_TOOL_OUTPUT_MAX_BYTES, maxLines: Number.MAX_SAFE_INTEGER },
     ...definition,
   });
 }

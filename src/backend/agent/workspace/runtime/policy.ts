@@ -15,4 +15,5 @@ export const AGENT_WORKSPACE_RUNTIME_POLICY = Object.freeze({
   // 两路分别限额，超限时各自平分头尾预览预算。
   inlineStdoutBytes: 16 * 1024,
   inlineStderrBytes: 8 * 1024,
+  inlineApplyReceiptBytes: 16 * 1024, // apply 回执内联上限，超限时摘要返回并将完整回执落盘
 });

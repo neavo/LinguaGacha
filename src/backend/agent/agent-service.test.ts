@@ -1,6 +1,9 @@
 import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Database } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createFauxCore,
   createProvider,
@@ -44,6 +47,11 @@ import { find_runtime_model_by_id, resolve_model_for_usage } from "../model/mode
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentSkillsService } from "./agent-skills-service";
 import type { AgentSkillPackage } from "./agent-skills";
+import {
+  AGENT_SUBAGENT_BATCH_RESULT_MAX_BYTES,
+  AGENT_SUBAGENT_RESULT_MAX_BYTES,
+  type AgentSubagentToolResult,
+} from "./agent-subagent";
 import { AgentToolError } from "./tool-definition";
 import type { AgentWorkspacePort } from "./workspace/service";
 
@@ -1734,6 +1742,59 @@ describe("AgentService", () => {
       expect(new Set(results.map((item) => item.agent)).size).toBe(expected);
     },
   );
+
+  it("整批子代理超 32 KiB 时收窄内联并补写 result.md，且保留单只已落盘的完整全文", async () => {
+    const temp_root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-subagent-batch-"));
+    onTestFinished(() => fs.rmSync(temp_root, { recursive: true, force: true }));
+    const { service, workspace } = await create_service();
+    workspace.root_path = temp_root;
+    workspace.ensure_subagent_directory.mockImplementation(async (workDir: string) => {
+      const abs = path.join(temp_root, workDir);
+      fs.mkdirSync(abs, { recursive: true });
+      return abs;
+    });
+
+    // 任务 0 超过单只 16 KiB 阈值（先落盘完整 24 KiB），任务 1-3 各约 12 KiB（整批超 32 KiB）。
+    const oversized_single = "甲".repeat(Math.ceil((AGENT_SUBAGENT_RESULT_MAX_BYTES * 1.5) / 3));
+    const medium_body = (tag: string) => tag.repeat(4000);
+    const prompts = ["单只超限", "中号一", "中号二", "中号三"];
+    fake_state.respond = (context) => {
+      const task = read_last_user_text(context);
+      if (task === "单只超限") return fauxAssistantMessage(oversized_single);
+      if (task === "中号一") return fauxAssistantMessage(medium_body("乙"));
+      if (task === "中号二") return fauxAssistantMessage(medium_body("丙"));
+      if (task === "中号三") return fauxAssistantMessage(medium_body("丁"));
+      if (context.messages.some((m) => m.role === "toolResult"))
+        return fauxAssistantMessage("汇总");
+      return fauxAssistantMessage(fauxToolCall("subagent", { prompts }), { stopReason: "toolUse" });
+    };
+
+    await service.send_message({ text: "派发整批" });
+    await wait_for_idle(service);
+
+    const tool_result = fake_state.model_contexts.at(-1)!.find((m) => m.role === "toolResult")!;
+    const raw_text = tool_result.content.find((part) => part.type === "text")!.text;
+    expect(Buffer.byteLength(raw_text)).toBeLessThanOrEqual(AGENT_SUBAGENT_BATCH_RESULT_MAX_BYTES);
+    const { results } = JSON.parse(raw_text) as { results: AgentSubagentToolResult[] };
+    expect(results).toHaveLength(4);
+    for (const item of results) {
+      expect(item.truncated).toBe(true);
+      expect(item.result_file).toBe(`${item.work_dir}/result.md`);
+    }
+    // 单只已落盘的完整 24 KiB 原文绝对不能被批内收窄覆盖成 16 KiB 截断版。
+    expect(fs.readFileSync(path.join(temp_root, results[0]!.result_file!), "utf8")).toBe(
+      oversized_single,
+    );
+    expect(fs.readFileSync(path.join(temp_root, results[1]!.result_file!), "utf8")).toBe(
+      medium_body("乙"),
+    );
+    expect(fs.readFileSync(path.join(temp_root, results[2]!.result_file!), "utf8")).toBe(
+      medium_body("丙"),
+    );
+    expect(fs.readFileSync(path.join(temp_root, results[3]!.result_file!), "utf8")).toBe(
+      medium_body("丁"),
+    );
+  });
 
   /** 在内存数据库中打开真实会话，工作区、供应商和批量任务由用例控制。 */
   async function create_service({

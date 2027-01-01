@@ -2,7 +2,10 @@ import { Type } from "typebox";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
 import { agent_tool_result, define_agent_tool } from "../tool-definition";
+import { AGENT_WORKSPACE_RUNTIME_POLICY } from "../workspace/runtime/policy";
 import type { AgentWorkspacePort } from "../workspace/service";
+
+const RECEIPT_KIB = AGENT_WORKSPACE_RUNTIME_POLICY.inlineApplyReceiptBytes / 1024; // 内联回执配额（KiB）
 
 /** 提交工作区中已准备的工程变更清单，并返回生效结果与最新分区修订。 */
 export function create_agent_workspace_apply_tool(
@@ -29,6 +32,9 @@ export function create_agent_workspace_apply_tool(
       "|`rejected`|被拒记录数组：含 `scope`（四类质量规则条目统一归入 `quality` 并附 `kind`）、`op`、`reason`，按类型附带 `id`、`line`、`file_path`、`source_path`、`path`、`message` 及路径冲突数组 `conflicts`|",
       "|`cleared`|存在任一实际生效写入或外部漂移（`fp_mismatch`、`target_missing`）时为 `true` 并清空 `changes/`；否则为 `false` 保留原清单|",
       "|`revisions`|提交后各工程分区（`files`、`items`、`proofreading`、`quality`、`prompts`、`knowledge`）的最新修订|",
+      "",
+      `- 完整回执超过 ${RECEIPT_KIB} KiB 时返回有界摘要并标记 \`truncated: true\`；附带 \`receipt_file\`（工作区相对路径）时，可用 \`workspace_run\` 读取完整 JSON。`,
+      "- 截断回执含被拒记录时顶层附 `rejected_total`，`rejected[]` 按错误模式聚合（频次降序，每条附 `count` 表示同类条数）；超长文本与文件明细按预算裁剪。",
       "",
       "### `applied` 字段",
       "",

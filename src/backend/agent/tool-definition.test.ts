@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AppError } from "../../shared/error";
 import {
+  AGENT_TOOL_OUTPUT_MAX_BYTES,
   AgentToolError,
   agent_tool_result,
   define_agent_tool,
@@ -66,6 +67,17 @@ describe("Agent 工具公共边界", () => {
         execute: vi.fn(),
       }),
     ).toThrow();
+
+    const default_tool = define_agent_tool({
+      name: "default_limits_tool",
+      description: "默认熔断上限",
+      parameters: Type.Object({}),
+      execute: vi.fn(),
+    });
+    expect(default_tool.outputLimits).toEqual({
+      maxBytes: AGENT_TOOL_OUTPUT_MAX_BYTES,
+      maxLines: Number.MAX_SAFE_INTEGER,
+    });
   });
 
   it("取消要求信号与取消事实，真实故障与复合失败仍保留", async () => {

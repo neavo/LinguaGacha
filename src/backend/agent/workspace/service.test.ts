@@ -13,7 +13,11 @@ import {
   AGENT_WORKSPACE_PATHS,
   AGENT_WORKSPACE_QUALITY_ENTRY_PATHS,
 } from "./paths";
-import { AGENT_WORKSPACE_RUN_ROOT, AGENT_WORKSPACE_WORK_ROOT } from "./runtime/policy";
+import {
+  AGENT_WORKSPACE_RUN_ROOT,
+  AGENT_WORKSPACE_RUNTIME_POLICY,
+  AGENT_WORKSPACE_WORK_ROOT,
+} from "./runtime/policy";
 import { AgentWorkspaceRunError } from "./runtime/runner";
 import {
   create_fixture,
@@ -452,6 +456,95 @@ describe("AgentWorkspaceService", () => {
       await scripts;
     }
     await expect(f.service.apply_workspace()).resolves.toMatchObject({ status: "unchanged" });
+  });
+
+  it("超大 apply 回执完整落盘 work/runs 并返回有界摘要，落盘失败降级且不破坏已提交事务", async () => {
+    const native = new NativeFs();
+    const f = await create_fixture(native);
+    await run_ws(f);
+
+    // 制造大量非法 status 变更行（含 1 条合法条目），触发超 16 KiB 回执与部分提交。
+    const invalid_rows = Array.from({ length: 400 }, (_, i) => ({
+      item_id: 100 + i,
+      fp: "deadbeef",
+      status: "RULE_SKIPPED",
+    }));
+    write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.items.updates.path, [
+      { item_id: 1, fp: item_fp(f.active_path(), 1), dst: "译文-1" },
+      ...invalid_rows,
+    ]);
+
+    const summary = await f.service.apply_workspace();
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThanOrEqual(
+      AGENT_WORKSPACE_RUNTIME_POLICY.inlineApplyReceiptBytes,
+    );
+    expect(summary).toMatchObject({
+      status: "partial",
+      applied: { items: { updated: 1 } },
+      cleared: true,
+      truncated: true,
+      rejected_total: 400,
+    });
+    const receipt_file = summary["receipt_file"];
+    expect(typeof receipt_file).toBe("string");
+    expect(path.posix.dirname(receipt_file as string)).toBe(AGENT_WORKSPACE_RUN_ROOT);
+    expect((receipt_file as string).endsWith(".apply.json")).toBe(true);
+    expect(summary["rejected"]).toEqual([
+      expect.objectContaining({
+        scope: "items",
+        op: "update",
+        reason: "invalid_change",
+        path: "/status",
+        count: 400,
+      }),
+    ]);
+    const full = read_json(path.join(f.workspace_root, receipt_file as string));
+    expect(full).toMatchObject({
+      status: "partial",
+      applied: { items: { updated: 1 } },
+      cleared: true,
+    });
+    expect(full["rejected"]).toHaveLength(400);
+
+    // 落盘失败时记录告警、省略 `receipt_file` 并仍返回有界摘要，已提交写入保持生效。
+    await run_ws(f);
+    write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.items.updates.path, [
+      { item_id: 2, fp: item_fp(f.active_path(), 2), dst: "译文-2" },
+      ...invalid_rows,
+    ]);
+    f.log_append.mockClear();
+    const write_spy = vi
+      .spyOn(native, "write_file")
+      .mockRejectedValueOnce(new Error("ENOSPC: disk full"));
+    try {
+      const degraded = await f.service.apply_workspace();
+      expect(Buffer.byteLength(JSON.stringify(degraded))).toBeLessThanOrEqual(
+        AGENT_WORKSPACE_RUNTIME_POLICY.inlineApplyReceiptBytes,
+      );
+      expect(degraded).toMatchObject({
+        status: "partial",
+        applied: { items: { updated: 1 } },
+        cleared: true,
+        truncated: true,
+        rejected_total: 400,
+      });
+      expect(degraded).not.toHaveProperty("receipt_file");
+      expect(f.write_store).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          batch: expect.objectContaining({
+            items: [expect.objectContaining({ item_id: 2, update: { dst: "译文-2" } })],
+          }),
+        }),
+      );
+      expect(
+        fs.existsSync(path.join(f.active_path(), AGENT_WORKSPACE_CHANGES.items.updates.path)),
+      ).toBe(false);
+      expect(f.log_append).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "warning", source: "agent_workspace" }),
+      );
+    } finally {
+      write_spy.mockRestore();
+    }
   });
 });
 const quality_fp = (ws: string, kind: QualityRuleKind, id: string) =>

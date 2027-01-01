@@ -8,6 +8,7 @@ import {
 } from "../batch-request/batch-request-service";
 import { AgentCompactionError } from "./agent-compaction";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import type { ProjectDatabase } from "../database/database-operations";
 import type { AgentChatStorage, AgentChatRecord } from "../database/agent-chat-storage";
 import { create_agent_workspace_apply_tool } from "./tools/workspace-apply";
@@ -33,6 +34,7 @@ import {
   type AgentSubmitOptions,
 } from "./agent-chat";
 
+import { default_native_fs } from "../../native/native-fs";
 import { resolve_app_locale } from "../../domain/app-language";
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
@@ -89,6 +91,7 @@ import { create_agent_workspace_run_tool } from "./tools/workspace-run";
 import { create_agent_subagent_tool } from "./tools/subagent";
 import { AGENT_WORKSPACE_SUBAGENTS_ROOT } from "./workspace/runtime/policy";
 import {
+  bound_subagent_batch_results,
   pick_subagent_personas,
   subagent_round_entry_id,
   type AgentSubagentToolResult,
@@ -1685,7 +1688,17 @@ export class AgentService {
     await Promise.all(personas.map(runWorker));
     if (cancelError !== undefined) throw cancelError;
     signal.throwIfAborted();
-    return results;
+    return await bound_subagent_batch_results(results, {
+      writeResultFile: (relative_path, content) =>
+        default_native_fs.write_file(path.join(this.workspace.root_path, relative_path), content),
+      onWriteError: (relative_path, error) => {
+        this.log_manager.scope({ chat_id: this.chat_id }).warning("写入子代理完整汇报失败。", {
+          source: "agent_subagent",
+          context: { path: relative_path },
+          error,
+        });
+      },
+    });
   }
 
   /** 每个可见增量参与对应会话的测速统计，主控与并发子代理共用同一套采样与发布节奏。 */
