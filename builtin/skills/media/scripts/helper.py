@@ -13,6 +13,7 @@ import threading
 import traceback
 from collections import Counter, deque
 from contextlib import closing
+from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
@@ -50,12 +51,6 @@ PIXEL_GATE_FLAT_NORM = 1e-3  # 低对比度缩略图的去均值范数下限，�
 PIXEL_GATE_FLAT_MAD = 3.0  # 低对比度缩略图的平均绝对误差上限。
 PIXEL_GATE_MIN_EDGE = 2  # 生成像素快路径缩略图所需的最小文字块宽高（像素）。
 PATCH_MARGIN = 2  # 局部裁图锚点四边额外像素，匹配全图 INTER_CUBIC 透视插值。
-# 各平台硬解帧直通映射：先在硬件帧上执行 fps 抽帧再 hwdownload，避免回传被丢弃的 96.7% 帧。
-HWACCEL_BY_PLATFORM = {
-    "win32": ("d3d11va", "d3d11"),
-    "darwin": ("videotoolbox", "videotoolbox_vld"),
-    "linux": ("vaapi", "vaapi"),
-}
 LINE_GAP = (
     0.6  # 行间距小于较矮一行高度的该倍数时视为同一块（经验值），两行硬字幕合成一块。
 )
@@ -105,21 +100,51 @@ def log(message):
     print(message, file=sys.stderr, flush=True)
 
 
-def ffmpeg_process(args):
-    """诊断信息直接进日志。"""
-    return subprocess.Popen(args, stdout=subprocess.PIPE)
+_NO_WINDOW = (
+    subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+)  # Windows 隐藏窗口。
+FFMPEG_STDERR_TAIL = 64 * 1024  # 保留 stderr 尾部字节上限，防管道死锁。
 
 
-def finish(process, consumed):
-    """消费者提前停止时结束 ffmpeg；完整读完时要求正常退出。"""
+def ffmpeg_process(args, *, capture_stderr=False):
+    """启动 FFmpeg 子进程；`capture_stderr` 为真时后台排空 stderr 尾部，避免管道死锁。"""
+    process = subprocess.Popen(
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if capture_stderr else None,
+        creationflags=_NO_WINDOW,
+    )
+    if not capture_stderr:
+        return process
+    tail = bytearray()
+
+    def drain():
+        """持续排空 stderr 并保留尾部窗口。"""
+        while chunk := process.stderr.read(4096):
+            tail.extend(chunk)
+            if len(tail) > FFMPEG_STDERR_TAIL:
+                del tail[:-FFMPEG_STDERR_TAIL]
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    return process, reader, tail
+
+
+def finish(process, consumed, *, reader=None, check=True):
+    """消费者提前停止时结束 FFmpeg 并释放管道；`check` 为真时要求完整消费正常退出。"""
     try:
         if not consumed and process.poll() is None:
             process.kill()
         code = process.wait()
-        if consumed and code != 0:
-            raise RuntimeError(f"ffmpeg 解码失败 ({code})")
     finally:
         process.stdout.close()
+        if reader is not None:
+            reader.join()
+            process.stderr.close()
+    if check and consumed and code != 0:
+        raise RuntimeError(f"ffmpeg 解码失败 ({code})")
+    return code
 
 
 # ---------------------------------------------------------------- 语音
@@ -331,6 +356,22 @@ def align(runtime, ffmpeg, source, track, center, ranges):
 
 # ---------------------------------------------------------------- 画面
 
+HWACCEL_PROBE_TIMEOUT = 10  # 探测 FFmpeg `-hwaccels` 的超时秒数。
+SW_FORMAT_8BIT = "nv12"  # 8-bit 硬件帧下载目标像素格式。
+SW_FORMAT_10BIT = "p010le"  # 10-bit 硬件帧下载目标像素格式。
+NV12_DOWNLOAD_ERROR = "Invalid output format nv12 for hwframe download"  # 10-bit 硬件帧拒绝 nv12 的特征错误。
+LINUX_DRM_DIR = Path("/dev/dri")  # Linux DRM 渲染节点目录。
+LINUX_SYS_DRM_DIR = Path("/sys/class/drm")  # Linux DRM sysfs 驱动元数据目录。
+LINUX_EXCLUDED_DRM_DRIVERS = frozenset(
+    {"vgem", "nvidia"}
+)  # VAAPI 跳过虚拟与闭源 NVIDIA 驱动。
+LINUX_CUDA_DEVICES = (
+    Path("/dev/nvidiactl"),  # 原生 Linux NVIDIA 驱动设备。
+    Path("/dev/dxg"),  # WSL2 GPU 直通设备。
+)
+# 按 (ffmpeg, source, hwaccel) 缓存本进程已确认成功的解码模式 (hwaccel, hw_format, device, sw_format) 或 None。
+_decode_mode_cache = {}
+
 
 def frame_size(width, height):
     """解码尺寸：长边不超过 MAX_EDGE，保持比例，不放大。"""
@@ -338,21 +379,104 @@ def frame_size(width, height):
     return round(width * scale), round(height * scale)
 
 
-def _decode_args(ffmpeg, source, size, fps, start, duration, skip_noref, hw):
+@cache
+def _supported_hwaccels(ffmpeg):
+    """查询并缓存指定 FFmpeg 支持的硬解后端集合；探测失败或超时按无硬解回落 CPU。"""
+    try:
+        completed = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-hwaccels"],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=HWACCEL_PROBE_TIMEOUT,
+            creationflags=_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    if completed.returncode != 0:
+        return frozenset()
+    # 跳过标题行（如 "Hardware acceleration methods:"），只保留纯后端名称。
+    return frozenset(
+        line.lower()
+        for raw in completed.stdout.splitlines()
+        if (line := raw.strip()) and not line.endswith(":") and " " not in line
+    )
+
+
+def _linux_render_nodes():
+    """枚举当前进程可读写且非 vgem/nvidia 的 Linux DRM render 节点，按节点号数字升序。"""
+    try:
+        entries = list(LINUX_DRM_DIR.iterdir())
+    except OSError:
+        return []
+    nodes = []
+    for entry in entries:
+        suffix = entry.name.removeprefix("renderD")
+        if suffix == entry.name or not (suffix.isascii() and suffix.isdigit()):
+            continue
+        if not os.access(entry, os.R_OK | os.W_OK):
+            continue
+        try:
+            driver = Path(
+                os.readlink(LINUX_SYS_DRM_DIR / entry.name / "device" / "driver")
+            ).name.lower()
+        except OSError:  # 容器缺少 sysfs 或驱动链接时按未知处理，交由后续试探裁决。
+            driver = None
+        if driver not in LINUX_EXCLUDED_DRM_DRIVERS:
+            nodes.append((int(suffix), str(entry)))
+    return [node for _, node in sorted(nodes)]
+
+
+def _hwaccel_candidates(ffmpeg):
+    """按当前平台与 FFmpeg 实际支持的后端生成 `(hwaccel, hw_format, device)` 硬解候选。"""
+    supported = _supported_hwaccels(ffmpeg)
+    if sys.platform == "win32":
+        return [("d3d11va", "d3d11", None)] if "d3d11va" in supported else []
+    if sys.platform == "darwin":
+        return (
+            [("videotoolbox", "videotoolbox_vld", None)]
+            if "videotoolbox" in supported
+            else []
+        )
+    if not sys.platform.startswith("linux"):
+        return []
+    # 显式绑定 renderD 节点，既避开 nvidia-drm 与多卡漂移，又保留多节点回退顺序。
+    candidates = (
+        [("vaapi", "vaapi", node) for node in _linux_render_nodes()]
+        if "vaapi" in supported
+        else []
+    )
+    if "cuda" in supported and any(dev.exists() for dev in LINUX_CUDA_DEVICES):
+        candidates.append(("cuda", "cuda", None))
+    return candidates
+
+
+def _use_hwaccel(runtime):
+    """仅用户手动指定 CPU 时跳过硬解，自动模式（含 WebGPU 降级）仍启用视频硬解。"""
+    return runtime.device != "cpu" or bool(runtime.fallback)
+
+
+def _decode_args(ffmpeg, source, size, fps, start, duration, skip_noref, mode):
     """组装硬件直通或纯 CPU 的 FFmpeg 抽帧参数。"""
     width, height = size
     args = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error"]
-    if hw:
-        hwaccel, hw_format = hw
-        args += ["-hwaccel", hwaccel, "-hwaccel_output_format", hw_format]
+    if mode is not None:
+        hwaccel, hw_format, device, sw_format = mode
+        args += ["-hwaccel", hwaccel]
+        if device:
+            args += ["-hwaccel_device", device]
+        args += ["-hwaccel_output_format", hw_format]
     if skip_noref:
         args += ["-skip_frame", "noref"]
     if start is not None:
         args += ["-ss", str(start), "-t", str(duration)]
     filters = [f"fps={fps}:start_time=0"]
-    if hw:
-        # 硬件帧在引擎内先完成抽帧，再按 8-bit/10-bit 通用格式下载到内存。
-        filters += ["hwdownload", "format=nv12|p010le"]
+    if mode is not None:
+        # 硬件帧先在引擎内抽帧再回传，避免拷贝丢弃帧；单格式下载以兼容 10-bit 切换。
+        filters += ["hwdownload", f"format={sw_format}"]
     filters.append(f"scale={width}:{height}")
     return args + [
         "-i",
@@ -371,37 +495,71 @@ def _decode_args(ffmpeg, source, size, fps, start, duration, skip_noref, hw):
     ]
 
 
-def decode(ffmpeg, source, size, fps, start=None, duration=None, skip_noref=False):
+def decode(
+    ffmpeg,
+    source,
+    size,
+    fps,
+    start=None,
+    duration=None,
+    skip_noref=False,
+    hwaccel=True,
+):
     """按固定帧率逐帧产出 BGR 画面。`start_time=0` 使第 i 帧正好是第 i/fps 秒，与音频零点一致。
 
-    优先使用硬件帧直通在抽帧后再回传内存；若首帧前硬件解码失败，自动无缝回退纯 CPU 解码。
+    按平台动态试探硬件直通（10-bit 自动切 `p010le`），首帧产出后按源缓存锁定模式；
+    首帧前硬件失败静默切下一候选或回退纯 CPU，`hwaccel=False` 时直接走 CPU。
     """
     width, height = size
     frame_bytes = width * height * 3
-    hw = HWACCEL_BY_PLATFORM.get(sys.platform)
-    modes = (hw, None) if hw else (None,)
-    for mode in modes:
-        process = ffmpeg_process(
-            _decode_args(ffmpeg, source, size, fps, start, duration, skip_noref, mode)
+    cache_key = (ffmpeg, source, hwaccel)
+    cached = cache_key in _decode_mode_cache
+    if cached:
+        attempts = deque([_decode_mode_cache[cache_key]])
+        had_hw = False
+    else:
+        candidates = _hwaccel_candidates(ffmpeg) if hwaccel else []
+        had_hw = bool(candidates)
+        attempts = deque((*candidate, SW_FORMAT_8BIT) for candidate in candidates)
+        attempts.append(None)  # 全部硬解候选失败或禁用硬解时回退纯 CPU。
+
+    while attempts:
+        mode = attempts.popleft()
+        process, reader, tail = ffmpeg_process(
+            _decode_args(ffmpeg, source, size, fps, start, duration, skip_noref, mode),
+            capture_stderr=True,
         )
         yielded, consumed = 0, False
         try:
             while len(data := process.stdout.read(frame_bytes)) == frame_bytes:
                 yielded += 1
+                if yielded == 1 and not cached:
+                    _decode_mode_cache[cache_key] = mode
+                    cached = True
+                    if mode is not None:
+                        hw, _, device, sw_format = mode
+                        detail = f"{device}，{sw_format}" if device else sw_format
+                        log(f"视频解码：{hw}（{detail}）")
+                    elif not hwaccel:
+                        log("视频解码：CPU（手动指定）")
+                    else:
+                        log(
+                            f"视频解码：CPU（{'硬解不可用，已回退' if had_hw else '无可用硬解'}）"
+                        )
                 yield np.frombuffer(data, np.uint8).reshape(height, width, 3)
             consumed = True
         finally:
-            try:
-                if not consumed and process.poll() is None:
-                    process.kill()
-                code = process.wait()
-            finally:
-                process.stdout.close()
-        if not consumed or code == 0:
+            code = finish(process, consumed, reader=reader, check=False)
+        if code == 0:
             return
-        if mode is None or yielded > 0:
+        stderr_text = tail.decode("utf-8", "replace").strip()
+        if mode is None or yielded > 0 or not attempts:
+            if stderr_text:
+                log(stderr_text)
             raise RuntimeError(f"ffmpeg 解码失败 ({code})")
-        # 首帧前硬解初始化失败（如编解码器不支持硬解或无硬件设备），回退纯 CPU 解码。
+        if mode[3] == SW_FORMAT_8BIT and NV12_DOWNLOAD_ERROR in stderr_text:
+            # 10-bit 硬件帧下载拒绝 nv12 时，在同一硬件候选上立刻切 p010le 重试。
+            attempts.appendleft((*mode[:3], SW_FORMAT_10BIT))
 
 
 class DetectedBlock(NamedTuple):
@@ -728,6 +886,7 @@ def scan(runtime, ffmpeg, source, width, height, out):
     `start/end` 是采样区间，`box` 是匹配框的并集。最大文字框的裁图用于后续看图。
     """
     size = frame_size(width, height)
+    use_hwaccel = _use_hwaccel(runtime)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     tracker, inflight = TextTracker(), deque()
@@ -750,7 +909,9 @@ def scan(runtime, ffmpeg, source, width, height, out):
         """后台连续读取 1 fps 画面并完成融合归一化，凑成 `DET_BATCH` 送往主线程。"""
         try:
             batch_meta, batch_inputs = [], []
-            with closing(decode(ffmpeg, source, size, 1, skip_noref=True)) as frames:
+            with closing(
+                decode(ffmpeg, source, size, 1, skip_noref=True, hwaccel=use_hwaccel)
+            ) as frames:
                 for second, frame in enumerate(frames):
                     if stop_decode.is_set():
                         return
@@ -852,7 +1013,7 @@ def refine_plan(rows, duration):
     return references, windows, requests
 
 
-def refine_frames(ffmpeg, source, size, duration, times):
+def refine_frames(ffmpeg, source, size, duration, times, hwaccel=True):
     """合并同一采样网格的邻近窗口，只向推理提交请求帧。长空档分开读取。"""
     runs = []
     step = 1 / REFINE_FPS
@@ -870,7 +1031,9 @@ def refine_frames(ffmpeg, source, size, duration, times):
         end = min(duration, run[-1] + step)
         wanted = set(run)
         with closing(
-            decode(ffmpeg, source, size, REFINE_FPS, run[0], end - run[0])
+            decode(
+                ffmpeg, source, size, REFINE_FPS, run[0], end - run[0], hwaccel=hwaccel
+            )
         ) as frames:
             for i, frame in enumerate(frames):
                 at = run[0] + i / REFINE_FPS
@@ -881,6 +1044,7 @@ def refine_frames(ffmpeg, source, size, duration, times):
 def refine(runtime, ffmpeg, source, width, height, duration, rows):
     """整批共享解码和检测，同一帧的唯一候选只识别一次。条目仍独立判定边界。"""
     size = frame_size(width, height)
+    use_hwaccel = _use_hwaccel(runtime)
     references, windows, requests = refine_plan(rows, duration)
     boxes = [
         (
@@ -971,7 +1135,9 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
     inflight_limit = (
         max(IN_FLIGHT, runtime.workers) - 1
     )  # 保持至少 IN_FLIGHT 批在途，高并发 CPU 时喂满全部通道。
-    with closing(refine_frames(ffmpeg, source, size, duration, requests)) as frames:
+    with closing(
+        refine_frames(ffmpeg, source, size, duration, requests, hwaccel=use_hwaccel)
+    ) as frames:
         for at, frame in frames:
             settle(inflight_limit)
             inflight.append(
