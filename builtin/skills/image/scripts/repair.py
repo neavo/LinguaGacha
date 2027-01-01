@@ -1,4 +1,4 @@
-"""用 LGTextMask 分割三通道笔画概率图并提取区域方向倾角，用 LaMa 修复背景。"""
+"""用 LGTextMask 分割三通道笔画概率图并提取区域方向倾角，用 LGInpaint 修复背景。"""
 
 import math
 from dataclasses import dataclass
@@ -21,9 +21,11 @@ SEG_ORIENT_TARGET_CHAR_PX = 20.0  # 重取方向头时对齐训练分布的目�
 SEG_DILATE_SMALL, SEG_DILATE_LARGE = 1, 2  # 覆盖抗锯齿过渡带。
 SEG_MAX_HOLE_AREA = 512  # 闭合厚描边大字内部封闭小针孔的面积上限（像素）。
 
-CONTEXT_RATIO, CONTEXT_MIN = 0.35, 64  # 裁窗留边占目标长边的比例与最小像素数。
-INPUT_EDGE = 768  # 限制 LaMa 裁窗长边，兼顾大块网点清晰度与 CPU 耗时。
-STRIDE = 64  # 避免大质数因子拖慢二维 FFT。
+# LGInpaint 按像素面积预算与紧凑短边留边裁窗，使绝大多数区域保持 1:1 原尺度推理。
+INPAINT_MAX_PIXELS = 768 * 768  # 单窗最大推理像素预算，兼顾网点清晰度与纯 CPU 耗时。
+INPAINT_MAX_EDGE, INPAINT_STRIDE = 1280, 64  # 单边缩放上限与动态 64 步长对齐值。
+INPAINT_PAD = (0.5, 64, 128)  # 按目标短边计算上下文留边比例与像素上下限。
+INPAINT_ENVELOPE_RADIUS = 12  # 图内 3× MaxPool2d(k=9) 方形 L∞ 安全包络半径（像素）。
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,11 +50,10 @@ def _scale_radius(size, spec):
 def _model_input(image, mask, edge, stride, *, max_pixels=None):
     """两种模型共用 RGB 与二值掩码输入，保持等比原锐度并在右/底补齐步长。"""
     h, w = mask.shape
-    scale = min(1.0, edge / max(h, w))  # 受单边上限约束的缩放比例。
+    scale = min(1.0, edge / max(h, w))  # 单边上限缩放比。
     if max_pixels is not None:
-        scale = min(
-            scale, math.sqrt(max_pixels / max(1, h * w))
-        )  # 叠加像素面积预算上限。
+        # 叠加像素面积预算上限，防止大方块窗口拖慢 CPU。
+        scale = min(scale, math.sqrt(max_pixels / max(1, h * w)))
     sh, sw = max(1, round(h * scale)), max(1, round(w * scale))
     # 右侧和底侧补齐步长。图像镜像延拓，提示掩码补零，避免生成额外目标或拉伸窄框。
     bottom, right = -sh % stride, -sw % stride
@@ -61,7 +62,8 @@ def _model_input(image, mask, edge, stride, *, max_pixels=None):
     else:
         resized = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
         scaled = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA)
-    rgb = cv2.copyMakeBorder(resized, 0, bottom, 0, right, cv2.BORDER_REFLECT)
+    border = cv2.BORDER_REFLECT_101 if min(sh, sw) > 1 else cv2.BORDER_REFLECT
+    rgb = cv2.copyMakeBorder(resized, 0, bottom, 0, right, border)
     # 直接生成通道所需的连续 NCHW 数据，避免拼接后再复制整张量。
     tensor = np.zeros((1, 4, sh + bottom, sw + right), np.float32)
     tensor[0, :3] = rgb[:, :, ::-1].transpose(2, 0, 1)
@@ -139,11 +141,12 @@ def text_mask(image, prompt, origin, forward, *, large_dilate=True, read_orient=
         erase_prob, core_prob, stroke_prob = channels
         orig_char = scaled_char
 
+    # 按字芯尺寸选择消字掩码抗锯齿外扩半径（像素）。
     radius = (
         SEG_DILATE_LARGE
         if large_dilate and orig_char is not None and orig_char >= SEG_LARGE_CHAR_PX
         else SEG_DILATE_SMALL
-    )  # 消字掩码抗锯齿外扩半径（像素）。
+    )
     mask = cv2.dilate(
         (erase_prob >= SEG_THRESHOLD).astype(np.uint8) * 255, fill.ellipse(radius)
     )
@@ -167,35 +170,85 @@ def text_mask(image, prompt, origin, forward, *, large_dilate=True, read_orient=
 
 
 class InvalidInpaintOutput(ValueError):
-    """模型应答无效时，自动消字可回退到本组填色。"""
+    """模型应答无效时抛出，由调用方保留原图或执行回退。"""
 
 
-def inpaint(image, mask, origin, forward, *, context_mask=None):
-    """从整页原图裁取 LaMa 上下文，按局部掩码的非零像素顺序返回修复结果。"""
+def inpaint(image, mask, origin, forward, *, write_mask=None, context_mask=None):
+    """从整页推理视图裁取动态 64 步长上下文并执行 LGInpaint，返回局部 `(repaired_bgr, written_mask)`。
+
+    - 在本区 `mask` 外按原图等效 12px 方形安全包络释放辉光/阴影清理能力，并与 `write_mask` 取交集护住邻区；
+    - 1:1 原尺度直接量化写回，仅在超大区下采样时对 1..12px 环形带叠加残差以保住高频网点与线稿。
+    """
+    win_h, win_w = mask.shape
     left, top = origin
     mx, my, w, h = cv2.boundingRect(mask)
-    target = mask[my : my + h, mx : mx + w]  # 裁窗始终包含目标外接框，未必包含整组。
-    x, y = left + mx, top + my  # 目标在原图中的左上角。
-    margin = max(CONTEXT_MIN, round(max(w, h) * CONTEXT_RATIO))
+    if not w or not h:
+        raise ValueError("Empty inpaint mask")
+    x, y = left + mx, top + my  # 目标外接框在整页中的左上角。
+    margin = _scale_radius(min(w, h), INPAINT_PAD)
     x0, y0 = max(0, x - margin), max(0, y - margin)
     x1, y1 = min(image.shape[1], x + w + margin), min(image.shape[0], y + h + margin)
     crop = image[y0:y1, x0:x1]
     ch, cw = crop.shape[:2]
-    dx, dy = x - x0, y - y0  # 目标在裁窗中的左上角。
-    window = np.s_[dy : dy + h, dx : dx + w]
     if context_mask is None:  # 手工编辑只遮挡指定笔画。
         infer_mask = np.zeros((ch, cw), np.uint8)
-        infer_mask[window] = target
+        infer_mask[y - y0 : y - y0 + h, x - x0 : x - x0 + w] = mask[
+            my : my + h, mx : mx + w
+        ]
     else:
         infer_mask = context_mask[y0:y1, x0:x1]  # 自动消字已汇总整页遮挡。
-    tensor, (sh, sw) = _model_input(crop, infer_mask, INPUT_EDGE, STRIDE)
+
+    tensor, (sh, sw) = _model_input(
+        crop,
+        infer_mask,
+        INPAINT_MAX_EDGE,
+        INPAINT_STRIDE,
+        max_pixels=INPAINT_MAX_PIXELS,
+    )
     try:
         output = forward(tensor)
     except ValueError as error:
         raise InvalidInpaintOutput("Invalid inpaint response") from error
-    if output.shape != (1, 3, *tensor.shape[2:]):
-        raise InvalidInpaintOutput("Invalid inpaint output")
-    restored = output[0].transpose(1, 2, 0)[:sh, :sw, ::-1]
-    restored = cv2.resize(restored, (cw, ch), interpolation=cv2.INTER_LINEAR)
-    pixels = restored[window][target > 0]  # 邻字只参与遮挡，不随本组写回。
-    return (pixels * 255).clip(0, 255).round().astype(np.uint8)
+
+    # 在裁窗与目标窗口交集内按原图等效 12px 方形包络扩张本区 `mask`，不带入邻字擦除结果。
+    native = (sh, sw) == (ch, cw)  # 是否命中 1:1 原尺度推理。
+    env_r = (
+        INPAINT_ENVELOPE_RADIUS
+        if native
+        else math.ceil(INPAINT_ENVELOPE_RADIUS / min(sh / ch, sw / cw))
+    )
+    env_kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT, (2 * env_r + 1, 2 * env_r + 1)
+    )
+    iy0, iy1 = max(top, y0), min(top + win_h, y1)
+    ix0, ix1 = max(left, x0), min(left + win_w, x1)
+    win_slice = np.s_[iy0 - top : iy1 - top, ix0 - left : ix1 - left]
+    crop_slice = np.s_[iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0]
+    sub_mask = mask[win_slice]
+    envelope = cv2.dilate(sub_mask, env_kernel) > 0
+    sub_written = (
+        envelope if write_mask is None else (envelope & (write_mask[win_slice] > 0))
+    )
+
+    repaired = image[top : top + win_h, left : left + win_w].copy()
+    written_mask = np.zeros((win_h, win_w), np.uint8)
+    if not sub_written.any():
+        return repaired, written_mask
+
+    out_bgr = output[0].transpose(1, 2, 0)[:sh, :sw, ::-1]
+    if native:
+        pred = out_bgr[crop_slice][sub_written]
+    else:
+        # 下采样时：掩码本体直取插值彻底去字，1..12px 环形带叠加低频残差保住原尺度网点与线稿。
+        direct = cv2.resize(out_bgr, (cw, ch), interpolation=cv2.INTER_LINEAR)
+        low_bgr = tensor[0, :3, :sh, :sw].transpose(1, 2, 0)[:, :, ::-1]
+        delta = cv2.resize(out_bgr - low_bgr, (cw, ch), interpolation=cv2.INTER_LINEAR)
+        ring_base = crop[crop_slice].astype(np.float32) / 255.0 + delta[crop_slice]
+        pred = np.where(sub_mask[:, :, None] > 0, direct[crop_slice], ring_base)[
+            sub_written
+        ]
+    repaired[win_slice][sub_written] = np.clip(pred * 255.0 + 0.5, 0, 255).astype(
+        np.uint8
+    )
+    written_mask[win_slice][sub_written] = 255
+    return repaired, written_mask

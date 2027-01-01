@@ -116,7 +116,7 @@ def legacy_text_color(bg_rgb):
         (c / 255.0) / 12.92 if c / 255.0 <= 0.04045 else ((c / 255.0 + 0.055) / 1.055) ** 2.4
         for c in bg_rgb
     ]
-    luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.722
+    luminance = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
     return [0, 0, 0] if (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) else [255, 255, 255]
 
 

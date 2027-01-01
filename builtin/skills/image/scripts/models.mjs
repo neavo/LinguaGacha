@@ -51,7 +51,7 @@ async function download_model(model, target) {
 async function read_remote_sha256(model) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(METADATA_TIMEOUT_MS)]);
-  let reachable = false;
+  let reachable = false; // 区分镜像全部失联与可达文件无 LFS 摘要。
   try {
     return await Promise.any(
       model.urls.map(async (url) => {
@@ -79,7 +79,7 @@ async function read_remote_sha256(model) {
   }
 }
 
-// 目标文件存在时沿用；缺失时从远端主分支取得当前版本。
+/** 图片技能推理模型清单；已有文件沿用，缺失时从远端主备镜像拉取。 */
 export const IMAGE_RESOURCES = Object.freeze({
   layout: {
     file: "lg_layout_20270101/model.onnx",
@@ -96,10 +96,10 @@ export const IMAGE_RESOURCES = Object.freeze({
     ],
   },
   inpaint: {
-    file: "lg_lama_onnx/model.onnx",
+    file: "lg_inpaint_20270101/model.onnx",
     urls: [
-      "https://modelscope.cn/models/neavo7/LGLaMa-ONNX/resolve/master/model.onnx",
-      "https://huggingface.co/neavo/LGLaMa-ONNX/resolve/main/model.onnx",
+      "https://modelscope.cn/models/neavo7/LGInpaint-20270101/resolve/master/onnx/model.onnx",
+      "https://huggingface.co/neavo/LGInpaint-20270101/resolve/main/onnx/model.onnx",
     ],
   },
 });
