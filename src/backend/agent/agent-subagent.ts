@@ -1,6 +1,7 @@
 import { type ConversationId, type EntryId, type EntryRecord } from "@earendil-works/pi-durable";
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import { is_model_thinking_level } from "../../domain/model";
+import { JsonTool } from "../../shared/utils/json-tool";
 import type {
   AgentChatModelBinding,
   AgentContextSnapshot,
@@ -16,6 +17,7 @@ import { AgentTimeline } from "./agent-timeline";
 export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start"; // 子会话首条持久化条目类型，用于重启与分叉重建关联
 export const AGENT_SUBAGENT_END_ENTRY_KIND = "linguagacha.subagent.end"; // 子会话结束时落盘的终态与均速条目，不修改主会话 AgentChatDoc
 export const AGENT_SUBAGENT_RESULT_MAX_BYTES = 16 * 1024; // 超过阈值时截断并将完整正文落盘至专属目录
+export const AGENT_SUBAGENT_BATCH_RESULT_MAX_BYTES = 32 * 1024; // 整批回执总字节上限，超限时动态收窄超额预览并补写 `result.md`
 
 /** 随子会话首条条目持久化，替代主会话双写，支撑重启与分叉重建。 */
 export type AgentSubagentStartData = Readonly<{
@@ -239,3 +241,100 @@ export type AgentSubagentToolResult = JsonRecord & {
   truncated?: boolean;
   error?: string;
 };
+
+/** 整批回执超限时按批内动态预算收窄超额 `result` 预览，仅对尚未落盘的条目补写 `result.md`。 */
+export async function bound_subagent_batch_results(
+  results: readonly AgentSubagentToolResult[],
+  options: Readonly<{
+    writeResultFile: (relativePath: string, content: string) => Promise<void>;
+    onWriteError?: (relativePath: string, error: unknown) => void;
+  }>,
+): Promise<AgentSubagentToolResult[]> {
+  const max_bytes = AGENT_SUBAGENT_BATCH_RESULT_MAX_BYTES;
+  if (Buffer.byteLength(JsonTool.stringifyStrict({ results })) <= max_bytes) {
+    return [...results];
+  }
+
+  const items = results.map((item) => ({ ...item }));
+  const skeleton_bytes = Buffer.byteLength(
+    JsonTool.stringifyStrict({ results: items.map((item) => ({ ...item, result: "" })) }),
+  );
+  const loads = items.map((item) => json_string_bytes(item.result));
+  const meta = items.map(truncation_meta_bytes);
+  const order = items.map((_, i) => i).sort((a, b) => loads[a]! - loads[b]!);
+
+  // 按 `result` 字节数升序注水：短汇报完整保留，仅对装不下的长汇报按剩余预算均分预览。
+  let remaining = max_bytes - skeleton_bytes;
+  let pending_meta = meta.reduce((sum, bytes) => sum + bytes, 0); // 尚未决定是否保留的条目若全截断所需的元数据总字节
+  let cut = order.length;
+  for (let k = 0; k < order.length; k++) {
+    const i = order[k]!;
+    // 本条完整保留时自身不产生截断元数据，仅为其后待决条目预留元数据空间。
+    const available = remaining - (pending_meta - meta[i]!);
+    if (available >= 0 && loads[i]! <= Math.floor(available / (order.length - k))) {
+      remaining -= loads[i]!;
+      pending_meta -= meta[i]!;
+    } else {
+      cut = k;
+      break;
+    }
+  }
+
+  let budget = Math.max(0, remaining - pending_meta);
+  for (let k = cut; k < order.length; k++) {
+    const item = items[order[k]!]!;
+    const full_text = item.result;
+    const preview = truncate_json_string(full_text, Math.floor(budget / (order.length - k)));
+    if (preview !== full_text) {
+      // 单只结算已落盘过完整 `result.md` 的条目绝不覆写，避免拿 16 KiB 预览盖掉磁盘全文。
+      if (item.result_file === undefined) {
+        const relative_path = `${item.work_dir}/result.md`;
+        try {
+          await options.writeResultFile(relative_path, full_text);
+          item.result_file = relative_path;
+        } catch (error) {
+          options.onWriteError?.(relative_path, error);
+        }
+      }
+      item.truncated = true;
+      item.result = preview;
+    }
+    budget = Math.max(0, budget - json_string_bytes(item.result));
+  }
+  return items;
+}
+
+/** 计算单条回执被截断时新增 `truncated` 与 `result_file` 字段的精确 JSON 字节开销。 */
+function truncation_meta_bytes(item: AgentSubagentToolResult): number {
+  return (
+    (item.truncated === true ? 0 : ',"truncated":true'.length) +
+    (item.result_file === undefined
+      ? Buffer.byteLength(
+          `,"result_file":${JsonTool.stringifyStrict(`${item.work_dir}/result.md`)}`,
+        )
+      : 0)
+  );
+}
+
+/** 字符串经 JSON 序列化后（不含首尾引号）的精确 UTF-8 字节数。 */
+function json_string_bytes(text: string): number {
+  return Buffer.byteLength(JsonTool.stringifyStrict(text)) - 2;
+}
+
+/** 在不破坏 UTF-8 字符与代理对边界的前提下，按 JSON 序列化字节上限截断字符串。 */
+function truncate_json_string(text: string, max_json_bytes: number): string {
+  if (max_json_bytes <= 0) return "";
+  if (json_string_bytes(text) <= max_json_bytes) return text;
+  const candidate = truncate_utf8_text(text, max_json_bytes).text;
+  if (json_string_bytes(candidate) <= max_json_bytes) return candidate;
+  // 含换行、引号等 JSON 转义字符导致膨胀时，按 Unicode 码点逐一累加精确字节数。
+  let used = 0;
+  let end = 0;
+  for (const char of candidate) {
+    const size = json_string_bytes(char);
+    if (used + size > max_json_bytes) break;
+    used += size;
+    end += char.length;
+  }
+  return candidate.slice(0, end);
+}

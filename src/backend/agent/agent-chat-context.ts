@@ -55,8 +55,17 @@ export function read_agent_chat_context(records: readonly EntryRecord[]): AgentC
   }
   // 尚无模型上下文消息时保持 `tokens: null`，避免空对话仅因打开存储就触发上下文快照变化。
   if (!has_messages) return { tokens: null, compactable: false };
-  // 压缩标记位于首位，只有 ID 更大的新条目才允许再次压缩。
-  const beyond_head = head === undefined || active.at(-1)!.id > head.id;
+  // 压缩标记位于首位；只有其后出现新的有效 `user` 或 `assistant` 消息时才允许再次压缩，
+  // 排除仅追加 `SystemEntry` 或被排除终态的失败助手条目导致的误报。
+  const beyond_head =
+    head === undefined ||
+    active.some(
+      (entry, index) =>
+        entry.id > head.id &&
+        contributions[index]!.some(
+          (message) => message.role === "user" || message.role === "assistant",
+        ),
+    );
   return {
     tokens,
     compactable: beyond_head && estimated > AGENT_KEEP_RECENT_TOKENS,

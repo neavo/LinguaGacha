@@ -17,6 +17,7 @@ import type { PDFHost } from "../../../shared/pdf";
 import type { ProjectDataSectionRevisions } from "../../../shared/project-event";
 import type { KnowledgeFile } from "../../../shared/project-knowledge";
 import { random_id } from "../../../shared/utils/identifier";
+import { JsonTool } from "../../../shared/utils/json-tool";
 import type { CacheReadPort } from "../../cache/cache-types";
 import type { ProjectDatabase } from "../../database/database-operations";
 import type { TranslationFileGenerationService } from "../../file/translation-file-generation-service";
@@ -41,12 +42,17 @@ import { create_file_generator } from "../tools/generate-files";
 import { create_pdf_printer } from "../tools/print-pdf";
 import { create_image_text_renderer } from "../tools/render-image-text";
 import { wait_for_operation } from "../wait-for-operation";
+import { build_inline_apply_receipt, type AgentWorkspaceApplyReceipt } from "./apply-receipt";
 import { prepare_agent_workspace_changes, type ParsedAgentWorkspaceChanges } from "./changes";
 import type { AgentWorkspaceDirectories } from "./directories";
 import { AgentWorkspaceFileAccess, is_inside_path } from "./file-access";
 import { preview_file_changes } from "./file-changes";
 import { AGENT_WORKSPACE_APPLY_REVISION_SECTIONS, agent_workspace_scope_sections } from "./paths";
-import { AGENT_WORKSPACE_RUN_ROOT, AGENT_WORKSPACE_WORK_ROOT } from "./runtime/policy";
+import {
+  AGENT_WORKSPACE_RUN_ROOT,
+  AGENT_WORKSPACE_RUNTIME_POLICY,
+  AGENT_WORKSPACE_WORK_ROOT,
+} from "./runtime/policy";
 import { read_translation_target_file } from "./translation-target-file";
 import {
   AgentWorkspaceRunError,
@@ -514,7 +520,7 @@ export class AgentWorkspaceService {
     directory_changes: string[] = [],
   ): Promise<JsonRecord> {
     const committed = Object.keys(applied).length > 0; // 回执只包含实际生效的领域。
-    let status = committed ? "applied" : "unchanged";
+    let status: AgentWorkspaceApplyReceipt["status"] = committed ? "applied" : "unchanged";
     if (rejected.length > 0) status = committed ? "partial" : "rejected";
     const cleared = committed || rejected.some(is_drift);
     if (cleared) {
@@ -527,7 +533,7 @@ export class AgentWorkspaceService {
         });
       }
     }
-    return {
+    const receipt: AgentWorkspaceApplyReceipt = {
       status,
       applied,
       rejected,
@@ -535,6 +541,25 @@ export class AgentWorkspaceService {
       revisions: pick_apply_revisions(revisions),
       ...(directory_changes.length ? { directory_changes } : {}),
     };
+    const raw = JsonTool.stringifyStrict(receipt);
+    const raw_bytes = Buffer.byteLength(raw);
+    if (raw_bytes <= AGENT_WORKSPACE_RUNTIME_POLICY.inlineApplyReceiptBytes) {
+      return receipt;
+    }
+    const receipt_path = `${AGENT_WORKSPACE_RUN_ROOT}/${random_id()}.apply.json`;
+    let receipt_file: string | undefined;
+    try {
+      await this.native_fs.write_file(path.join(this.root_path, receipt_path), raw);
+      receipt_file = receipt_path;
+    } catch (error) {
+      // 完整回执落盘失败不能回滚已提交事务，降级返回不含 `receipt_file` 的有界内联摘要。
+      this.log.warning("写入 workspace_apply 完整回执失败。", {
+        source: "agent_workspace",
+        context: { path: receipt_path },
+        error,
+      });
+    }
+    return build_inline_apply_receipt(receipt, { receiptFile: receipt_file, rawBytes: raw_bytes });
   }
 
   /** 相对来源只开放用户上传与运行工作材料，解析后复核目录边界。 */

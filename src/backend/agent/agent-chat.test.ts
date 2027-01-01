@@ -359,7 +359,7 @@ it("供应商身份修订后更新、同分支生成与压缩共用；无切点�
     name: "progress",
     description: "进展",
     parameters: Type.Object({}),
-    execute: async () => agent_tool_result({ text: "新的工具资料 ".repeat(32_000) }),
+    execute: async () => agent_tool_result({ text: "progress ".repeat(14_400) }),
   });
   const history = "history ".repeat(16_000);
   const c2 = await create_chat(undefined, { tools: [tool] });
