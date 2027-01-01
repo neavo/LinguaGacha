@@ -338,7 +338,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         direction = metrics.direction
         angle = metrics.angle
         valid_core = _valid_core(seg, owners, index)
-        # 沿最终方向与倾角估算原稿字号（像素），供绘字软锚定、QA 缩字检测与纯色无框外扩档位。
+        # 沿最终方向与倾角估算原稿字号（像素），供绘字原字号上界约束、QA 缩字检测与纯色无框外扩档位。
         source_font_size = layout.estimate_source_font_size(
             valid_core, direction, angle, text=selected[rid]
         )

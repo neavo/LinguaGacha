@@ -175,26 +175,3 @@ it("关闭描边释放安全行带余量，大描边与外部字体溢墨按需�
     bubbleDefault,
   );
 });
-
-it("安全腔体跨度自动扣除细尾巴与边距，无安全像素时归零", () => {
-  // 主体 200x120，下方附加宽 10px、长 80px 的细尾巴（距离值 <= 5），不应计入安全腔体高度。
-  const width = 200;
-  const height = 200;
-  const distance = Float32Array.from({ length: width * height }, (_, index) => {
-    const x = index % width;
-    const y = Math.floor(index / width);
-    if (y < 120) return Math.min(x + 1, y + 1, width - x, 120 - y);
-    if (x >= 95 && x < 105) return Math.min(x - 94, 105 - x, height - y);
-    return 0;
-  });
-  const slots = image_text_slots(
-    { size: [width, height], direction: "horizontal-tb", kind: "bubble" },
-    distance,
-  );
-  const extent = slots.safeExtent(24);
-  expect(extent.inline).toBeGreaterThan(160);
-  expect(extent.block).toBeGreaterThan(80);
-  expect(extent.block).toBeLessThan(120);
-  // 留边超过主体最大内切半径（60px）时，不存在安全像素并归零。
-  expect(slots.safeExtent(400)).toEqual({ inline: 0, block: 0 });
-});

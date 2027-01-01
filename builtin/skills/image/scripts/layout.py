@@ -13,14 +13,12 @@ CORE_ALIGN_PROB = 0.45  # 换行轴行带投影切分（原字号、左对齐与
 GLYPH_MIN_AREA = 4  # 有效字块连通域最小像素面积。
 GLYPH_MIN_RATIO = 0.08  # 有效字块相对最大连通域的面积占比下限（排噪与标点）。
 SOURCE_FONT_SIZE_MIN = 4  # 输出原文字号估计值的下限（与绘字最小字号规则一致）。
-# 换行轴主行带墨高到绘字字号的校准倍率（对齐 LGBaseFont 实测墨高比）。
-SOURCE_FONT_SIZE_SCALE = 1.15
+SOURCE_FONT_SIZE_SCALE = 1.15  # 主行带墨高到绘字字号的校准倍率（对齐 LGBaseFont）。
 
 # 方向与显著倾角门控参数（消费 LGTextMask orient 头，过滤空字芯、短文本与正立微偏）。
 DIR_MIN_PIXELS = 10  # 信任模型方向与倾角所需的最少字芯像素数。
 ORIENT_CONFIDENT_PROB = 0.75  # 高置信方向最低单向概率（竖排 >= 0.75 或横排 <= 0.25）。
-# 实质字数不超过此值时缺乏稳定排列轴，禁自动倾角并交由框形或同页共识裁决。
-DIR_SHORT_WORD_CHARS = 3
+DIR_SHORT_WORD_CHARS = 3  # 实质字数不超此值时禁自动倾角，交框形或同页共识裁决。
 DIR_SHORT_SPAN_RATIO = 2.5  # 字芯外接跨度相对字号不足该倍数时按短文本处理。
 DIR_BOX_RATIO = 1.15  # 缺排列轴时凭框形倾向竖排或横排的长短边比门槛。
 WORD_CHAR_RE = re.compile(r"\w", re.UNICODE)  # 匹配实质字符（字母、汉字、假名、数字）。
@@ -41,9 +39,9 @@ OBBOX_PIXEL_GATE_MARGIN = 1.0 + math.sqrt(2.0)  # 抗锯齿余量与像素门禁
 ALIGN_MIN_PIXELS = 20  # 投影切行带所需的最少字芯像素。
 ALIGN_MIN_HEIGHT = 4  # 极小文字的行高与左缘容差下限（像素）。
 BAND_PROJ_RATIO = 0.08  # 主行带投影门槛（相对非零投影 P75，免疫单根横杠尖峰）。
-# 锚定基准行厚的骨干行带相对最大墨量下限，防大量碎带或振假名拉垮中位数。
-BAND_CORE_MASS_RATIO = 0.25
-BAND_MAIN_RATIO = 0.55  # 过滤振假名与零散标点条带的相对厚度下限。
+BAND_SPLIT_RATIO = 0.25  # 粘连宽带深谷切分门槛（相对非零投影 P75，拆开微倾浅谷）。
+BAND_CORE_MASS_RATIO = 0.25  # 骨干行带相对最大墨量下限，防碎带拉垮行厚基准。
+BAND_MAIN_RATIO = 0.60  # 过滤 0.5em 振假名与零散标点条带的相对厚度下限。
 BAND_CAP_MAX_GAP = 2  # 主带吸纳紧邻窄升/降部或重音帽的最大非零浅谷宽（像素）。
 SPACING_MIN_LINE_HEIGHT = 1.12  # 不高于该值时省略 `lineHeight`，回退绘字默认行距。
 SPACING_MAX_LINE_HEIGHT = 2.05  # 测算行距倍率上限，避免稀疏布局过度撑宽。
@@ -61,8 +59,7 @@ ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO = 0.5  # 满行宽段落的严格左缘偏�
 
 # 分镜感知阅读顺序与页边出版长栏暂移常量。
 PANEL_MIN_COVERAGE = 0.45  # 区域至少有该比例面积落入分镜才归属该分镜。
-# 递归 XY-cut 容许的相邻边框微重叠占比上限，防止通栏微压边卡死切分。
-PANEL_CUT_OVERLAP_RATIO = 0.12
+PANEL_CUT_OVERLAP_RATIO = 0.12  # XY-cut 容许的相邻边框微重叠占比上限。
 MARGIN_STRIP_EDGE_RATIO = 1 / 8  # 左/右页边带相对单页宽度的占比。
 MARGIN_STRIP_MIN_HEIGHT_RATIO = 1 / 3  # 长栏最低高度占页高比例。
 AUTO_SPREAD_MIN_ASPECT = 1.5  # 自动推断双页所需的最小宽高比。
@@ -280,29 +277,51 @@ def _left_aligned(rows):
     )
 
 
+def _active_runs(mask, offset=0):
+    """提取布尔掩码中全部连续 `True` 游程的 `[start, end)` 区间并加上 `offset`。"""
+    edges = np.diff(np.concatenate(([0], mask.astype(np.int8), [0])))
+    return [
+        (offset + int(s), offset + int(e))
+        for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+    ]
+
+
 def _project_bands(proj):
-    """以非零投影 P75 切出主行带 `(start, end)`，按骨干墨量稳健过滤碎带并吸纳行内升/降部细帽。"""
+    """以非零投影 P75 切出主行带 `(start, end)`，拆开浅谷粘连、按骨干 P75 过滤碎带并吸纳紧邻细帽。"""
     nz = proj[proj > 0]
     if not len(nz):
         return []
     ref = float(np.percentile(nz, 75))  # 非零投影 P75 基准，免疫单根横杠尖峰。
-    active = proj >= max(1.0, ref * BAND_PROJ_RATIO)
-    edges = np.diff(np.concatenate(([0], active.astype(np.int8), [0])))
-    # 完整保留全部连续游程，供后续主行带向两侧吸纳紧邻升/降部与重音细帽。
-    runs = [
-        (int(s), int(e))
-        for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
-    ]
+    initial_runs = _active_runs(proj >= max(1.0, ref * BAND_PROJ_RATIO))
+
+    # 对内部存在显著深谷（< BAND_SPLIT_RATIO * ref）的粘连宽带做二次切分；
+    # 仅在切出至少两条有效子带时替换原游程，保留单行升降部肩宽与独立细帽游程。
+    split_thresh = max(1.0, ref * BAND_SPLIT_RATIO)
+    runs = []
+    for s, e in initial_runs:
+        if e - s > ALIGN_MIN_HEIGHT * 2:
+            sub_runs = [
+                span
+                for span in _active_runs(proj[s:e] >= split_thresh, s)
+                if span[1] - span[0] >= ALIGN_MIN_HEIGHT
+            ]
+            if len(sub_runs) >= 2:
+                runs.extend(sub_runs)
+                continue
+        runs.append((s, e))
+
     raw = [(idx, s, e) for idx, (s, e) in enumerate(runs) if e - s >= ALIGN_MIN_HEIGHT]
     if not raw:
         return []
 
-    # 仅用墨量达标的骨干行带锚定基准行厚：防大量 4px 网点/振假名碎带压垮中位数，
-    # 同时保留与主行等高的段落自然短尾行。
+    # 仅用墨量达标的骨干行带 P75 锚定基准行厚：既防大量碎带压垮基准，
+    # 也在过半平假名瘦列场景下稳健锚定满框汉字字高以过滤 0.5em 振假名列。
     masses = [float(proj[s:e].sum()) for _, s, e in raw]
     min_core_mass = max(masses) * BAND_CORE_MASS_RATIO
     ref_width = float(
-        np.median([e - s for (_, s, e), m in zip(raw, masses) if m >= min_core_mass])
+        np.percentile(
+            [e - s for (_, s, e), m in zip(raw, masses) if m >= min_core_mass], 75
+        )
     )
     main = [(idx, s, e) for idx, s, e in raw if (e - s) >= ref_width * BAND_MAIN_RATIO]
 
@@ -334,7 +353,7 @@ def _project_bands(proj):
 
 def estimate_source_font_size(core_prob, direction, angle=0.0, *, text=""):
     """沿旋正后的换行轴投影切出主行带厚度，统一估算气泡与无框的原稿字号。"""
-    # 纯标点/省略号区域（如 `...`、`……`）没有正文字高信息，省略锚点避免点高锁死字号。
+    # 纯标点/省略号区域（如 `...`、`……`）没有正文字高信息，省略估算避免点高误压字号上界。
     if text and not WORD_CHAR_RE.search(text):
         return None
     binary = (core_prob >= CORE_ALIGN_PROB).astype(np.uint8)
@@ -359,7 +378,9 @@ def estimate_source_font_size(core_prob, direction, angle=0.0, *, text=""):
     bands = _project_bands(proj)
     if not bands:
         return None
-    ink_size = float(np.median([e - s for s, e in bands]))  # 主行带中位墨高（像素）。
+    ink_size = float(
+        np.percentile([e - s for s, e in bands], 75)
+    )  # 主行带 P75 墨高（像素），抗假名瘦列并锚定满框字高。
     return max(SOURCE_FONT_SIZE_MIN, round(ink_size * SOURCE_FONT_SIZE_SCALE))
 
 
@@ -386,7 +407,9 @@ def measure_block_bands(core_prob, direction):
     if not bands:
         return None, None, None
 
-    band_size = float(np.median([end - start for start, end, _, _ in bands]))
+    band_size = float(
+        np.percentile([end - start for start, end, _, _ in bands], 75)
+    )  # 与原字号估算同取 P75 墨高，保持物理行距守恒。
 
     align = None
     if not vertical and len(bands) >= 2:

@@ -34,7 +34,7 @@ export const IMAGE_TEXT_FIELDS = {
   strokeColor: Type.Optional(RGB_COLOR), // 实测或指定的外描边色，缺省按字色亮度自动反色。
   strokeWidth: Type.Optional(IMAGE_STROKE_WIDTH_SCHEMA), // 手动描边尺寸（像素），缺省按字号自动计算，0 表示无描边。
   fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA), // 显式锁定字号（像素），缺省自动寻优。
-  sourceFontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA), // 原稿正文的估算字号（像素），用于自动字号软锚定与 QA 缩字检测。
+  sourceFontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA), // 原稿正文的估算字号（像素），用于自动字号上界约束与 QA 缩字检测。
   angle: Type.Optional(Type.Number({ exclusiveMinimum: -180, maximum: 180 })), // 相对正立方向的顺时针度数。
   align: Type.Optional(Type.Literal("start")), // 横排默认居中，指定 `start` 时左对齐。竖排仍按列齐顶。
   lineHeight: Type.Optional(Type.Number({ minimum: 1.0, maximum: 2.5 })), // 原图段内行距倍率，缺省回退默认行距。

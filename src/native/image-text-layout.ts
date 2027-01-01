@@ -6,12 +6,10 @@ import {
 
 type Span = readonly [start: number, end: number]; // 行内连续可写区间 [start, end)。
 
-/** 单一留边下的安全行区间与主体腔体有效跨度（已自动扣除细尾巴与边距）。 */
+/** 单一留边下的安全行区间缓存，避免 `probe` 与 `stacks` 重复扫描首行位置。 */
 type SafeArea = {
   rows: Span[][]; // 按换行轴索引的各行连续安全区间。
   firstValid: number; // 首个存在安全区间的换行方向坐标（全空时为 `block`）。
-  safeInline: number; // 安全腔体沿阅读方向的最大连续跨度（像素）。
-  safeBlock: number; // 安全腔体沿换行方向的有效总跨度（像素）。
 };
 
 const BUBBLE_PADDING_EM = 0.14; // 气泡在打包阶段已内缩外缘，字层外只留克制的阅读留白（单位 em）。
@@ -149,38 +147,25 @@ export function image_text_slots(
   const inlineCenter = weight ? (vertical ? y : x) / weight : inline / 2; // 掩码主体沿阅读方向的加权重心。
   const blockCenter = weight ? (vertical ? width - x / weight : y / weight) : block / 2; // 掩码主体沿换行方向的加权重心。
 
-  const spansByMargin = new Map<number, SafeArea>(); // 留边取整，多个字号可以复用同一组安全区间与腔体跨度。
-  /** 逐行提取满足留边的连续区间，并同步统计扣除细尾巴后的安全腔体两轴跨度。 */
+  const spansByMargin = new Map<number, SafeArea>(); // 留边取整，多个字号可以复用同一组安全区间。
+  /** 逐行提取满足留边的连续安全区间，并记录首个有效行坐标供复用。 */
   function spans(margin: number): SafeArea {
     const cached = spansByMargin.get(margin);
     if (cached) return cached;
     const rows: Span[][] = [];
     let firstValid = block; // 首个非空安全行坐标，未命中时保持 `block`。
-    let lastValid = -1; // 末个非空安全行坐标，未命中时保持 `-1`。
-    let safeInline = 0; // 腔体沿阅读方向的最大连续安全跨度。
     for (let v = 0; v < block; v++) {
       const row: Span[] = [];
       for (let u = 0; u < inline;) {
         const start = u;
         while (u < inline && at(u, v) >= margin) u++;
-        if (u > start) {
-          row.push([start, u]);
-          if (u - start > safeInline) safeInline = u - start;
-        }
+        if (u > start) row.push([start, u]);
         u++;
       }
-      if (row.length > 0) {
-        if (firstValid === block) firstValid = v;
-        lastValid = v;
-      }
+      if (row.length > 0 && firstValid === block) firstValid = v;
       rows.push(row);
     }
-    const area: SafeArea = {
-      rows,
-      firstValid,
-      safeInline,
-      safeBlock: lastValid >= firstValid ? lastValid - firstValid + 1 : 0,
-    };
+    const area: SafeArea = { rows, firstValid };
     spansByMargin.set(margin, area);
     return area;
   }
@@ -195,12 +180,6 @@ export function image_text_slots(
           size * effectivePaddingEm,
       ),
     );
-  }
-
-  /** 返回指定字号下扣除细尾巴与边距后的安全腔体两轴有效跨度。 */
-  function safeExtent(size: number): { inline: number; block: number } {
-    const { safeInline, safeBlock } = safe_spans(size);
-    return { inline: safeInline, block: safeBlock };
   }
 
   /** 取整条行带都能容纳的区间，优先靠近文字的对齐点。 */
@@ -284,10 +263,10 @@ export function image_text_slots(
     }
   }
 
-  /** 按真实文字墨盒面积计算占可写容器面积的比例，避免凸包把错顶空白计作有效填充。 */
+  /** 按纯文字墨盒面积计算占可写容器面积的比例，避免凸包把错顶空白计作有效填充。 */
   function coverage(area: number): number {
     return containerArea ? area / containerArea : 0;
   }
 
-  return { maximumFontSize, coverage, safeExtent, stacks, probe };
+  return { maximumFontSize, coverage, stacks, probe };
 }
