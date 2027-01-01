@@ -390,8 +390,8 @@ def _create_region(
         angle = None
     text_color = spec.get("textColor")
     stroke_color = spec.get("strokeColor")
-    source_font_size = None  # 估算的原稿字号（像素），供绘字软锚定。
-    # 需要自动取色或自动算字号时复用同一次 LGTextMask 推理，避免手工区缺少原字号锚点。
+    source_font_size = None  # 原稿字号估算（像素），供字号上界与 QA 检测。
+    # 需要自动取色或自动算字号时复用同一次 LGTextMask 推理，避免手工区缺少原字号基准。
     if text_color is None or spec.get("fontSize") is None:
         sampled_text, auto_stroke, source_font_size = _sample_manual_text(
             original,

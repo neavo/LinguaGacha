@@ -8,16 +8,17 @@ import {
   type TextSlotProbe,
 } from "./image-text-layout";
 
-const COVERAGE_TARGET = 0.58; // 全区域统一的真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
+const BUBBLE_COVERAGE_TARGET = 0.42; // 有框气泡纯文字墨盒占容器掩码面积目标。
+const BLOCK_COVERAGE_TARGET = 0.58; // 无框紧缩框纯文字墨盒占容器掩码面积目标。
+const BUBBLE_MAX_SOURCE_SCALE = 2.0; // 气泡自动字号相对原稿估算字号的防爆天花板（放行正常空间回填，拦截大泡微声单字巨字）。
+const BLOCK_MAX_SOURCE_SCALE = 1.1; // 无框自动字号相对原稿估算字号的还原上限（吸收字芯测高误差，防止短译文吹大）。
 const COVERAGE_FLOOR = 1e-6; // 对数覆盖率偏差下限，防止极小占比出现 -Infinity。
-const UNALIGNED_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才放弃首缘严格对齐（竖排顶对齐 / 横排左对齐）。
-const SHORT_LINE_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才允许 CJK 多列出现单字行。
-const BROKEN_WORD_PENALTY = 0.2; // 跨字号择优时避免为微弱字号增量把完整词拦腰切断。
+const UNALIGNED_PENALTY = 0.55; // 对数尺度下等价于纯墨盒面积至少扩大约 1.73x 才放弃首缘严格对齐（竖排顶对齐 / 横排左对齐）。
+const SHORT_LINE_PENALTY = 0.55; // 对数尺度下等价于纯墨盒面积至少扩大约 1.73x 才允许 CJK 多列出现单字行。
+const BROKEN_WORD_PENALTY = 0.45; // 跨字号择优时与单字行同量级，避免为微弱字号增量把完整词拦腰切断。
 const BREAK_WORD_COST = 0.25; // 普通词界换行相对标点/空格断点的轻代价（单位 em²）。
 const BREAK_MID_WORD_COST = 3.0; // 切断词内部的 DP 代价（单位 em²），约等价于容忍约 1.7em 长度差以保全词语。
 const OFFSET_COVERAGE_THRESHOLD = 0.2; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
-const SOURCE_SIZE_INFLATE_WEIGHT = 7.0; // 自动字号超过原稿估算字号时的单侧对数二次锚定权重，空容器平衡点约 1.15x。
-const SQUEEZE_PENALTY_WEIGHT = 0.35; // 非流式多行过度折行挤窄（换行轴占比超过阅读轴占比）时的单侧对数惩罚权重。
 const PARAGRAPH_GAP_SHRINK = 0.65; // 窄框弹性微缩段距倍率，允许轻度收紧段间呼吸距换取更舒展字号。
 const PARAGRAPH_GAP_SHRINK_PENALTY = 0.05; // 弹性缩段距时的轻微评分偏好，优先维持原图段间留白。
 const RAGGED_STACK_EXTRA_LINES = 2; // 顺排多空行组从首个可行行数起最多多试的富裕行数，剪除无效拉空组合。
@@ -984,12 +985,19 @@ export function plan_image_text(
       maximumLines += entry.atoms.length;
     }
   }
-  // 固定字号只试指定值。自动字号须容下最宽的单个原子，放大偏离由评分软锚定统一约束。
+  // 固定字号只试指定值；自动字号须容下最宽单原子，并按容器类型受原稿估算字号上界约束。
   let upper = region.fontSize ?? slots.maximumFontSize;
-  if (region.fontSize === undefined && maxAtomEm > 1) {
-    const inline = vertical ? workSize[1] : workSize[0];
-    upper = Math.min(upper, Math.floor(inline / maxAtomEm));
+  if (region.fontSize === undefined) {
+    if (maxAtomEm > 1) {
+      const inline = vertical ? workSize[1] : workSize[0];
+      upper = Math.min(upper, Math.floor(inline / maxAtomEm));
+    }
+    if (region.sourceFontSize !== undefined) {
+      const maxScale = region.kind === "block" ? BLOCK_MAX_SOURCE_SCALE : BUBBLE_MAX_SOURCE_SCALE; // 气泡用防爆天花板放行正常回填，无框严守原稿还原上限。
+      upper = Math.min(upper, Math.max(minimum, Math.round(region.sourceFontSize * maxScale)));
+    }
   }
+  const coverageTarget = region.kind === "block" ? BLOCK_COVERAGE_TARGET : BUBBLE_COVERAGE_TARGET; // 按容器物理本质选取纯文字墨盒覆盖率目标。
 
   let best:
     | {
@@ -997,78 +1005,39 @@ export function plan_image_text(
         lines: PlannedLine[]; // 当前最优落位行序列。
         emptyLines: number; // 纯符号行数（硬红线优先项）。
         unaligned: boolean; // 是否被迫放弃首缘严格对齐。
-        coverage: number; // 真实视觉文字面积占容器掩码比例。
+        coverage: number; // 纯文字墨盒面积占容器掩码比例。
         lineCost: number; // 组内行宽与断点的总代价（单位 em²）。
-        score: number; // 对数覆盖率、软锚定与美学惩罚综合评分（越低越优）。
+        score: number; // 对数覆盖率与美学惩罚综合评分（越低越优）。
       }
     | undefined; // 跨字号与行带栈搜索迄今为止的最优方案。
 
-  /** 按真实视觉文字面积计算覆盖率与综合评分，并在严格更优时更新 best。 */
+  /** 按纯文字墨盒面积计算覆盖率与综合评分，并在严格更优时更新 best。 */
   const evaluate_plan = (planned: BlockPlan, size: number, extraPenalty = 0) => {
     if (best && planned.emptyLines > best.emptyLines) return;
-    // 真实视觉面积含单行墨盒与相邻非空行实际物理间距重叠段，自然兼顾自定义行距与段间呼吸距。
-    let visualArea = 0; // 全部非空行墨盒与相邻行间重叠区之和（平方像素）。
-    let nonEmptyLines = 0; // 实际包含正文的行数，单行不触发过度折行惩罚。
-    let maxLineWidth = 0; // 文本块沿阅读方向的最大行宽（像素）。
-    let firstBlockStart = Infinity; // 首个非空行沿换行方向的起点坐标。
-    let lastBlockEnd = -Infinity; // 末个非空行沿换行方向的终点坐标。
-    let previous: PlannedLine | undefined;
+    // 只累计非空行纯文字墨盒宽度，避免将行缝留白算作文字面积而激励同字号下多拆行。
+    let inkWidth = 0; // 全部非空行沿阅读方向的纯文字净宽之和（像素）。
     for (const line of planned.lines) {
-      if (line.width <= 0 || !line.text.trim()) {
-        previous = undefined;
-        continue;
-      }
-      nonEmptyLines++;
-      if (line.width > maxLineWidth) maxLineWidth = line.width;
-      if (line.slot.blockStart < firstBlockStart) firstBlockStart = line.slot.blockStart;
-      if (line.slot.blockStart + size > lastBlockEnd) lastBlockEnd = line.slot.blockStart + size;
-      visualArea += line.width * size;
-      if (previous) {
-        const actualGap = Math.max(0, line.slot.blockStart - previous.slot.blockStart - size);
-        const overlap = Math.max(
-          0,
-          Math.min(previous.inlineStart + previous.width, line.inlineStart + line.width) -
-            Math.max(previous.inlineStart, line.inlineStart),
-        );
-        visualArea += overlap * actualGap;
-      }
-      previous = line;
+      if (line.width <= 0 || !line.text.trim()) continue;
+      inkWidth += line.width;
     }
-    const coverage = slots.coverage(visualArea);
-    // 自动字号超过原稿估算字号时施加单侧对数二次惩罚，缩字与显式锁定字号不触发。
-    const inflatePenalty =
-      region.fontSize === undefined &&
-      region.sourceFontSize !== undefined &&
-      size > region.sourceFontSize
-        ? SOURCE_SIZE_INFLATE_WEIGHT * Math.log(size / region.sourceFontSize) ** 2
-        : 0;
-    // 软锚定压住字号后若覆盖率仍低于目标，避免非流式多行靠多拆行蹭行缝把横泡挤成窄柱或把竖泡挤成扁条。
-    let squeezePenalty = 0;
-    if (nonEmptyLines >= 2 && !style.flow) {
-      const safe = slots.safeExtent(size);
-      if (safe.inline > 0 && safe.block > 0 && maxLineWidth > 0) {
-        const inlineFill = maxLineWidth / safe.inline; // 文本块沿阅读轴占安全腔体的比例。
-        const blockFill = (lastBlockEnd - firstBlockStart) / safe.block; // 文本块沿换行轴占安全腔体的比例。
-        if (blockFill > inlineFill) {
-          squeezePenalty = SQUEEZE_PENALTY_WEIGHT * Math.log(blockFill / inlineFill);
-        }
-      }
-    }
+    const coverage = slots.coverage(inkWidth * size);
     const score =
-      Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / COVERAGE_TARGET)) +
-      inflatePenalty +
-      squeezePenalty +
+      Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / coverageTarget)) +
       block_soft_cost(planned) +
       extraPenalty;
     const scoreDiff = best ? score - best.score : -1;
+    const lineDiff = best ? planned.lines.length - best.lines.length : -1;
     const costDiff = best ? planned.lineCost - best.lineCost : -1;
+    // 评分打平时优先最少行数，再按同 `count` 内的断行方差代价与更小字号决胜。
     if (
       !best ||
       planned.emptyLines < best.emptyLines ||
       scoreDiff < -SCORE_EPSILON ||
       (Math.abs(scoreDiff) <= SCORE_EPSILON &&
-        (costDiff < -SCORE_EPSILON ||
-          (Math.abs(costDiff) <= SCORE_EPSILON && size < best.fontSize)))
+        (lineDiff < 0 ||
+          (lineDiff === 0 &&
+            (costDiff < -SCORE_EPSILON ||
+              (Math.abs(costDiff) <= SCORE_EPSILON && size < best.fontSize)))))
     ) {
       best = {
         fontSize: size,
@@ -1117,7 +1086,7 @@ export function plan_image_text(
       if (!planned) continue;
       fitted = true;
       evaluate_plan(planned, size);
-      // 行带按行数递增。流式顺排已能自然排下时，避免为了提高覆盖率再把短句拆行。
+      // 行带按行数递增。流式顺排已无坏行与软惩罚时直接停在最少行数，避免无谓搜索更多行数。
       if (style.flow && planned.emptyLines === 0 && block_soft_cost(planned) === 0) break;
     }
     return fitted;
