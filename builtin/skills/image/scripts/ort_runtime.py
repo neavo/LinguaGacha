@@ -370,9 +370,7 @@ class VisionRuntime:
 def _layout(session, data):
     """LGLayout 输出三尺度合并的 39 通道预测（4 框 + 3 类 + 32 掩码系数）与 1/4 分辨率掩码原型。"""
     height, width = data.shape[2:]
-    boxes, masks = session.run(
-        ["output0", "output1"], {session.get_inputs()[0].name: data}
-    )
+    boxes, masks = session.run(["output0", "output1"], {"images": data})
     _check(boxes, (1, 39, 21 * (height // 32) * (width // 32)))
     _check(masks, (1, 32, height // 4, width // 4))
     return boxes, masks

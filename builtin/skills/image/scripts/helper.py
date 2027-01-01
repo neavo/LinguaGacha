@@ -24,7 +24,7 @@ import repair
 
 cv2.setNumThreads(1)  # 页间由线程池并发，关闭 OpenCV 内部多线程避免线程超订。
 
-# LGLayout-20261231 推理与解码参数（类别 0: bubble, 1: block, 2: panel）。
+# LGLayout 推理与解码参数（类别 0: bubble, 1: block, 2: panel）。
 LAYOUT_MAX_EDGE = 1024  # 长边缩放上限。
 LAYOUT_MIN_LONG = 320  # 极小 UI 图温和上采样目标长边（防特征图过小漏检）。
 LAYOUT_MAX_UPSCALE = 4.0  # 极小图上采样倍率上限。
@@ -33,14 +33,13 @@ LAYOUT_THRESHOLDS = (0.35, 0.35, 0.45)  # bubble / block / panel 校准置信度
 LAYOUT_NMS_IOU = 0.70  # 类内 NMS 交并比门槛。
 LAYOUT_MAX_DET = 300  # 单页单类最大检出数。
 BUBBLE_PROB_FLOOR = 0.50  # 气泡掩码标准概率底限，避免低门槛在长条漫上外扩越过细黑泡框。
-MIN_BUBBLE_SHORT_EDGE = (
-    8  # 内缩后气泡外接框最小短边（像素），拦截竞争残余的 1px 寄生细丝。
-)
 MIN_BUBBLE_INNER_RADIUS = (
-    3.0  # 内缩后气泡自身最大内切圆半径下限，确保具备真实排字腔体。
+    4.0  # 内缩后气泡最大内切圆半径下限（对应 ≥8px 排字腔体），拦截竞争残余细丝。
 )
 BLOCK_CONTAIN_RATIO = 0.85  # 判定泡内文字与无框嵌套包含的覆盖率门槛。
-BLOCK_BUBBLE_OVERLAP_RATIO = 0.50  # 低分外包大框跨盖独立气泡时的判定占比下限。
+BLOCK_OUTER_COVER_RATIO = (
+    0.55  # 低分外包大框须被更高分独立子块并集实质覆盖的下限，防残缺子块吞丢正文。
+)
 COMPOSITE_CONTAIN_RATIO = 0.70  # 判定合体父泡或合包分镜包含独立子区的覆盖率下限。
 DUP_BOX_IOU = 0.50  # 判定同一目标重复检测的交并比下限（区分独立子区与低 IoU 画中画）。
 
@@ -60,7 +59,7 @@ EDIT_RING_RADIUS = 6  # 采样无框或手工选区外环背景的半径（像�
 INSPECT_PREVIEW_EDGE = 1600  # inspect_page 默认预览长边像素。
 QA_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
 PAGE_MAX_PIXELS = 100_000_000  # 与 src/shared/image-package.ts 的单页像素预算一致。
-Image.MAX_IMAGE_PIXELS = PAGE_MAX_PIXELS
+Image.MAX_IMAGE_PIXELS = PAGE_MAX_PIXELS  # 同步抬高 Pillow 解码像素上限，对齐包契约。
 # 支持解码与写出的静态光栅扩展名及对应 Pillow 格式名。
 SOURCE_FORMATS = {
     ".png": "PNG",
@@ -198,10 +197,11 @@ def _layout_input(image):
     nh, nw = max(1, round(h * scale)), max(1, round(w * scale))
     interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
     resized = cv2.resize(image, (nw, nh), interpolation=interp)
-    pad_b, pad_r = (-nh) % LAYOUT_STRIDE, (-nw) % LAYOUT_STRIDE
+    pad_b, pad_r = (-nh) % LAYOUT_STRIDE, (-nw) % LAYOUT_STRIDE  # 右/底补齐 32 步长。
     padded = cv2.copyMakeBorder(
         resized, 0, pad_b, 0, pad_r, cv2.BORDER_CONSTANT, value=(114, 114, 114)
     )
+    # BGR 转 RGB NCHW 并归一化到 [0, 1]，对齐 LGLayout 输入契约。
     tensor = (
         np.ascontiguousarray(
             padded[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32
@@ -278,7 +278,7 @@ def _decode_layout(output0, output1, shape, scale, resized_shape):
 def _bubble_owners(bubbles, shape):
     """按 `mask_prob * score` 分配相邻气泡的共享像素，完成后释放整页浮点分数。"""
     best = np.zeros(shape, np.float32)  # 仅在有效气泡之间用加权概率裁决归属。
-    raw_owner = np.zeros(shape, np.uint16)
+    raw_owner = np.zeros(shape, np.uint16)  # 像素归属的 1-based 气泡序号（0 为背景）。
     for idx, bubble in enumerate(bubbles, 1):
         x0, y0, x1, y1 = bubble["box"]
         prob = bubble["mask_prob"]
@@ -315,7 +315,10 @@ def _composite_indices(boxes, areas):
             if areas[j] < areas[i]
             and layout.overlap_area(outer, box) >= COMPOSITE_CONTAIN_RATIO * areas[j]
         ]  # 被当前框显著包含的更小候选子区。
-        if len(children) >= 2 and len(_distinct_box_indices(boxes, areas, children)) >= 2:
+        if (
+            len(children) >= 2
+            and len(_distinct_box_indices(boxes, areas, children)) >= 2
+        ):
             composites.add(i)
     return composites
 
@@ -324,7 +327,9 @@ def _drop_composite_bubbles(bubbles):
     """在像素竞争前剔除合包多个独立连体子泡的父泡，防高分父泡吞并子泡或残留寄生边。"""
     if len(bubbles) < 3:
         return bubbles
-    ordered = sorted(bubbles, key=lambda bubble: bubble["score"], reverse=True)  # 按置信度降序供独立子泡去重优先保高分。
+    ordered = sorted(
+        bubbles, key=lambda bubble: bubble["score"], reverse=True
+    )  # 按置信度降序供独立子泡去重优先保高分。
     boxes = [bubble["box"] for bubble in ordered]
     areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
     composites = _composite_indices(boxes, areas)
@@ -337,8 +342,10 @@ def _resolve_bubbles(bubbles, shape):
         return []
     bubbles = _drop_composite_bubbles(bubbles)
     raw_owner = _bubble_owners(bubbles, shape)
-    cleaned_owner = np.zeros(shape, np.uint16)
-    boxes = {}
+    cleaned_owner = np.zeros(
+        shape, np.uint16
+    )  # 填洞去碎后的气泡归属图，供联合外缘内缩。
+    boxes = {}  # 存活气泡在原图中的未内缩外接框 (x, y, w, h)。
     for idx, bubble in enumerate(bubbles, 1):
         x0, y0, x1, y1 = bubble["box"]
         sub = (raw_owner[y0:y1, x0:x1] == idx).astype(np.uint8)
@@ -348,7 +355,7 @@ def _resolve_bubbles(bubbles, shape):
             cleaned_owner[y0:y1, x0:x1][sub > 0] = idx
             boxes[idx] = (x0 + cx, y0 + cy, cw, ch)
 
-    resolved = []
+    resolved = []  # 通过腔体下限检验的最终气泡列表 (x, y, w, h, mask, inset)。
     for idx, (x, y, bw, bh) in boxes.items():
         # 保留内缩半径内的邻泡，连体处只沿联合外缘内缩。局部距离场无需分配整页浮点图。
         inset = fill.inset_radius(bw, bh)
@@ -359,9 +366,10 @@ def _resolve_bubbles(bubbles, shape):
             * 255
         )
         ix, iy, iw, ih = cv2.boundingRect(inner)
-        if min(iw, ih) < MIN_BUBBLE_SHORT_EDGE:
+        if not iw:
             continue
         mask = inner[iy : iy + ih, ix : ix + iw]
+        # 统一按内切圆半径过滤寄生细丝（包括斜向细丝），确保具备真实排字腔体。
         if fill.inner_distance(mask).max() >= MIN_BUBBLE_INNER_RADIUS:
             resolved.append((left + ix, top + iy, iw, ih, mask.copy(), inset))
     return resolved
@@ -395,13 +403,12 @@ def _dedup_blocks(blocks, bubbles):
     blocks = [b for b in blocks if not _inside_bubble(b["box"], bubbles)]
     if len(blocks) < 2:
         return blocks
-    ordered = sorted(blocks, key=lambda block: block["score"], reverse=True)  # 按置信度降序供子块去重优先保高分。
+    ordered = sorted(
+        blocks, key=lambda block: block["score"], reverse=True
+    )  # 按置信度降序供子块去重优先保高分。
     boxes = [block["box"] for block in ordered]
     areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes]
-    bubble_boxes = [
-        ((x, y, x + w, y + h), w * h) for x, y, w, h, _, _ in bubbles
-    ]  # 已独立检出的气泡外接框与面积。
-    # 先去掉包住多条独立高分正文或跨吞气泡的低分外框，再去掉存活外框内的残行。
+    # 先去掉被多个更高分独立子块实质覆盖的低分外框，再去掉存活外框内的残行。
     children = [[] for _ in ordered]  # 每个外框包含的更小子框下标列表（保持分数降序）。
     drop = set()  # 待剔除的无框下标集合。
     for i, outer in enumerate(boxes):
@@ -416,16 +423,21 @@ def _dedup_blocks(blocks, bubbles):
             areas,
             [j for j in children[i] if ordered[j]["score"] > ordered[i]["score"]],
         )  # 外框内互不重复的更高分子块下标。
-        # 低分外框同时跨盖独立气泡与更高分无框子块，或包住两个及以上独立高分子块时，弃外框保精准子块。
-        if len(stronger) >= 2 or (
-            stronger
-            and any(
-                layout.overlap_area(outer, bbox) >= BLOCK_BUBBLE_OVERLAP_RATIO * b_area
-                for bbox, b_area in bubble_boxes
-            )
-        ):
-            drop.add(i)
+        if len(stronger) >= 2:
+            # 仅当多个更高分独立子块并集实质覆盖外框时才弃外框，防残缺子块误吞整段正文或菜单项。
+            x0, y0, x1, y1 = outer
+            covered = np.zeros(
+                (y1 - y0, x1 - x0), np.uint8
+            )  # 累计更高分子块并集覆盖的局部画布。
+            for j in stronger:
+                left, top, right, bottom = boxes[j]
+                covered[
+                    max(0, top - y0) : bottom - y0, max(0, left - x0) : right - x0
+                ] = 1
+            if cv2.countNonZero(covered) >= BLOCK_OUTER_COVER_RATIO * areas[i]:
+                drop.add(i)
 
+    # 按面积降序让存活外框吞掉内部子块，清理多行段落或按钮内被拆碎的残行。
     for i in sorted(range(len(ordered)), key=areas.__getitem__, reverse=True):
         if i not in drop:
             drop.update(children[i])
@@ -634,6 +646,7 @@ def _inpaint(
     if image.shape[2] == 4:
         alpha = int(target[3])
         if 0 < alpha < 255:
+            # 推理图已预合到反差灰衬底 `matte_bg`，此处按目标 alpha 反解回直通 RGB。
             pixels = (
                 ((pixels.astype(np.float32) * 255.0 - matte_bg * (255 - alpha)) / alpha)
                 .clip(0, 255)
@@ -1243,7 +1256,7 @@ def prepare(args, runtime):
             raise ValueError("Unknown or duplicate spread image page")
         args["spreadPageIds"] = ids
 
-    by_page = {}
+    by_page = {}  # pageId -> {regionId: message} 的已选原文映射。
     for pick in args["selected"]:
         selected = by_page.setdefault(pick["pageId"], {})
         region_id = pick["regionId"]
@@ -1253,7 +1266,9 @@ def prepare(args, runtime):
         if not isinstance(message, str) or not message.strip():
             raise ValueError(f"Missing non-empty message for {region_id}")
         selected[region_id] = message
-    jobs = [(page, by_page.pop(page["pageId"], {})) for page in pages]
+    jobs = [
+        (page, by_page.pop(page["pageId"], {})) for page in pages
+    ]  # 逐页绑定选区并核查未知页。
     if by_page:
         raise ValueError("Unknown selected image page")
     page_records = _run_pages(
@@ -1531,7 +1546,16 @@ def _erase_region_mask(
 
 
 def _sample_manual_text(
-    original, inference, local_mask, origin, bg, direction, angle, runtime, *, sample_style
+    original,
+    inference,
+    local_mask,
+    origin,
+    bg,
+    direction,
+    angle,
+    runtime,
+    *,
+    sample_style,
 ):
     """为手工新建区域以局部多边形驱动 LGTextMask，按需提取字色描边并估算原稿字号。"""
     # 仅消费字芯与描边通道，关闭大字膨胀与方向重采样以跳过无用连通域统计。
@@ -1648,6 +1672,7 @@ def inspect_page(args, _runtime):
     )
     ph, pw = preview.shape[:2]
 
+    # 叠加 0~1000 归一化主/辅刻度网格与坐标标签，供手工多边形精修定位。
     minor_layer = preview.copy()
     major_layer = preview.copy()
     for step in range(INSPECT_GRID_MINOR, INSPECT_NORM_SCALE, INSPECT_GRID_MINOR):
@@ -1667,6 +1692,7 @@ def inspect_page(args, _runtime):
         _draw_outlined_text(preview, str(step), (gx, 16), 0.42, (255, 255, 160))
         _draw_outlined_text(preview, str(step), (4, gy), 0.42, (255, 255, 160))
 
+    # 逐区叠画排版轮廓（绿线）、消字补丁轮廓（洋红线）与编号标签。
     summary = []
     for rid in target_ids:
         region = by_id[rid]
@@ -1772,7 +1798,9 @@ def edit_regions(args, runtime):
                     angle = None
                 text_color = spec.get("textColor")
                 stroke_color = spec.get("strokeColor")
-                source_font_size = None  # 估算的原稿字号（像素），供自动排版软锚定与 QA 缩字检测。
+                source_font_size = (
+                    None  # 估算的原稿字号（像素），供自动排版软锚定与 QA 缩字检测。
+                )
                 # 需要自动取色或自动算字号时复用同一次 LGTextMask 推理，避免手工区缺少原字号锚点。
                 if text_color is None or spec.get("fontSize") is None:
                     sampled_text, auto_stroke, source_font_size = _sample_manual_text(
@@ -2000,11 +2028,13 @@ def _save_output_image(file, image):
     if format == "WEBP":
         options = {"quality": 95}
     elif format == "AVIF":
+        # AVIF 的质量参数同时作用于 alpha，含透明图使用 100 以避免透明边界失真。
         options = {"quality": 100 if transparent else 90, "subsampling": "4:4:4"}
     elif format == "GIF":
         options = {"optimize": False}
         palette = rendered.convert("RGB")
         if transparent:
+            # 量化至 255 色并预留调色板索引 255 表示二值透明像素。
             mask = rendered.getchannel("A").point(
                 lambda alpha: 255 if alpha < GIF_ALPHA_THRESHOLD else 0
             )
@@ -2042,10 +2072,11 @@ def _write_text_output(root, job, sheets):
             == SOURCE_FORMATS[output.suffix.lower()]
         ):
             output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, output)
+            shutil.copyfile(source, output)  # 未改页原字节直通，保留 EXIF 与调色板。
         else:
             _save_output_image(output, translated)
             if qa is not None and output.suffix.lower() not in (".png", ".bmp"):
+                # 有损或量化格式写出后重读，让 QA 图如实反映最终压缩外观。
                 translated, _ = load_source_image(output)
     if qa is not None:
         for seg in qa["segments"]:
