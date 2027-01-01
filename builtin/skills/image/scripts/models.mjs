@@ -82,10 +82,10 @@ async function read_remote_sha256(model) {
 // 目标文件存在时沿用；缺失时从远端主分支取得当前版本。
 export const IMAGE_RESOURCES = Object.freeze({
   layout: {
-    file: "lg_layout_20261231/model.onnx",
+    file: "lg_layout_20270101/model.onnx",
     urls: [
-      "https://modelscope.cn/models/neavo7/LGLayout-20261231/resolve/master/onnx/model.onnx",
-      "https://huggingface.co/neavo/LGLayout-20261231/resolve/main/onnx/model.onnx",
+      "https://modelscope.cn/models/neavo7/LGLayout-20270101/resolve/master/onnx/model.onnx",
+      "https://huggingface.co/neavo/LGLayout-20270101/resolve/main/onnx/model.onnx",
     ],
   },
   text_mask: {
