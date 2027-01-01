@@ -229,23 +229,21 @@ class VisionRuntime:
     def __init__(
         self, *, models, device, host_dir, ep_cache_dir, workers, send, fallback=None
     ):
-        """首次主模型请求才探测设备，纯 CPU 任务无需租约。"""
-        self.models = models
-        self.device = device
+        """首次模型请求才探测设备，未触发推理的命令无需租约。"""
+        self.models = models  # 模型键到本地 ONNX 文件路径的映射。
+        self.device = device  # 请求的推理设备策略（`"auto"` 或 `"cpu"`）。
         self.fallback = fallback  # 原生崩溃后由 Node 传回，沿用进程内降级的回执格式。
-        self.host_dir = host_dir
-        self.cache_dir = ep_cache_dir
-        self.workers = workers
-        self.send = send
-        self.primary = ThreadPoolExecutor(max_workers=workers)
-        self.light = ThreadPoolExecutor(max_workers=1)  # 笔画分割独占一个 CPU 线程。
-        self.cpu = threading.local()  # 主通道按线程缓存 CPU 会话。
-        self.light_session = None  # 主通道切换阶段时保留 `text_mask` 会话。
-        self.lock = threading.Lock()
-        self.used_primary = self.used_light = False  # 按命令记录实际使用的通道。
-        self.gpu = None
-        self.sessions = {}  # WebGPU 会话只在主通道锁内创建和使用。
-        self.primary_stage = None  # 扫描与修复切换时释放主通道的旧会话。
+        self.host_dir = host_dir  # 宿主可执行文件目录，用于读取兼容的 DXC DLL。
+        self.cache_dir = ep_cache_dir  # WebGPU EP 修补缓存目录。
+        self.workers = workers  # CPU 推理通道并发数。
+        self.send = send  # 向 Node 控制管道发送 JSON 事件的回调。
+        self.pool = ThreadPoolExecutor(max_workers=workers)  # 视觉模型统一调度线程池。
+        self.cpu = threading.local()  # 各工作线程按当前阶段独占缓存 CPU 会话。
+        self.lock = threading.Lock()  # 串行化阶段切换、设备选卡与 WebGPU 会话访问。
+        self.used = False  # 记录本条命令是否实际执行过视觉模型推理。
+        self.gpu = None  # 已选中的 WebGPU 设备与会话选项，降级后清空。
+        self.sessions = {}  # 当前阶段的 WebGPU 会话缓存，只在锁内创建和使用。
+        self.stage = None  # 当前缓存会话所属阶段（`"scan"` 或 `"prepare"`）。
         self.selection = None  # 进程内只选卡一次，降级后不再探测。
 
     def _fallback(self, stage, error):
@@ -292,28 +290,22 @@ class VisionRuntime:
             self.send(event="log", text=text)
 
     def _cpu(self, kind, run, data):
-        """线程池负责分派任务，同一线程逐次复用本模型会话。"""
+        """线程池负责分派任务，同一线程逐次复用当前阶段的本模型会话。"""
         sessions = vars(self.cpu)
         if kind not in sessions:
             sessions[kind] = _session(self.models[kind], VISION_THREADS)
         return run(sessions[kind], data)
 
-    def _light_cpu(self, data):
-        """轻量单线程懒加载并复用 `text_mask` 会话，避免被主通道阶段切换误清。"""
-        if self.light_session is None:
-            self.light_session = _session(self.models["text_mask"], VISION_THREADS)
-        return _mask(self.light_session, data)
-
     def _run(self, kind, run, data):
-        """锁内完成阶段显存切换与 GPU 推理，排队任务出锁后可并行重试 CPU。"""
+        """锁内完成阶段缓存切换与 GPU 推理，排队任务出锁后可并行重试 CPU。"""
         with self.lock:
-            stage = "inpaint" if kind == "inpaint" else "scan"
-            if self.primary_stage and self.primary_stage != stage:
-                # 扫描与修复分属不同阶段；同阶段跨批复用热模型，跨阶段切换时释放旧缓存避免争用显存。
+            stage = "scan" if kind == "layout" else "prepare"
+            if self.stage and self.stage != stage:
+                # 扫描阶段仅保留 `layout`；准备与编辑阶段释放 `layout`，允许 `text_mask` 与 `inpaint` 同阶段共存不互踢。
                 self.sessions.clear()
                 self.cpu = threading.local()
-                _debug(f"released {self.primary_stage} sessions")
-            self.primary_stage = stage
+                _debug(f"released {self.stage} sessions")
+            self.stage = stage
             if self.selection is None:
                 if self.gpu:  # 已选卡却未取得租约，宿主已中止本次命令。
                     raise EOFError("GPU lease channel closed")
@@ -335,22 +327,18 @@ class VisionRuntime:
 
     def close(self):
         """正常退出由 Node 确认进程结束后归还租约，清理超时交给宿主监管。"""
-        self.primary.shutdown()
-        self.light.shutdown()
+        self.pool.shutdown()
         self.sessions.clear()
-        self.light_session = None
 
     def take_summary(self):
         """只反映本条命令。仅填色或调整版式时不沿用上次扫描的设备。"""
-        summary = self.selection if self.used_primary else None
-        if self.used_light and not self.used_primary:
-            summary = {"device": "cpu"}
-        self.used_primary = self.used_light = False
+        summary = self.selection if self.used else None
+        self.used = False
         return summary
 
     def submit(self, kind, data):
-        """在进入设备重试边界前核对单页输入，轻量模型始终交给独立 CPU 线程。"""
-        channels, stride = INPUTS[kind]
+        """在进入设备重试边界前核对单页输入，全部视觉模型统一走单通道线程池。"""
+        channels, stride, run = MODELS[kind]
         if (
             data.ndim != 4
             or data.dtype != np.float32
@@ -360,11 +348,8 @@ class VisionRuntime:
             or data.shape[3] % stride
         ):
             raise ValueError(f"Invalid {kind} input: {data.shape}")
-        if kind == "text_mask":
-            self.used_light = True  # 不等待主通道，避免阻塞检测与修复。
-            return self.light.submit(self._light_cpu, data)
-        self.used_primary = True
-        return self.primary.submit(self._run, kind, PRIMARY[kind], data)
+        self.used = True
+        return self.pool.submit(self._run, kind, run, data)
 
 
 def _layout(session, data):
@@ -393,14 +378,9 @@ def _inpaint(session, data):
     return output
 
 
-# 输入通道数与空间步长：版面与笔画分割对齐 32 步长，LGInpaint 对齐动态 64 步长。
-INPUTS = {
-    "layout": (3, 32),
-    "text_mask": (4, 32),
-    "inpaint": (4, 64),
-}
-# 主通道（GPU 与多路 CPU 池）各模型键对应的推理函数。
-PRIMARY = {
-    "layout": _layout,
-    "inpaint": _inpaint,
+# 视觉模型规范表：模型键 -> `(输入通道数, 空间步长, 推理函数)`。
+MODELS = {
+    "layout": (3, 32, _layout),
+    "text_mask": (4, 32, _mask),
+    "inpaint": (4, 64, _inpaint),
 }

@@ -13,12 +13,15 @@ SEG_MAX_PIXELS = 768 * 768  # 单窗最大推理像素预算，兼顾长竖排�
 SEG_MAX_EDGE, SEG_STRIDE = 1280, 32  # 单边缩放上限与步长对齐值。
 SEG_THRESHOLD = 0.42  # 兼顾低对比文字与柔光边缘的召回率。
 SEG_PAD = (0.25, 36, 80)  # 按提示区短边计算上下文留边比例与像素上下限。
-SEG_ENVELOPE = (0.15, 16, 36)  # 裁掉远离提示区的偶发响应。
-SEG_LARGE_CHAR_PX = 48.0  # 原图字芯尺寸达到该像素时按大字外扩消字掩码。
-# 张量内字芯超过该尺度时超出方向头感受野，需缩回标准训练字号重取方向。
-SEG_ORIENT_MAX_CHAR_PX = 34.0
+SEG_ENVELOPE = (
+    0.15,
+    16,
+    36,
+)  # 裁掉远离提示区的偶发响应（实测可拦截细长区数百像素噪点）。
+SEG_ORIENT_MAX_CHAR_PX = (
+    34.0  # 字芯超过该尺度时超出方向头感受野，缩回标准字号重取方向。
+)
 SEG_ORIENT_TARGET_CHAR_PX = 20.0  # 重取方向头时对齐训练分布的目标字芯像素尺寸。
-SEG_DILATE_SMALL, SEG_DILATE_LARGE = 1, 2  # 覆盖抗锯齿过渡带。
 SEG_MAX_HOLE_AREA = 512  # 闭合厚描边大字内部封闭小针孔的面积上限（像素）。
 
 # LGInpaint 按像素面积预算与紧凑短边留边裁窗，使绝大多数区域保持 1:1 原尺度推理。
@@ -52,8 +55,7 @@ def _model_input(image, mask, edge, stride, *, max_pixels=None):
     h, w = mask.shape
     scale = min(1.0, edge / max(h, w))  # 单边上限缩放比。
     if max_pixels is not None:
-        # 叠加像素面积预算上限，防止大方块窗口拖慢 CPU。
-        scale = min(scale, math.sqrt(max_pixels / max(1, h * w)))
+        scale = min(scale, math.sqrt(max_pixels / max(1, h * w)))  # 叠加面积预算上限。
     sh, sw = max(1, round(h * scale)), max(1, round(w * scale))
     # 右侧和底侧补齐步长。图像镜像延拓，提示掩码补零，避免生成额外目标或拉伸窄框。
     bottom, right = -sh % stride, -sw % stride
@@ -80,10 +82,10 @@ def _char_size(core_prob):
     return layout.glyph_size(stats[1:])
 
 
-def text_mask(image, prompt, origin, forward, *, large_dilate=True, read_orient=True):
-    """在局部裁窗内按二值 `prompt`（局部原点 `origin`）分割三通道笔画并提取方向与倾角。
+def text_mask(image, prompt, origin, runtime, *, read_orient=True):
+    """在局部裁窗内按二值 `prompt`（局部原点 `origin`）分割无偏消字掩码、字芯/描边概率图与方向倾角。
 
-    - 气泡传 `large_dilate=False` 固定 1px 外扩以保护邻近线稿；无框按大字阈值选 1/2px。
+    - 输出零膨胀无偏消字掩码（仅闭合厚描边内部小针孔），由下游按填色或修复职责各自决定是否外扩；
     - 手工已知方向区域传 `read_orient=False` 跳过超大字方向归一化重采样。
     """
     height, width = image.shape[:2]
@@ -111,19 +113,20 @@ def text_mask(image, prompt, origin, forward, *, large_dilate=True, read_orient=
         SEG_STRIDE,
         max_pixels=SEG_MAX_PIXELS,
     )
-    mask_out, orient_out = forward(tensor)
-    # 去除步长补边后的三通道概率图 [erase, core, stroke]。
-    channels = mask_out[0, :, :sh, :sw]
+    mask_out, orient_out = runtime.submit("text_mask", tensor).result()
+    channels = mask_out[
+        0, :, :sh, :sw
+    ]  # 去除步长补边后的三通道概率图 [erase, core, stroke]。
 
-    # 张量尺度一次测字芯尺寸，同时服务巨字方向归一化与大字外扩判定。
-    scaled_char = _char_size(channels[1]) if (large_dilate or read_orient) else None
-    if read_orient and scaled_char is not None and scaled_char > SEG_ORIENT_MAX_CHAR_PX:
-        # 4K/高清大字超出方向头感受野时，按标准字号重采样取 orient，保留原尺度分割锐度。
-        orient_edge = max(
-            1, round(max(sh, sw) * (SEG_ORIENT_TARGET_CHAR_PX / scaled_char))
-        )
-        orient_tensor, _ = _model_input(crop, local_prompt, orient_edge, SEG_STRIDE)
-        _, orient_out = forward(orient_tensor)
+    if read_orient:
+        # 4K/高清大字超出方向头感受野时，按标准字号重采样取 orient，同时保留原尺度分割锐度。
+        scaled_char = _char_size(channels[1])
+        if scaled_char is not None and scaled_char > SEG_ORIENT_MAX_CHAR_PX:
+            orient_edge = max(
+                1, round(max(sh, sw) * (SEG_ORIENT_TARGET_CHAR_PX / scaled_char))
+            )
+            orient_tensor, _ = _model_input(crop, local_prompt, orient_edge, SEG_STRIDE)
+            _, orient_out = runtime.submit("text_mask", orient_tensor).result()
 
     if (sh, sw) != local_prompt.shape:
         size = local_prompt.shape[::-1]
@@ -131,26 +134,13 @@ def text_mask(image, prompt, origin, forward, *, large_dilate=True, read_orient=
             cv2.resize(channel, size, interpolation=cv2.INTER_LINEAR)
             for channel in channels
         )
-        # 按等比缩放系数将张量字芯尺寸换算回原图尺度。
-        orig_char = (
-            None
-            if scaled_char is None
-            else scaled_char * (max(local_prompt.shape) / max(sh, sw))
-        )
     else:
         erase_prob, core_prob, stroke_prob = channels
-        orig_char = scaled_char
 
-    # 按字芯尺寸选择消字掩码抗锯齿外扩半径（像素）。
-    radius = (
-        SEG_DILATE_LARGE
-        if large_dilate and orig_char is not None and orig_char >= SEG_LARGE_CHAR_PX
-        else SEG_DILATE_SMALL
+    # 消字掩码不预膨胀，避免送入 LGInpaint 时在复杂背景上刻出等高线伪影或侵蚀紧邻 UI 线条。
+    mask = fill.close_small_holes(
+        (erase_prob >= SEG_THRESHOLD).astype(np.uint8) * 255, SEG_MAX_HOLE_AREA
     )
-    mask = cv2.dilate(
-        (erase_prob >= SEG_THRESHOLD).astype(np.uint8) * 255, fill.ellipse(radius)
-    )
-    mask = fill.close_small_holes(mask, SEG_MAX_HOLE_AREA)
     envelope = fill.dilate_circle(local_prompt, _scale_radius(short, SEG_ENVELOPE))
     inside = envelope > 0  # 裁掉远离提示区的偶发响应；字芯与描边保持原概率图不膨胀。
 
@@ -173,7 +163,7 @@ class InvalidInpaintOutput(ValueError):
     """模型应答无效时抛出，由调用方保留原图或执行回退。"""
 
 
-def inpaint(image, mask, origin, forward, *, write_mask=None, context_mask=None):
+def _inpaint_bgr(image, mask, origin, runtime, *, write_mask=None, context_mask=None):
     """从整页推理视图裁取动态 64 步长上下文并执行 LGInpaint，返回局部 `(repaired_bgr, written_mask)`。
 
     - 在本区 `mask` 外按原图等效 12px 方形安全包络释放辉光/阴影清理能力，并与 `write_mask` 取交集护住邻区；
@@ -206,7 +196,7 @@ def inpaint(image, mask, origin, forward, *, write_mask=None, context_mask=None)
         max_pixels=INPAINT_MAX_PIXELS,
     )
     try:
-        output = forward(tensor)
+        output = runtime.submit("inpaint", tensor).result()
     except ValueError as error:
         raise InvalidInpaintOutput("Invalid inpaint response") from error
 
@@ -252,3 +242,63 @@ def inpaint(image, mask, origin, forward, *, write_mask=None, context_mask=None)
     )
     written_mask[win_slice][sub_written] = 255
     return repaired, written_mask
+
+
+def inpaint_region(
+    image,
+    inference,
+    origin,
+    mask,
+    bg,
+    runtime,
+    *,
+    write_mask=None,
+    context_mask=None,
+    matte_bg,
+):
+    """用整页推理视图执行 LGInpaint，守住 4 通道透明边界并反解直通 RGB，返回局部 `(repaired, written_mask)`。"""
+    bounds = None if write_mask is None else (write_mask > 0)
+    if image.shape[2] == 4:
+        # 实底 4 通道图保护半透明抗锯齿边，半透明面板严禁向全透明背景写脏像素。
+        alpha_ok = (
+            image[:, :, 3] == 255
+            if bg.opaque_only
+            else image[:, :, 3] > fill.TRANSPARENT_ALPHA_MAX
+        )
+        bounds = alpha_ok if bounds is None else (bounds & alpha_ok)
+
+    pred_bgr, written_mask = _inpaint_bgr(
+        inference,
+        mask,
+        origin,
+        runtime,
+        write_mask=bounds,
+        context_mask=context_mask,
+    )
+    if image.shape[2] == 3:
+        return pred_bgr, written_mask
+
+    left, top = origin
+    win_h, win_w = mask.shape
+    orig_matte = inference[top : top + win_h, left : left + win_w]
+    # 笔画本体固定恢复背景代表 alpha；1..12px 环形带仅在模型实际擦除残边时改写，护住未动到的圆角透明渐变。
+    apply_mask = (written_mask > 0) & (
+        (mask > 0) | np.any(pred_bgr != orig_matte, axis=2)
+    )
+    repaired = image.copy()
+    if not apply_mask.any():
+        return repaired, np.zeros(mask.shape, np.uint8)
+
+    pixels = pred_bgr[apply_mask]
+    alpha = int(bg.target[3])
+    if 0 < alpha < 255:
+        # 推理图已预合到反差灰衬底 `matte_bg`，此处按目标 alpha 反解回直通 RGB。
+        pixels = (
+            ((pixels.astype(np.float32) * 255.0 - matte_bg * (255 - alpha)) / alpha)
+            .clip(0, 255)
+            .round()
+            .astype(np.uint8)
+        )
+    repaired[apply_mask, :3] = pixels
+    repaired[apply_mask, 3] = alpha
+    return repaired, apply_mask.astype(np.uint8) * 255

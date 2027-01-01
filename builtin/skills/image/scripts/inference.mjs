@@ -127,7 +127,7 @@ class Helper {
 
   /** 同一进程没有并发命令，按行等待即可保证租约操作先于下一条消息完成。 */
   async run(command, args, runtime) {
-    let probing = false; // 探测在首个主模型请求时才开始，之前的解码和轻量推理都在 CPU 上。
+    let probing = false; // 探测在首个视觉模型请求时才开始，之前的解码都在 CPU 上。
     this.child.stdin.write(`${JSON.stringify({ command, args, runtime })}\n`);
     for (;;) {
       const { value, done } = await this.lines.next();
@@ -189,8 +189,8 @@ class Helper {
   }
 }
 
-let tail = Promise.resolve(); // 串行化全部图片作业命令的队尾 Promise
-let active_session; // 跨图片命令复用的 Python 进程
+let tail = Promise.resolve(); // 串行化全部图片作业命令的队尾 Promise。
+let active_session; // 跨图片命令复用的 Python 进程。
 
 /** 排空并彻底关闭当前常驻推理会话。 */
 async function close_active_session(failed = false) {

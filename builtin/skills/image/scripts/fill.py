@@ -9,29 +9,31 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-INSET_RATIO, INSET_MIN, INSET_MAX = 0.008, 2, 6  # 气泡选区内缩比例与像素上下限。
-MIN_BUBBLE_PIXELS = 64  # 扫描阶段保留的最小气泡面积。
-MIN_COMPONENT_RATIO = 0.12  # 单泡相减或内缩后剔除断尾碎片的面积占比下限。
-COLOR_BIN, COLOR_DISTANCE, FILL_COVERAGE = (
-    8,
-    12,
-    0.80,
-)  # 聚类取色分箱步长、容差与透明/实底占比下限。
-# 严格纯平背景判据：同时约束覆盖率、内点离散度与空间渐变漂移，防止微渐变 UI 或阴影气泡被误判纯色。
+INSET_RATIO = 0.008  # 气泡选区内缩占短边比例。
+INSET_MIN, INSET_MAX = 2, 6  # 气泡选区内缩像素上下限。
+MIN_BUBBLE_PIXELS = 64  # 扫描阶段保留的最小气泡面积（像素）。
+MIN_COMPONENT_RATIO = 0.12  # 单泡相减或内缩后保留主体连通分量的面积占比下限。
+COLOR_BIN, COLOR_DISTANCE = 8, 12  # 主色聚类的分箱步长与单通道邻域容差。
+FILL_COVERAGE = 0.80  # 透明底或纯实底 alpha 占比门槛。
+
+# 严格纯平背景判据：同时约束覆盖率、内点离散度与空间渐变漂移，防止微渐变 UI 或阴影气泡误判纯色。
 FLAT_COVERAGE, FLAT_DISTANCE = 0.85, 10  # 纯平内点占比下限与单通道容差。
 FLAT_MAX_STD, FLAT_MAX_DRIFT = 4.2, 6.0  # 内点 BGR 离散度上限与半区中位漂移上限。
 FLAT_MIN_SAMPLES, FLAT_HALF_MIN_SAMPLES = 24, 12  # 纯平判定总样本与单半区样本下限。
-# 气泡腹地纯平与像素级内腔精修常量：剥离外缘彩色内晕与黑框渗入，与笔画分割解耦。
+
+# 气泡像素级内腔泛洪精修与触壁字补擦常量。
 CORE_STRIP_MAX, CORE_STRIP_RATIO = (
     10,
     0.25,
-)  # 腹地采样剥离外缘的最大像素与相对内切半径比例。
-CORE_RAW_SOLID_COVERAGE = 0.60  # 气泡腹地原始像素主色内点占比下限（与笔画分割解耦）。
-FULL_RAW_SOLID_COVERAGE = (
-    0.55  # 气泡整体原始像素主色内点占比下限，拦截强彩晕/半透明泡。
-)
-CAVITY_COLOR_DISTANCE = 22  # 像素级气泡内腔 4-连通同色泛洪容差（护住黑框与外晕）。
+)  # 腹地安全种子剥离外缘的最大像素与内切比例。
+CAVITY_COLOR_DISTANCE = 22  # 4-连通同色泛洪容差，护住黑框与彩色外晕。
 CAVITY_SEED_FALLBACK_RATIO = 0.12  # 腹地主剥离带无种子时的内切比例兜底。
+CAVITY_LEAK_PAD_RADIUS = 2  # 断口泄露检测时围绕已知笔画容忍的抗锯齿环宽（像素）。
+CAVITY_LEAK_COMP_MIN = (
+    32  # 填洞吞噬单个非文字非底色连通域（典型为断口细黑框）的面积上限。
+)
+CAVITY_LEAK_TOTAL_MIN = 48  # 填洞吞噬非文字非底色像素的绝对下限。
+CAVITY_LEAK_TOTAL_RATIO = 0.02  # 填洞吞噬非文字非底色像素占内腔总面积的上限比例。
 TOUCHING_MIN_PIXELS = 4  # 泡内触壁字芯连通域最小外露像素数。
 TOUCHING_MIN_AREA_RATIO = 0.85  # 触壁字芯落入内缩气泡核心的最小占比，拦截开口骑边字。
 TOUCHING_MIN_ENCLOSURE = (
@@ -39,29 +41,30 @@ TOUCHING_MIN_ENCLOSURE = (
 )
 TOUCHING_RING_RADIUS = 2  # 统计触壁字芯内腔包围度的外环像素半径。
 TOUCHING_DILATE_RADIUS = 1  # 触壁字芯补擦抗锯齿外扩半径。
+
 # 封闭气泡 1D 单轴平滑渐变常量：复用纯平覆盖率与离散度门槛，拦住纹理、网点与速度线误判。
 GRADIENT_STRIP_MAX, GRADIENT_STRIP_RATIO = 6, 0.15  # 渐变拟合轻剥外缘的最大像素与比例。
 GRADIENT_MIN_AXIS_SAMPLES = 4  # 单行/单列至少有 4 个无字像素才纳入轴向中位曲线。
 GRADIENT_MIN_VALID_LINES = 3  # 至少 3 条有效行/列才执行 1D 插值拟合。
 GRADIENT_SMOOTH_KERNEL = 11  # 1D 轴向中位曲线的高斯平滑核宽（奇数），消除逐行微小阶跃。
-TRANSPARENT_ALPHA_MAX, VISIBLE_TEXT_ALPHA = (
-    16,
-    32,
-)  # 透明底判定与可见文字采样 alpha 门槛。
-CONTOUR_RING_RADII = (4, 8)  # 优先取邻近底色，近环被文字占满时扩大取样范围。
+
+TRANSPARENT_ALPHA_MAX = 16  # 判定为透明背景像素的最大 alpha。
+VISIBLE_TEXT_ALPHA = 32  # 4 通道可见文字取色的最低 alpha。
+CONTOUR_RING_RADII = (4, 8)  # 轮廓填补采样环半径：优先取近环，被占满时扩至外环。
+RING_SAMPLE_RADIUS = 6  # 无框与手工选区向外采样背景及透明底延伸的半径（像素）。
 TRANSITION_WIDTH = 1.0  # 填色选区边缘向内平滑混合宽度（像素）。
 CONTEXT_BORDER = math.ceil(
     0.5 + TRANSITION_WIDTH
-)  # 调用方裁窗预留的边界像素，确保边缘距离场准确。
+)  # 裁窗边界预留像素，确保边缘距离场准确。
 
 # 基于 LGTextMask 概率图的文字主色与描边色提取常量。
 CORE_HIGH_PROB, CORE_MAIN_PROB, CORE_LOW_PROB = (
     0.72,
     0.55,
     0.35,
-)  # 字芯优先高置信像素去抗锯齿，极细笔画不足时平滑退让。
+)  # 字芯高/主/低置信梯队门槛。
 CORE_MIN_PIXELS = 6  # 字芯取色最低有效像素数。
-STROKE_HIGH_PROB, STROKE_MAIN_PROB = 0.72, 0.55  # 实色主描边置信度档位。
+STROKE_HIGH_PROB, STROKE_MAIN_PROB = 0.72, 0.55  # 实色主描边高/主置信档位。
 STROKE_MIN_PIXELS, STROKE_MIN_CORE_RATIO = (
     16,
     0.08,
@@ -69,17 +72,17 @@ STROKE_MIN_PIXELS, STROKE_MIN_CORE_RATIO = (
 HIGH_PROB_MIN_FACTOR, HIGH_PROB_MIN_RATIO = (
     2,
     0.25,
-)  # 启用高置信像素所需的最低门槛倍数与相对主档占比。
+)  # 启用高置信像素的最低门槛倍数与占比。
 STROKE_MIN_LAB_DE = 24.0  # 描边色与字芯色的最小 CIELAB 色差，过滤同色伪描边。
 MIN_TEXT_BG_LAB_DE = (
-    20.0  # 已知实底区域文字主色与底色的最小 CIELAB 色差，拦截字芯采到底色。
+    20.0  # 已知实底区域字色与底色的最小 CIELAB 色差，拦截字芯采到底色。
 )
 TEXT_BG_EXCLUSION_DISTANCE = 25  # 字色与底色冲突时重采排除近底色像素的通道容差。
-TEXT_CORE_BIN, TEXT_CORE_DISTANCE = 12, 18  # 主色分箱步长与邻域容差。
+TEXT_CORE_BIN, TEXT_CORE_DISTANCE = 12, 18  # 文字主色分箱步长与邻域容差。
 SNAP_BLACK_L, SNAP_BLACK_C = (
     24.0,
     20.0,
-)  # 极暗低彩度吸附纯黑，消除扫图发灰与 JPEG 4:2:0 底色溢色。
+)  # 极暗低彩度吸附纯黑，消除扫图发灰与 JPEG 溢色。
 SNAP_WHITE_L, SNAP_WHITE_C = 84.0, 12.0  # 极亮低彩度吸附纯白。
 
 
@@ -247,8 +250,7 @@ def _fit_1d_gradient(image, sample_mask, *, opaque_only=False):
     best = None  # `(评分键, 1D uint8 广播表面)`，优先更高覆盖率与更低残差离散度。
 
     for axis_index, (coords, length) in enumerate(((ys, h), (xs, w))):
-        valid_pos = []
-        valid_med = []
+        valid_pos, valid_med = [], []
         order = np.argsort(coords, kind="stable")
         sorted_coords = coords[order]
         sorted_vals = samples[order]
@@ -308,71 +310,16 @@ def _classify_alpha(alpha):
     return False, float(np.mean(alpha == 255)) >= FILL_COVERAGE
 
 
-def _raw_bubble_solid(image, selected, dist, core_strip, *, opaque_only):
-    """与笔画分割解耦的气泡腹地主色复核，救回因 `LGTextMask` 过/漏分割误判的纯色泡。"""
-    valid = (
-        (selected & (image[:, :, 3] == 255)) if opaque_only else selected
-    )  # 实底 4 通道图仅采全不透明像素。
-    core_mask = valid & (dist >= core_strip)
-    c_ys, c_xs = np.nonzero(core_mask)
-    if len(c_ys) < FLAT_MIN_SAMPLES:
-        c_ys, c_xs = np.nonzero(valid)
-    if len(c_ys) < FLAT_MIN_SAMPLES:
-        return None
-    core_pixels = image[c_ys, c_xs]
-    dom = _dominant_color(core_pixels)  # 腹地原始像素主色。
-    core_diff = np.max(
-        np.abs(core_pixels.astype(np.int16) - dom.astype(np.int16)), axis=1
-    )
-    inliers = core_diff <= FLAT_DISTANCE  # 与主色容差匹配的内点掩码。
-    if float(np.mean(inliers)) < CORE_RAW_SOLID_COVERAGE:
-        return None
-    inlier_samples = core_pixels[inliers].astype(np.float32)
-    if float(np.mean(np.std(inlier_samples[:, :3], axis=0))) > FLAT_MAX_STD:
-        return None
-    if _spatial_drift(inlier_samples, c_ys[inliers], c_xs[inliers]) > FLAT_MAX_DRIFT:
-        return None
-    all_pixels = image[valid]
-    all_diff = np.max(
-        np.abs(all_pixels.astype(np.int16) - dom.astype(np.int16)), axis=1
-    )
-    if float(np.mean(all_diff <= FLAT_DISTANCE)) < FULL_RAW_SOLID_COVERAGE:
-        return None
-    return dom
-
-
-def detect_raw_bubble_solid(image, selection):
-    """不依赖笔画分割预判气泡纯色腹地，返回 `(target, opaque_only)`；透明底或非纯色返回 `(None, False)`。"""
-    selected = selection > 0
-    if not np.any(selected):
-        return None, False
-    opaque_only = False
-    if image.shape[2] == 4:
-        transparent, opaque_only = _classify_alpha(image[selected, 3])
-        if transparent:
-            return None, False
-    dist = inner_distance(selected)
-    core_strip = min(
-        CORE_STRIP_MAX, float(dist.max()) * CORE_STRIP_RATIO
-    )  # 腹地外缘剥离宽度。
-    dom = _raw_bubble_solid(image, selected, dist, core_strip, opaque_only=opaque_only)
-    return (dom, opaque_only) if dom is not None else (None, False)
-
-
 def analyze_background(image, selection, occupied, *, bubble=False):
     """分析区域背景形态，返回 `Background`。
 
-    - 采样时排除已占用区域；`bubble=True` 时依次尝试严格纯平、1D 单轴渐变与原始腹地主色复核。
+    - 采样时排除已占用区域；`bubble=True` 时依次尝试严格纯平与 1D 单轴平滑渐变。
     - 透明底无需估色，复杂底仍提供代表色供回退取色和修复后的透明度恢复使用。
     """
     selected = selection > 0
     bg_mask = selected & (occupied == 0)
     ys, xs = np.nonzero(bg_mask)
     if not ys.size:
-        if bubble:
-            dom, opaque_only = detect_raw_bubble_solid(image, selected)
-            if dom is not None:
-                return Background("solid", dom, dom, opaque_only)
         return Background("complex", _median_color(image[selected]), None, False)
     background = image[ys, xs]
 
@@ -392,12 +339,8 @@ def analyze_background(image, selection, occupied, *, bubble=False):
 
     if bubble:
         dist = inner_distance(selected)
-        max_dist = float(dist.max())
-
-        # Step A：在轻剥外缘后的无字样本上检测 1D 单轴平滑渐变（覆盖渐变旁白框与柔和渐变彩泡）。
-        grad_strip = min(
-            GRADIENT_STRIP_MAX, max_dist * GRADIENT_STRIP_RATIO
-        )  # 渐变外缘剥离宽度。
+        # 在轻剥外缘后的无字样本上检测 1D 单轴平滑渐变（覆盖渐变旁白框与柔和渐变彩泡）。
+        grad_strip = min(GRADIENT_STRIP_MAX, float(dist.max()) * GRADIENT_STRIP_RATIO)
         grad_bg = bg_mask & (dist >= grad_strip)
         if np.count_nonzero(grad_bg) < FLAT_MIN_SAMPLES:
             grad_bg = bg_mask
@@ -406,23 +349,17 @@ def analyze_background(image, selection, occupied, *, bubble=False):
             grad_target = _median_color(image[grad_bg])
             return Background("gradient", grad_target, surface, opaque_only)
 
-        # Step B：笔画过/漏分割污染 `occupied` 或外缘有 2D 彩晕时，按原始腹地像素主色复核纯色泡。
-        core_strip = min(
-            CORE_STRIP_MAX, max_dist * CORE_STRIP_RATIO
-        )  # 腹地外缘剥离宽度。
-        dom = _raw_bubble_solid(
-            image, selected, dist, core_strip, opaque_only=opaque_only
-        )
-        if dom is not None:
-            return Background("solid", dom, dom, opaque_only)
-
     return Background("complex", target, None, opaque_only)
 
 
-def refine_bubble_cavity(image, fence_mask, surface, *, opaque_only=False):
+def refine_bubble_cavity(
+    image, fence_mask, surface, *, opaque_only=False, occupied=None
+):
     """在气泡围栏内沿纯色或 1D 渐变表面执行 4-连通同色泛洪并填平内部文字孔洞。
 
-    使用 4-连通阻止 1px 细斜线黑框被对角穿透，统一服务于纯色泡预精修与渐变泡内腔贴合。
+    - 4-连通阻止 1px 细斜线黑框被对角穿透；
+    - 传入 `occupied` 时启用断口泄露守卫：若填洞吞噬了大片非文字、非底色结构（典型为手绘断口细黑框
+      被泡外同色纸底绕行包围），放弃泛洪返回全零掩码，由调用方安全回退内缩扫描轮廓。
     """
     fence = fence_mask > 0
     if opaque_only and image.shape[2] == 4:
@@ -446,7 +383,31 @@ def refine_bubble_cavity(image, fence_mask, surface, *, opaque_only=False):
     cavity = fill_holes(connected) & fence_mask  # 填平泡内悬空文字孔洞并夹紧在围栏内。
     if opaque_only and image.shape[2] == 4:
         cavity[image[:, :, 3] != 255] = 0
-    return keep_major_mask(cavity)
+    cavity = keep_major_mask(cavity)
+    if occupied is not None and np.any(cavity):
+        filled_holes = (cavity > 0) & (
+            connected == 0
+        )  # 由 `fill_holes` 新填平的内部孔洞。
+        text_pad = (
+            cv2.dilate(
+                (occupied > 0).astype(np.uint8) * 255, ellipse(CAVITY_LEAK_PAD_RADIUS)
+            )
+            > 0
+        )  # 已知文字及其抗锯齿容忍带。
+        swallowed_art = filled_holes & ~text_pad & (diff > CAVITY_COLOR_DISTANCE)
+        if np.any(swallowed_art):
+            _, _, stats, _ = cv2.connectedComponentsWithStats(
+                swallowed_art.astype(np.uint8)
+            )
+            max_comp = int(stats[1:, cv2.CC_STAT_AREA].max()) if len(stats) > 1 else 0
+            total_art = int(np.count_nonzero(swallowed_art))
+            total_limit = max(
+                CAVITY_LEAK_TOTAL_MIN,
+                int(np.count_nonzero(cavity) * CAVITY_LEAK_TOTAL_RATIO),
+            )
+            if max_comp >= CAVITY_LEAK_COMP_MIN or total_art >= total_limit:
+                return np.zeros(fence_mask.shape, np.uint8)
+    return cavity
 
 
 def add_touching_glyphs(cavity, area_mask, raw_mask, fence_mask, core_prob, erase_mask):
@@ -483,11 +444,13 @@ def add_touching_glyphs(cavity, area_mask, raw_mask, fence_mask, core_prob, eras
             or np.count_nonzero(ring & cav_b) < ring_px * TOUCHING_MIN_ENCLOSURE
         ):
             continue
+        # 仅对已命中的触壁笔画按抗锯齿 1px 外扩补擦，且严格夹紧在原始气泡领地内。
         stroke = (
-            cv2.dilate(out_part.astype(np.uint8) * 255, dilate_kernel)
-            & erase_mask
+            cv2.dilate(
+                (out_part & (erase_mask > 0)).astype(np.uint8) * 255, dilate_kernel
+            )
             & raw_mask
-        )  # 仅按抗锯齿 1px 范围补擦，且严格夹紧在原始气泡领地与消字掩码内。
+        )
         added |= stroke
     if not np.any(added):
         return cavity
@@ -539,7 +502,7 @@ def _select_layer_bgr(src_bgr, prob, valid, *, high_th, main_th, low_th, min_pix
     main_mask = (prob >= main_th) if valid is None else (valid & (prob >= main_th))
     main_count = int(
         np.count_nonzero(main_mask)
-    )  # 主档置信像素数，同时用作描边面积比基准。
+    )  # 主档置信像素数，兼作描边面积比基准。
     if main_count >= min_pixels:
         high_mask = (prob >= high_th) if valid is None else (valid & (prob >= high_th))
         # 高置信像素足够时仅采高置信核心，避免边缘混色；过稀时退回主档防极细笔画偏色。

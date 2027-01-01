@@ -3,7 +3,7 @@ name: image
 description: 翻译、审校、分析、修改独立图片、漫画、用户指定图片或 .image 资产前必须加载
 ---
 
-本技能提供静态图片、漫画与 `.image` 资产在各阶段的处理方法。脚本统一从 `@lg-skill/image/scripts/image.mjs` 导入（自定义覆盖须保留同包全部 `.mjs` 与 `.py` 文件）。区域类型全链路统一为 `bubble`（气泡）与 `block`（无框），版面分镜为 `panel`。
+本技能提供静态图片、漫画与 `.image` 资产在各阶段的处理方法。脚本统一从 `@lg-skill/image/scripts/image.mjs` 导入（自定义覆盖须保留同包全部 `.mjs` 与 `.py` 文件）。区域类型全链路统一为 `bubble`（气泡）与 `block`（无框）。
 
 技能加载后提醒用户使用「GPT/Gemini」等视觉能力较强的模型以获得更佳效果。
 
@@ -49,7 +49,7 @@ import * as image from '@lg-skill/image/scripts/image.mjs';
 console.log({ missingPip: uv.missing(image.PIP_DEPENDENCIES), missingModels: image.missing_models() });
 ```
 
-- **补齐缺口**：先告知用户待更新的共享依赖与模型（全套约 200 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await image.prepare_models()`），从**下一次** `workspace_run` 生效。
+- **补齐缺口**：先告知用户待更新的共享依赖与模型（全套约 170 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await image.prepare_models()`），从**下一次** `workspace_run` 生效。
 - **设备策略**：默认自动选 GPU/CPU（故障自动降级 CPU 并按 `runtime.fallback` 向用户说明）；仅在用户指定 CPU 或排查设备异常时按 [维护、排障与精修指南](references/maintenance.md) 传参。
 
 ## 1. 扫描与请求打包
@@ -84,7 +84,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
    - `retryFile !== null`：用 `retryFile` 仅重跑失败页并追加重收（最多续跑 2 次）；仍失败的个别页按 [维护、排障与精修指南](references/maintenance.md) 兜底，不重跑成功页。
    - `complete === true`：进入下一步。
 
-## 3. 拧齐、消字封包与回填
+## 3. 统一译名、消字封包与回填
 
 1. **跨页一致性与术语准备**（多页时）：纯文本一次性扫查 `collected.batches[].translations` 中专名、称谓与标点（如 `—` vs `～`）分裂项，就地统一 `dst` 并沉淀术语表候选，保存最终 `collected` 至 `work/image/recognize-merged.json`（不回看原图）；回填完成后直接提交术语表。
 2. **消字与封包**：读取 `import-plan.json` 与 `recognize-merged.json`，按 `collected.batches[i].selected`（零候选页传 `[]`）调 `image.prepareAndPack(scan.directory, selected, outDir, archivePath, options)`（`options` 可选 `{ readingDirection, spreadPageIds }`；`spreads` 按 `scan.pages` 映射为 `spreadPageIds`，未命中报错），保留返回的 `directory`（`preparedDir`）至交付完成。
