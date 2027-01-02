@@ -336,6 +336,55 @@ describe("AgentWorkspaceRunner", () => {
     });
     expect(stop).not.toHaveBeenCalled();
   });
+
+  it("系统设定 IPC 仅在注入主代理端口时放行，受限无端口与非法载荷均拒绝", async () => {
+    const read = vi.fn((id: "personality" | "instruction") => `current:${id}`);
+    const write = vi.fn(async () => undefined);
+    request = { ...request, systemSkills: { read, write } };
+    const main = await start_run();
+    const sent = [
+      { id: 1, request: { kind: "read_system_skill", id: "personality" } },
+      { id: 2, request: { kind: "write_system_skill", id: "instruction", content: "规则" } },
+      { id: 3, request: { kind: "write_system_skill", id: "personality", content: 123 } },
+    ];
+    for (const message of sent) main.child.emit("message", { type: "request", ...message });
+    await vi.waitFor(() => expect(main.child.send).toHaveBeenCalledTimes(4));
+    expect(main.child.send.mock.calls.slice(1).map(([msg]) => msg)).toEqual(
+      expect.arrayContaining([
+        { type: "response", id: 1, result: { ok: true, value: "current:personality" } },
+        { type: "response", id: 2, result: { ok: true, value: null } },
+        {
+          type: "response",
+          id: 3,
+          result: {
+            ok: false,
+            error: { code: "runtime.internal_invariant", message: expect.any(String) },
+          },
+        },
+      ]),
+    );
+    expect(write).toHaveBeenCalledExactlyOnceWith("instruction", "规则");
+    main.child.emit("close", 0);
+    await main.result;
+
+    // 受限子代理不注入 systemSkills 端口，IPC 请求全部被父进程拒绝。
+    const { systemSkills: _omitted, ...base_request } = request;
+    request = { ...base_request, workDirectory: path.join(directory, "sub") };
+    const sub = await start_run();
+    sub.child.emit("message", {
+      type: "request",
+      id: 1,
+      request: { kind: "read_system_skill", id: "personality" },
+    });
+    await vi.waitFor(() => expect(sub.child.send).toHaveBeenCalledTimes(2));
+    expect(sub.child.send.mock.calls[1]?.[0]).toMatchObject({
+      type: "response",
+      id: 1,
+      result: { ok: false, error: { code: "runtime.internal_invariant" } },
+    });
+    sub.child.emit("close", 0);
+    await sub.result;
+  });
 });
 
 async function start_run(signal = new AbortController().signal) {

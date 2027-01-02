@@ -14,7 +14,7 @@ afterEach(() => vi.restoreAllMocks());
 it("加载 Agent 资源失败时，先关闭工程服务再释放执行环境并保留两次故障", async () => {
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-agent-runtime-"));
   const builtinRoot = prepare_agent_runtime(root.path);
-  fs.writeFileSync(path.join(builtinRoot, "system.md"), "invalid template");
+  fs.writeFileSync(path.join(builtinRoot, "system.md"), "   ");
   const resources = await BackendResources.start({
     appRoot: root.path,
     builtinRoot,

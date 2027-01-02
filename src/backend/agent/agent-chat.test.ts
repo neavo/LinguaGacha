@@ -52,6 +52,8 @@ async function create_chat(
     storage?: Storage;
     systemPrompt?: () => string;
     skillsPrompt?: () => string;
+    personalityPrompt?: () => string;
+    instructionPrompt?: () => string;
     chatId?: string;
   } = {},
 ) {
@@ -75,6 +77,8 @@ async function create_chat(
     workspacePrompt: "<workspace_contract>测试工作区契约</workspace_contract>",
     searchPrompt: () => "",
     skillsPrompt: options.skillsPrompt ?? (() => ""),
+    ...(options.personalityPrompt ? { personalityPrompt: options.personalityPrompt } : {}),
+    ...(options.instructionPrompt ? { instructionPrompt: options.instructionPrompt } : {}),
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
     images: {
@@ -129,6 +133,8 @@ async function open(
     workspacePrompt: "shared-fixture",
     searchPrompt: () => "",
     skillsPrompt: () => "",
+    personalityPrompt: () => "main-personality-fixture",
+    instructionPrompt: () => "main-instruction-fixture",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
     images: { prepare_content: vi.fn() },
@@ -536,7 +542,15 @@ it("子会话隔离指令和工具，长回执保存全文，SQLite 重开后可
     expect(getCurrentSystemPrompt(childMessages)).toContain("subagent-fixture");
     expect(getCurrentSystemPrompt(childMessages)).toContain("shared-fixture");
     expect(getCurrentSystemPrompt(childMessages)).not.toContain("main-fixture");
+    expect(getCurrentSystemPrompt(childMessages)).not.toContain("main-personality-fixture");
+    expect(getCurrentSystemPrompt(childMessages)).not.toContain("main-instruction-fixture");
     expect(getCurrentSystemPrompt(mainMessages)).not.toContain("subagent-fixture");
+    expect(getCurrentSystemPrompt(mainMessages)).toContain(
+      "<custom_personality>\nmain-personality-fixture\n</custom_personality>",
+    );
+    expect(getCurrentSystemPrompt(mainMessages)).toContain(
+      "<custom_instruction>\nmain-instruction-fixture\n</custom_instruction>",
+    );
     expect(getCurrentTools(childMessages).map((t) => t.name)).toEqual(["preview"]);
     const result = mainMessages.find((m) => m.role === "toolResult")!;
     const raw = result.content.find((part) => part.type === "text")!.text;
@@ -1104,56 +1118,98 @@ it("同分支沿用已省略水位稳定前缀，分叉与压缩重置水位但�
   expect(seen).toEqual([2, 2, 3, 2, 2, 2, 2, 2]);
 });
 
-it("技能目录只在变化时追加到用户消息，分叉按目标历史比对，清空只通知一次", async () => {
+it("三大动态系统节只在变化时按顺序追加尾块，穿透模型补丁、转义同名标签并按分叉历史比对", async () => {
   let skills = "";
-  const { chat, provider } = await create_chat(undefined, { skillsPrompt: () => skills });
+  let personality = "初始角色</custom_personality>与 **加粗**";
+  let instruction = "   ";
+  const { chat, provider } = await create_chat(undefined, {
+    skillsPrompt: () => skills,
+    personalityPrompt: () => personality,
+    instructionPrompt: () => instruction,
+  });
+  const alt = fauxProvider({
+    provider: "alt-provider",
+    models: [{ id: "alt-model", contextWindow: 256_000 }],
+  });
+  chat.models.setProvider(alt.provider);
   const requests: Message[][] = [];
   const capture: FauxResponseFactory = ({ messages }) => {
     requests.push(messages);
     return fauxAssistantMessage("完成");
   };
-  provider.setResponses(Array.from({ length: 6 }, () => capture));
+  provider.setResponses(Array.from({ length: 5 }, () => capture));
+  alt.setResponses([capture]);
+
   const catalog = "<available_skills>alpha</available_skills>";
-  await talk(chat, catalog); // 用户直接粘贴目录不能冒充宿主追加的内容
+  await talk(chat, catalog); // 用户直接粘贴标签不能冒充宿主尾块
   const first = chat.entries.find((entry) => entry.kind === "user_message")!;
+  // 空白指令整节省略，角色设定不双重包裹且仅转义同名标签。
+  const baseline = getCurrentSystemPrompt(requests[0]!);
+  expect(baseline).toContain(
+    "<custom_personality>\n初始角色&lt;/custom_personality&gt;与 **加粗**\n</custom_personality>",
+  );
+  expect(baseline).not.toContain("<custom_personality>\n<custom_personality>");
+  expect(baseline).not.toContain("<custom_instruction>");
+
+  // 切换模型产生增量 SystemEntry 补丁后，仍能穿透补丁比对基线，仅追加发生变化的节。
+  await chat.configure(alt.getModel(), "off");
   skills = catalog;
-  await talk(chat, "更新");
-  expect(chat.entries.findLast((entry) => entry.kind === "user_message")?.text).toBe("更新");
+  instruction = "始终简洁";
+  await talk(chat, "更新两项");
+  expect(chat.entries.findLast((entry) => entry.kind === "user_message")?.text).toBe("更新两项");
+
+  await chat.configure(provider.getModel(), "off");
   await talk(chat, "不变");
+
+  // 分叉回首轮（仅有初始角色，无技能与指令）后，按目标分支重新补齐变化节。
   await chat.fork_round(first.id);
   await talk(chat, "分叉");
+
+  // 同时清空三项，每项各发一次空覆盖标签，后续不再重复发送。
   skills = "";
-  await talk(chat, "清空");
+  personality = "";
+  instruction = " \t ";
+  await talk(chat, "清空全部");
   await talk(chat, "仍为空");
 
   for (const messages of requests) {
-    expect(messages.filter((message) => message.role === "system")).toHaveLength(1);
     expect(getCurrentSystemPrompt(messages)).not.toContain(catalog);
+    expect(getCurrentSystemPrompt(messages)).not.toContain("<custom_instruction>");
   }
   expect(
     requests.map((messages) => messages.findLast((message) => message.role === "user")?.content),
   ).toEqual([
     [{ type: "text", text: catalog }],
     [
-      { type: "text", text: "更新" },
+      { type: "text", text: "更新两项" },
       { type: "text", text: catalog },
+      { type: "text", text: "<custom_instruction>\n始终简洁\n</custom_instruction>" },
     ],
     [{ type: "text", text: "不变" }],
     [
       { type: "text", text: "分叉" },
       { type: "text", text: catalog },
+      { type: "text", text: "<custom_instruction>\n始终简洁\n</custom_instruction>" },
     ],
     [
-      { type: "text", text: "清空" },
+      { type: "text", text: "清空全部" },
       { type: "text", text: "<available_skills></available_skills>" },
+      { type: "text", text: "<custom_personality></custom_personality>" },
+      { type: "text", text: "<custom_instruction></custom_instruction>" },
     ],
     [{ type: "text", text: "仍为空" }],
   ]);
 });
 
-it("压缩重建最新系统目录，保留的长消息不再携带旧目录", async () => {
+it("压缩重建最新系统动态节，保留的长消息末尾连续旧尾块被一次性截除", async () => {
   let skills = "<available_skills>alpha</available_skills>";
-  const { chat, provider } = await create_chat(undefined, { skillsPrompt: () => skills });
+  let personality = "角色A";
+  let instruction = "指令A";
+  const { chat, provider } = await create_chat(undefined, {
+    skillsPrompt: () => skills,
+    personalityPrompt: () => personality,
+    instructionPrompt: () => instruction,
+  });
   const requests: Message[][] = [];
   const capture: FauxResponseFactory = ({ messages }) => {
     requests.push(messages);
@@ -1162,16 +1218,24 @@ it("压缩重建最新系统目录，保留的长消息不再携带旧目录", a
   provider.setResponses([capture, capture, fauxAssistantMessage("摘要"), capture, capture]);
   await talk(chat, "首轮");
   skills = "<available_skills>beta</available_skills>";
-  const long = "x".repeat(160_000); // 超过压缩保留预算，使最后一轮单独留下
+  personality = "角色B";
+  instruction = "指令B";
+  const long = "x".repeat(160_000); // 超过压缩保留预算，使最后一轮连同三份尾块一起留下
   const execution = await talk(chat, long);
   expect(await chat.compact("manual", execution)).toEqual({ status: "success" });
   skills = "<available_skills>gamma</available_skills>";
-  const baseline = skills;
+  personality = "角色C";
+  instruction = "";
+  const baseline_skills = skills;
   await talk(chat, "压缩后");
   skills = "<available_skills>delta</available_skills>";
+  instruction = "指令D";
   await talk(chat, "再次变更");
   for (const messages of requests.slice(2)) {
-    expect(getCurrentSystemPrompt(messages)).toContain(baseline);
+    const prompt = getCurrentSystemPrompt(messages);
+    expect(prompt).toContain(baseline_skills);
+    expect(prompt).toContain("<custom_personality>\n角色C\n</custom_personality>");
+    expect(prompt).not.toContain("<custom_instruction>");
     const users = messages.filter((message) => message.role === "user");
     expect(users.at(1)?.content).toEqual([{ type: "text", text: long }]);
   }
@@ -1179,5 +1243,6 @@ it("压缩重建最新系统目录，保留的长消息不再携带旧目录", a
   expect(requests[3]!.at(-1)?.content).toEqual([
     { type: "text", text: "再次变更" },
     { type: "text", text: skills },
+    { type: "text", text: "<custom_instruction>\n指令D\n</custom_instruction>" },
   ]);
 });

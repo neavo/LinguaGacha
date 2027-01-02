@@ -1,5 +1,6 @@
 import { bind_emit_image } from "../../tools/emit-image";
 import { bind_doing } from "../../tools/doing";
+import { bind_system_skills } from "../../tools/system-skills";
 import { bind_uv } from "../../uv/runtime";
 import { bind_npm } from "../../npm/runtime";
 import { install_workspace_module_resolution } from "./module-resolution";
@@ -64,7 +65,7 @@ async function start_workspace_runtime(): Promise<void> {
       fontsDirectory: start.fontsDirectory,
       emitImage: bind_emit_image(request_channel),
       ...(start.workDirectory === undefined
-        ? { setDoing: bind_doing(request_channel) }
+        ? { setDoing: bind_doing(request_channel), ...bind_system_skills(request_channel) }
         : { workDirectory: start.workDirectory }),
     }),
   });

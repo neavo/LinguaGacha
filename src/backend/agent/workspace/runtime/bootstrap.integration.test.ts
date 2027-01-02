@@ -946,7 +946,45 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   }
 }, 300_000);
 
-it("子代理可从专属目录输出图片，不能写回、汇报主会话进度或请求生成文件", async () => {
+it("主代理可读写全局系统设定，子代理可从专属目录输出图片且不暴露写回与全局设定接口", async () => {
+  const store: Record<"personality" | "instruction", string> = {
+    personality: "初始角色",
+    instruction: "",
+  };
+  const systemSkills = {
+    read: vi.fn(async (id: "personality" | "instruction") => store[id]),
+    write: vi.fn(async (id: "personality" | "instruction", content: string | null) => {
+      store[id] = content ?? (id === "personality" ? "默认角色" : "");
+    }),
+  };
+  await run(
+    `
+    import assert from "node:assert/strict";
+    assert.equal(await ws.readPersonality(), "初始角色");
+    assert.equal(await ws.readInstruction(), "");
+    await ws.writePersonality("新角色");
+    await ws.writeInstruction("- 规则");
+    assert.equal(await ws.readPersonality(), "新角色");
+    assert.equal(await ws.readInstruction(), "- 规则");
+    await ws.writePersonality("");
+    assert.equal(await ws.readPersonality(), "");
+    await ws.writePersonality(null);
+    assert.equal(await ws.readPersonality(), "默认角色");
+    await ws.writeInstruction(null);
+    assert.equal(await ws.readInstruction(), "");
+    `,
+    undefined,
+    undefined,
+    { systemSkills },
+  );
+  expect(systemSkills.write.mock.calls).toEqual([
+    ["personality", "新角色"],
+    ["instruction", "- 规则"],
+    ["personality", ""],
+    ["personality", null],
+    ["instruction", null],
+  ]);
+
   const workDirectory = path.join(workspace, "work", "subagents", "example");
   const emitImage = vi.fn(async () => undefined);
   await run(
@@ -956,6 +994,10 @@ it("子代理可从专属目录输出图片，不能写回、汇报主会话进�
     import { generateFiles } from "@lg/project";
     assert(!("writeChanges" in ws));
     assert(!("setDoing" in ws));
+    assert(!("readPersonality" in ws));
+    assert(!("writePersonality" in ws));
+    assert(!("readInstruction" in ws));
+    assert(!("writeInstruction" in ws));
     assert.equal(typeof ws.readDataset, "function");
     await ws.emitImage(path.join(ws.workDirectory, "preview.png"));
     await assert.rejects(generateFiles(), /unavailable/);
@@ -984,6 +1026,7 @@ async function run(
     | "getOutputPaths"
     | "emitImage"
     | "doing"
+    | "systemSkills"
     | "search"
     | "workDirectory"
   > = {},

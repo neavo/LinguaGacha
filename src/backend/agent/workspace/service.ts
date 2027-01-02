@@ -87,6 +87,7 @@ export type AgentWorkspaceRunInput = Readonly<{
   script: string;
   timeoutMs: number;
   doing?: AgentWorkspaceRunRequest["doing"];
+  systemSkills?: AgentWorkspaceRunRequest["systemSkills"]; // 仅主代理传入，子代理受限执行时拒绝透传
   output?: (output: AgentRunOutput) => void;
   onFilesGenerated?: () => void; // 生成成功即通知本轮，即使脚本后续步骤失败。
   subagent?: Readonly<{ workDir: string }>; // 子代理受限执行：日志与脚本落于专属目录并禁用写入型桥接
@@ -423,6 +424,7 @@ export class AgentWorkspaceService {
         ? { workDirectory: path.join(this.root_path, request.subagent.workDir) }
         : {
             ...(request.doing && { doing: request.doing }),
+            ...(request.systemSkills && { systemSkills: request.systemSkills }),
             generateFiles: async (options) => {
               const generate = create_file_generator(this.root_path, this.options.generation);
               const result = await generate(options);

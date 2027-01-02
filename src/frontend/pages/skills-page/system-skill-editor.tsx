@@ -11,8 +11,9 @@ import { system_skill_editor_extension } from "./skill-editor-extension";
 import { type JSX, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
-import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
+import { useDesktopState, useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
+import { AppButton } from "@frontend/widgets/app-button";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { Card } from "@frontend/widgets/card/card";
@@ -70,17 +71,45 @@ export function SystemSkillEditor({
         status={
           !editor.saved
             ? null
-            : editor.save_failed
-              ? "save_failed"
-              : editor.dirty || editor.saving
-                ? "modified"
-                : "saved"
+            : editor.save_failure === "conflict"
+              ? "conflict"
+              : editor.save_failure
+                ? "save_failed"
+                : editor.dirty || editor.saving
+                  ? "modified"
+                  : "saved"
         }
         on_back={() => {
           void editor.flush().then((ok) => {
             if (ok) on_back();
           });
         }}
+        recovery={
+          editor.save_failure === "conflict" && (
+            <div className="document-editor__recovery">
+              <AppButton
+                size="sm"
+                variant="ghost"
+                disabled={locked || editor.saving}
+                onClick={() => {
+                  void editor.recover(false);
+                }}
+              >
+                {t("knowledge_page.editor.discard")}
+              </AppButton>
+              <AppButton
+                size="sm"
+                variant="outline"
+                disabled={locked || editor.saving}
+                onClick={() => {
+                  void editor.recover(true);
+                }}
+              >
+                {t("knowledge_page.editor.overwrite")}
+              </AppButton>
+            </div>
+          )
+        }
       />
 
       {editor.saved && (
@@ -115,9 +144,10 @@ export function SystemSkillEditor({
   );
 }
 
-/** 重置等待在途保存再接管草稿，自动保存与技能、知识共用同一循环。 */
+/** 重置、冲突恢复与自动保存共用串行边界，并监听全局配置广播同步外部修改。 */
 function useSystemSkillEditor(id: AgentSystemSkillId) {
   const routes = SYSTEM_SKILL_ROUTES[id];
+  const { settings_snapshot } = useDesktopState();
   const locked = Object.values(useRuntimeSnapshot().projects ?? {}).some(
     (project) => project.agent,
   ); // 应用级系统设定只与 AGENT 运行互斥。
@@ -126,20 +156,31 @@ function useSystemSkillEditor(id: AgentSystemSkillId) {
     environment.current = { locked };
   }, [locked]);
   const reading = useRef<AbortController | null>(null);
-  const resetting = useRef<Promise<boolean> | null>(null); // 重置接管草稿，离页等待同一请求。
+  const operation = useRef<Promise<boolean> | null>(null); // 重置与冲突恢复接管草稿，离页等待同一请求。
   const autosave = useAutosaveDocument<AgentSystemSkillDocument>({
     initial: { busy: true },
     locked,
     read_text: (file) => file.body,
     equal: (left, right) => left.trim() === right.trim(),
-    paused: () => resetting.current !== null,
+    paused: () => operation.current !== null,
     save: (file, draft) =>
       api_fetch<AgentSystemSkillDocument>(routes.save, {
         body: draft,
         revision: file.revision,
       }),
   });
-  const { state, current, update, cancel, report, write, flush: save } = autosave;
+  const { state, current, mounted, update, cancel, report, write, flush: save } = autosave;
+  /** 替换文档基线与草稿，并递增 `reset_count` 清除旧正文的撤销历史。 */
+  const replace_document = useCallback(
+    (file: AgentSystemSkillDocument) =>
+      update({
+        file,
+        draft: file.body,
+        save_failure: null,
+        reset_count: current.current.reset_count + 1,
+      }),
+    [current, update],
+  );
   /** 卸载或重新挂载时取消旧读取。 */
   const reload = useCallback(async () => {
     cancel();
@@ -149,40 +190,66 @@ function useSystemSkillEditor(id: AgentSystemSkillId) {
     update({ busy: true, save_failure: null });
     try {
       const file = await api_fetch<AgentSystemSkillDocument>(routes.read, {}, controller.signal);
-      if (!controller.signal.aborted)
-        update({ file, draft: file.body, reset_count: current.current.reset_count + 1 });
+      if (!controller.signal.aborted) replace_document(file);
     } catch (error) {
       if (!controller.signal.aborted) report(error, "load_failed");
     } finally {
       if (!controller.signal.aborted) update({ busy: false, loading: false });
     }
-  }, [cancel, current, report, routes.read, update]);
+  }, [cancel, replace_document, report, routes.read, update]);
   useEffect(() => {
     void reload();
     return () => {
       reading.current?.abort();
     };
   }, [reload]);
-  /** 等待在途保存，再用最新版本清除用户覆盖。 */
-  const reset = async (): Promise<boolean> => {
-    if (environment.current.locked || resetting.current) return false;
+  const last_settings = useRef(settings_snapshot); // 记录上次处理的设置快照引用，跳过首次渲染与无关更新
+  // 外部配置变更（如主代理受控改写）到达时，本地无脏草稿且无在途操作则静默同步最新正文。
+  useEffect(() => {
+    if (last_settings.current === settings_snapshot) return;
+    last_settings.current = settings_snapshot;
+    const baseline = current.current.file;
+    if (
+      !baseline ||
+      current.current.busy ||
+      operation.current !== null ||
+      write.current !== null ||
+      current.current.draft.trim() !== baseline.body.trim()
+    )
+      return;
+    reading.current?.abort();
+    const controller = new AbortController();
+    reading.current = controller;
+    void api_fetch<AgentSystemSkillDocument>(routes.read, {}, controller.signal)
+      .then((file) => {
+        if (
+          controller.signal.aborted ||
+          !mounted.current ||
+          current.current.busy ||
+          operation.current !== null ||
+          write.current !== null ||
+          current.current.file !== baseline ||
+          current.current.draft.trim() !== baseline.body.trim()
+        )
+          return;
+        if (baseline.revision !== file.revision) replace_document(file);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && mounted.current) report(error, "load_failed");
+      });
+  }, [current, mounted, replace_document, report, routes.read, settings_snapshot, write]);
+  /** 命令接管自动保存，等待在途写入后读取最新版本再执行目标动作。 */
+  const run = async (
+    action: (latest: AgentSystemSkillDocument) => Promise<void>,
+  ): Promise<boolean> => {
+    if (environment.current.locked || operation.current) return false;
     cancel();
     update({ busy: true });
-    /** 重置失败保留正文，避免把未保存的草稿误报为默认值。 */
-    const run = async () => {
+    const pending = (async () => {
       try {
         if (write.current) await write.current;
         const latest = await api_fetch<AgentSystemSkillDocument>(routes.read, {});
-        const file = await api_fetch<AgentSystemSkillDocument>(routes.save, {
-          body: null,
-          revision: latest.revision,
-        });
-        update({
-          file,
-          draft: file.body,
-          save_failure: null,
-          reset_count: current.current.reset_count + 1,
-        });
+        await action(latest);
         return true;
       } catch (error) {
         report(error);
@@ -190,27 +257,53 @@ function useSystemSkillEditor(id: AgentSystemSkillId) {
       } finally {
         update({ busy: false });
       }
-    };
-    const pending = run();
-    resetting.current = pending;
+    })();
+    operation.current = pending;
     try {
       return await pending;
     } finally {
-      resetting.current = null;
+      operation.current = null;
     }
   };
-  /** 离页先等待重置，再检查普通保存。 */
+  /** 等待在途保存，再用最新版本清除用户覆盖。 */
+  const reset = () =>
+    run(async (latest) => {
+      replace_document(
+        await api_fetch<AgentSystemSkillDocument>(routes.save, {
+          body: null,
+          revision: latest.revision,
+        }),
+      );
+    });
+  /** 放弃时换成最新正文，覆盖时以最新版本重新保存当前草稿。 */
+  const recover = (overwrite: boolean) =>
+    run(async (latest) => {
+      if (!overwrite) {
+        replace_document(latest);
+        return;
+      }
+      const draft = current.current.draft;
+      const file =
+        draft.trim() === latest.body.trim()
+          ? latest
+          : await api_fetch<AgentSystemSkillDocument>(routes.save, {
+              body: draft,
+              revision: latest.revision,
+            });
+      update({ file, draft: file.body, save_failure: null });
+    });
+  /** 离页先等待重置或恢复，再检查普通保存。 */
   const flush = useCallback(async () => {
-    if (resetting.current && !(await resetting.current)) return false;
+    if (operation.current && !(await operation.current)) return false;
     return save();
   }, [save]);
   return {
     ...state,
     saved: state.file,
-    save_failed: state.save_failure !== null,
     dirty: autosave.dirty,
     locked,
     reset,
+    recover,
     flush,
     edit: autosave.edit,
     compose: autosave.compose,

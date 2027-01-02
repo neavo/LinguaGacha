@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AppPathService } from "../app/app-path-service";
 import { AppSettingService } from "../app/app-setting-service";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
@@ -21,7 +21,8 @@ function fixture() {
   );
   fs.mkdirSync(path.dirname(default_path), { recursive: true });
   fs.writeFileSync(default_path, "Default role");
-  const settings = new AppSettingService(paths);
+  const publish = vi.fn();
+  const settings = new AppSettingService(paths, "ZH", { publish });
   const global_gate = new GlobalOperationGate(undefined, () => !gate.get_snapshot().agent);
   const gate = new ProjectOperationGate((owner) => global_gate.check_project(owner));
   const service = new AgentSystemSkillService(paths, settings, global_gate);
@@ -29,7 +30,9 @@ function fixture() {
     [Symbol.dispose]: () => root[Symbol.dispose](),
     paths,
     settings,
+    publish,
     gate,
+    global_gate,
     service,
     default_path,
   };
@@ -95,5 +98,48 @@ describe("应用级系统设定配置", () => {
       f.service.save("instruction", { revision: initial.revision, body: 1 }),
     ).rejects.toMatchObject({ code: "request.validation_failed" });
     expect(f.service.read("instruction").body).toBe("saved");
+  });
+
+  it("主代理受控写入允许运行中执行，区分人设空串与重置，指令空白归一且未变短路", async () => {
+    using f = fixture();
+    const save_spy = vi.spyOn(f.settings, "save_setting");
+    const lease = f.gate.begin_runtime("agent");
+
+    // 初始均为 null，写入 null 短路不写盘不广播。
+    await f.service.write_from_agent("personality", null);
+    await f.service.write_from_agent("instruction", "  \n\t ");
+    expect(save_spy).not.toHaveBeenCalled();
+    expect(f.publish).not.toHaveBeenCalled();
+
+    // 人设：覆盖 -> 显式清空 "" -> 重复 "" 短路 -> null 恢复默认。
+    await f.service.write_from_agent("personality", "Tsundere");
+    expect(f.service.read("personality").body).toBe("Tsundere");
+    expect(f.publish).toHaveBeenLastCalledWith(
+      "settings.changed",
+      expect.objectContaining({ keys: ["agent_personality"] }),
+    );
+    await f.service.write_from_agent("personality", "");
+    expect(f.service.read("personality").body).toBe("");
+    expect(new AppSettingService(f.paths).read_setting().agent_personality).toBe("");
+    save_spy.mockClear();
+    f.publish.mockClear();
+    await f.service.write_from_agent("personality", "");
+    expect(save_spy).not.toHaveBeenCalled();
+    expect(f.publish).not.toHaveBeenCalled();
+    await f.service.write_from_agent("personality", null);
+    expect(f.service.read("personality").body).toBe("Default role");
+    expect(new AppSettingService(f.paths).read_setting().agent_personality).toBeNull();
+
+    // 指令：非空写入 -> 空白统一落为 null -> 再次 null 短路。
+    await f.service.write_from_agent("instruction", "- 始终使用简体中文");
+    expect(new AppSettingService(f.paths).read_setting().agent_instruction).toBe(
+      "- 始终使用简体中文",
+    );
+    await f.service.write_from_agent("instruction", "   ");
+    expect(new AppSettingService(f.paths).read_setting().agent_instruction).toBeNull();
+    save_spy.mockClear();
+    await f.service.write_from_agent("instruction", null);
+    expect(save_spy).not.toHaveBeenCalled();
+    f.gate.finish_runtime(lease);
   });
 });

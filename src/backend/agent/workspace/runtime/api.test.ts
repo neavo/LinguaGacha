@@ -27,6 +27,10 @@ function create_api(skill_directories: Record<string, string> = {}) {
     acquireResource: vi.fn(),
     emitImage: vi.fn(),
     setDoing: vi.fn(),
+    readPersonality: vi.fn(),
+    writePersonality: vi.fn(),
+    readInstruction: vi.fn(),
+    writeInstruction: vi.fn(),
     skillDirectories: skill_directories,
   });
 }
@@ -93,5 +97,18 @@ describe("AgentWorkspaceRuntimeApi 数据与技能原语", () => {
     );
     expect(() => ws.skillPath("missing")).toThrow();
     expect(() => ws.skillPath("demo", "../escape.js")).toThrow();
+  });
+
+  it("子代理受限模式不挂载工程变更写入原语", () => {
+    const sub_ws = create_agent_workspace_runtime_api({
+      userSkillDirectory: path.join(directory, "user-skills"),
+      fontsDirectory: path.join(directory, "fonts"),
+      modelsDirectory: path.join(directory, "models"),
+      acquireResource: vi.fn(),
+      emitImage: vi.fn(),
+      workDirectory: path.join(directory, "work/subagents/rin"),
+      skillDirectories: {},
+    });
+    expect("writeChanges" in sub_ws).toBe(false);
   });
 });

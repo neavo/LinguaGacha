@@ -54,3 +54,31 @@ it("关闭取消在途工程写入并等其收尾，之后拒绝新写入", asyn
     code: "runtime.disposed",
   });
 });
+
+it("主代理受控系统设定写入不要求 Agent 空闲，但与 UI 技能写入互斥", async () => {
+  const first = new ProjectOperationGate();
+  const global_gate = new GlobalOperationGate(undefined, () => !first.get_snapshot().agent);
+  const lease = first.begin_runtime("agent");
+
+  await expect(global_gate.run_skill_write(() => "ui")).rejects.toMatchObject({
+    code: "runtime.busy",
+  });
+  await expect(
+    global_gate.run_skill_write(() => "agent", { allowWhileAgentRunning: true }),
+  ).resolves.toBe("agent");
+
+  const hold = Promise.withResolvers<void>();
+  const active = global_gate.run_skill_write(() => hold.promise, { allowWhileAgentRunning: true });
+  await expect(
+    global_gate.run_skill_write(() => "nested", { allowWhileAgentRunning: true }),
+  ).rejects.toMatchObject({
+    code: "runtime.busy",
+  });
+  first.finish_runtime(lease);
+  await expect(global_gate.run_skill_write(() => "ui")).rejects.toMatchObject({
+    code: "runtime.busy",
+  });
+  hold.resolve();
+  await active;
+  await expect(global_gate.run_skill_write(() => "ui")).resolves.toBe("ui");
+});

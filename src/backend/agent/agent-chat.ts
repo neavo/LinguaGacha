@@ -310,6 +310,8 @@ type ChatOptions = {
   workspacePrompt: string;
   searchPrompt: () => string; // 动态搜索能力段，返回空串时省略
   skillsPrompt: () => string;
+  personalityPrompt?: () => string; // 主代理专属全局角色设定正文，空串时基线省略
+  instructionPrompt?: () => string; // 主代理专属全局自定义指令正文，空串时基线省略
   continueText: () => string;
   log: AgentRuntimeLog;
   images: Pick<AgentImageService, "prepare_content">;
@@ -568,7 +570,19 @@ export class AgentChat {
   public static async open(options: ChatOptions): Promise<AgentChat> {
     const chat = new AgentChat(options);
     const registry = createRegistry();
-    // 共享扩展放在各自指令之后，保证主会话原有的提示词顺序。
+    // 压缩周期内固定动态节（含空白省略态），避免对话中途追加系统补丁刷穿前缀缓存与 ACP 暖会话。
+    const frozen_dynamic_section = (key: DynamicSystemSectionKey) =>
+      section(
+        key,
+        async (input, context) => {
+          const conversation = await chat.harness.conversation(input.conversationId, context);
+          const view = conversation ? await conversation.context(context) : undefined;
+          if (view !== undefined && has_system_baseline(view)) return input.shown[key];
+          return chat.read_dynamic_section(key) || undefined;
+        },
+        { tag: false },
+      );
+    // 静态主指令在前、公共能力居中、可变动态节殿后，兼顾子代理隔离与前缀缓存稳定性。
     const mainExtension = defineExtension({
       name: "linguagacha.main",
       tools: options.tools.map((tool) => wrap_agent_tool(chat, tool)),
@@ -581,9 +595,9 @@ export class AgentChat {
       hooks: [
         hook(GenerationTask, {
           beforeRequest: async ({ messages }, _api, context) => {
-            if (!messages.some((message) => skills_tail(message) !== undefined)) return;
+            if (!messages.some((message) => read_dynamic_section_tails(message) !== null)) return;
             const view = await chat.conversation.context(context);
-            return omit_previous_skills(view, messages);
+            return omit_previous_dynamic_sections(view, messages);
           },
           onYield: (message, api) => {
             if (api.conversationId !== chat.conversation.id) return undefined;
@@ -635,24 +649,22 @@ export class AgentChat {
         section("cwd", () => options.cwd),
         section("workspace_contract", () => options.workspacePrompt, { tag: false }),
         section("web_search", () => options.searchPrompt() || undefined, { tag: false }),
-        // 基线可能没有启用技能。此时也要沿用空节，避免 SDK 在对话中途追加系统消息。
-        section(
-          "available_skills",
-          async (input, context) => {
-            const conversation = await chat.harness.conversation(input.conversationId, context);
-            const view = conversation ? await conversation.context(context) : undefined;
-            if (view !== undefined && has_system_baseline(view))
-              return input.shown["available_skills"];
-            return options.skillsPrompt() || undefined;
-          },
-          { tag: false },
-        ),
+        frozen_dynamic_section("available_skills"),
+      ],
+    });
+    // 主代理专属可变设定放在系统提示词最末尾，不装配给子代理。
+    const mainDynamicExtension = defineExtension({
+      name: "linguagacha.main.dynamic",
+      sections: [
+        frozen_dynamic_section("custom_personality"),
+        frozen_dynamic_section("custom_instruction"),
       ],
     });
     chat.subagentExtensions = [subagentExtension, commonExtension];
     registry.install(mainExtension);
     registry.install(subagentExtension);
     registry.install(commonExtension);
+    registry.install(mainDynamicExtension);
     chat.harness = await Harness.open(
       options.storage,
       {
@@ -660,7 +672,7 @@ export class AgentChat {
         registry,
         settings: () => ({
           // 未显式声明扩展的会话（含全部历史工程主会话）默认装配主控扩展，无需数据迁移。
-          extensions: [mainExtension, commonExtension],
+          extensions: [mainExtension, commonExtension, mainDynamicExtension],
           stream: { cacheRetention: "short" },
           compaction: {
             enabled: true,
@@ -1013,11 +1025,29 @@ export class AgentChat {
     return submission;
   }
 
-  /** 只在已有系统基线的分支上追加变化的目录。 */
-  public async plan_skills_refresh(conversation = this.conversation): Promise<string | undefined> {
-    return skills_refresh(
+  /** 按统一包裹格式读取当前动态系统节，空值返回空串供基线省略或空尾块覆盖。 */
+  private read_dynamic_section(key: DynamicSystemSectionKey): string {
+    switch (key) {
+      case "available_skills":
+        return this.options.skillsPrompt();
+      case "custom_personality":
+        return format_custom_section(
+          "custom_personality",
+          this.options.personalityPrompt?.() ?? "",
+        );
+      case "custom_instruction":
+        return format_custom_section(
+          "custom_instruction",
+          this.options.instructionPrompt?.() ?? "",
+        );
+    }
+  }
+
+  /** 只在已有系统基线的分支上按固定顺序产出发生变化的动态系统节尾块。 */
+  public async plan_dynamic_sections_refresh(conversation = this.conversation): Promise<string[]> {
+    return collect_dynamic_section_refreshes(
       await conversation.context(BACKGROUND_CONTEXT),
-      this.options.skillsPrompt(),
+      (key) => this.read_dynamic_section(key),
     );
   }
 
@@ -1038,8 +1068,9 @@ export class AgentChat {
       { type: "text", text: prepared.text },
       ...prepared.images,
     ];
-    const skills = await this.plan_skills_refresh(conversation);
-    if (skills !== undefined) content.push({ type: "text", text: skills });
+    for (const text of await this.plan_dynamic_sections_refresh(conversation)) {
+      content.push({ type: "text", text });
+    }
     const submission = await this.commit_input(
       conversation,
       execution,
@@ -1901,66 +1932,135 @@ function has_system_baseline(view: ContextView): boolean {
   );
 }
 
-const EMPTY_SKILLS = "<available_skills></available_skills>"; // 清空时显式覆盖上一份目录
+type DynamicSystemSectionKey = "available_skills" | "custom_personality" | "custom_instruction";
 
-/** 用户正文和执行 JSON 都在首段，后续只有图片、图片说明和宿主追加的目录。 */
-function skills_tail(message: Message): string | undefined {
+/** 统一走「周期内基线固定 + 变化时尾部增量覆盖 + 压缩剥离旧尾块」管线的动态节（保持固定顺序）。 */
+const DYNAMIC_SYSTEM_SECTION_KEYS = [
+  "available_skills",
+  "custom_personality",
+  "custom_instruction",
+] as const satisfies readonly DynamicSystemSectionKey[];
+
+const CUSTOM_SECTION_TAG_PATTERN = /<\/?custom_(?:personality|instruction)>/gu; // 仅转义正文中可能提前闭合或伪造的同名标签
+
+/** 格式化自定义系统设定节；空白返回空串，非空仅转义同名标签并保留其余 Markdown 原始字符。 */
+function format_custom_section(
+  key: "custom_personality" | "custom_instruction",
+  raw: string,
+): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  const escaped = trimmed.replace(
+    CUSTOM_SECTION_TAG_PATTERN,
+    (tag) => `&lt;${tag.slice(1, -1)}&gt;`,
+  );
+  return `<${key}>\n${escaped}\n</${key}>`;
+}
+
+/** 识别由宿主包裹的动态节文本块（含非空块与空覆盖标签）。 */
+function match_dynamic_section_key(text: string): DynamicSystemSectionKey | undefined {
+  for (const key of DYNAMIC_SYSTEM_SECTION_KEYS) {
+    if (text.startsWith(`<${key}>`) && text.endsWith(`</${key}>`)) return key;
+  }
+  return undefined;
+}
+
+/** 用户正文和执行 JSON 都在首段，仅从 `content` 末尾向前收集索引 `>= 1` 的连续宿主动态节尾块。 */
+function read_dynamic_section_tails(message: Message): {
+  count: number;
+  values: Map<DynamicSystemSectionKey, string>;
+} | null {
   if (
     message.role !== "user" &&
     !(message.role === "toolResult" && message.toolName === "workspace_run")
   )
-    return;
+    return null;
   const { content } = message;
-  if (typeof content === "string" || content.length < 2) return;
+  if (typeof content === "string" || content.length < 2) return null;
   const last = content.at(-1);
-  return last?.type === "text" && last.text.startsWith("<available_skills>")
-    ? last.text
-    : undefined;
+  if (last?.type !== "text" || match_dynamic_section_key(last.text) === undefined) return null;
+  const values = new Map<DynamicSystemSectionKey, string>();
+  let count = 0;
+  for (let index = content.length - 1; index >= 1; index--) {
+    const part = content[index];
+    if (part?.type !== "text") break;
+    const key = match_dynamic_section_key(part.text);
+    if (key === undefined) break;
+    count++;
+    if (!values.has(key)) values.set(key, part.text);
+  }
+  return { count, values };
 }
 
-/** SDK 把新基线移到保留消息之前。只在请求中移除压缩前的目录，避免旧目录覆盖新基线。 */
-function omit_previous_skills(view: ContextView, messages: readonly Message[]) {
+/** SDK 把新基线移到保留消息之前。只在请求中移除压缩保留区末尾的全部旧动态尾块，避免覆盖新基线。 */
+function omit_previous_dynamic_sections(view: ContextView, messages: readonly Message[]) {
   if (!view.head) return;
-  const stale = new Set<Message>();
+  const stale = new Map<Message, number>();
   for (const [index, entry] of view.entries.entries()) {
     if (entry.id > view.head.id) break;
     for (const message of view.contributions[index]!) {
-      if (skills_tail(message) !== undefined) stale.add(message);
+      const tails = read_dynamic_section_tails(message);
+      if (tails !== null) stale.set(message, tails.count);
     }
   }
   if (!stale.size) return;
   // 请求快照和当前视图独立读取，同一历史前缀按模型顺序对齐，不能跨快照比较对象身份。
   return {
     messages: messages.map((message, index) => {
-      if (!stale.has(view.messages[index]!)) return message;
+      const count = stale.get(view.messages[index]!);
+      if (count === undefined) return message;
       if (message.role === "user" && typeof message.content !== "string")
-        return { ...message, content: message.content.slice(0, -1) };
+        return { ...message, content: message.content.slice(0, -count) };
       if (message.role === "toolResult")
-        return { ...message, content: message.content.slice(0, -1) };
+        return { ...message, content: message.content.slice(0, -count) };
       return message;
     }),
   };
 }
 
-/** 分叉沿用目标分支最近的目录。压缩之前保留的消息不能覆盖新基线。 */
-function skills_refresh(view: ContextView, prompt: string): string | undefined {
-  if (!has_system_baseline(view)) return;
-  const current = prompt || EMPTY_SKILLS;
-  for (let i = view.entries.length - 1; i >= 0; i--) {
+/** 分叉沿用目标分支最近的各动态节；压缩之前保留的消息不能覆盖新基线，变为空时用空标签显式覆盖。 */
+function collect_dynamic_section_refreshes(
+  view: ContextView,
+  read: (key: DynamicSystemSectionKey) => string,
+): string[] {
+  if (!has_system_baseline(view)) return [];
+  const seen = new Map<DynamicSystemSectionKey, string>(); // 当前压缩周期内各动态节最近一次呈现的包裹文本
+  for (
+    let i = view.entries.length - 1;
+    i >= 0 && seen.size < DYNAMIC_SYSTEM_SECTION_KEYS.length;
+    i--
+  ) {
     if (view.head && view.entries[i]!.id <= view.head.id) break;
-    for (const message of view.contributions[i]!) {
-      const previous = skills_tail(message);
-      if (previous !== undefined) return previous === current ? undefined : current;
-      if (
-        message.role === "system" &&
-        message.sections &&
-        Object.hasOwn(message.sections, "available_skills")
-      ) {
-        return (message.sections["available_skills"] ?? "") === prompt ? undefined : current;
+    const contributions = view.contributions[i]!;
+    for (
+      let j = contributions.length - 1;
+      j >= 0 && seen.size < DYNAMIC_SYSTEM_SECTION_KEYS.length;
+      j--
+    ) {
+      const message = contributions[j]!;
+      const tails = read_dynamic_section_tails(message);
+      if (tails !== null) {
+        for (const [key, value] of tails.values) {
+          if (!seen.has(key)) seen.set(key, value);
+        }
+        continue;
+      }
+      if (message.role === "system" && message.sections) {
+        for (const key of DYNAMIC_SYSTEM_SECTION_KEYS) {
+          if (!seen.has(key) && Object.hasOwn(message.sections, key)) {
+            seen.set(key, message.sections[key] || `<${key}></${key}>`);
+          }
+        }
       }
     }
   }
-  return prompt || undefined;
+  const refreshes: string[] = [];
+  for (const key of DYNAMIC_SYSTEM_SECTION_KEYS) {
+    const empty = `<${key}></${key}>`;
+    const next = read(key) || empty;
+    if ((seen.get(key) ?? empty) !== next) refreshes.push(next);
+  }
+  return refreshes;
 }
 
 /** 校验并解析子代理路由传入的正整数会话身份。 */

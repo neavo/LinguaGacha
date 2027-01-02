@@ -1,5 +1,6 @@
 import { describe_emit_image } from "../../tools/emit-image";
 import { describe_doing } from "../../tools/doing";
+import { describe_system_skills } from "../../tools/system-skills";
 import { describe_workspace_contract } from "../contract";
 
 /**
@@ -24,7 +25,7 @@ export function format_agent_workspace_typescript_api(options?: { restricted?: b
     "/** 跨工程共享持久模型目录（绝对路径，读写）。 */\nmodelsDirectory: string;",
     '/** 独占跨工程共享资源（不可重入）；原生资源关闭后调用并等待返回的归还函数。 */\nacquireResource(resource: "gpu" | "models"): Promise<() => Promise<void>>;',
     describe_emit_image(),
-    ...(restricted ? [] : [describe_doing()]),
+    ...(restricted ? [] : [describe_doing(), describe_system_skills()]),
   ];
   return [
     contract.types,

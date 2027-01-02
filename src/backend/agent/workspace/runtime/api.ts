@@ -5,6 +5,7 @@ import type { PublicWorkspaceResource } from "./protocol";
 import { AGENT_WORKSPACE_CONTRACT } from "../contract";
 import type { bind_emit_image } from "../../tools/emit-image";
 import type { bind_doing } from "../../tools/doing";
+import type { bind_system_skills } from "../../tools/system-skills";
 import { resolve_skill_subpath } from "./module-resolution";
 
 const LF = 10;
@@ -84,11 +85,16 @@ async function write_changes(
   return lines.length;
 }
 
-/** 主代理可写入变更并汇报进度，子代理只额外获得专属目录。 */
+/** 仅主代理脚本可见的会话进度与全局系统设定绑定。 */
+type MainWorkspaceBindings = Readonly<
+  { setDoing: ReturnType<typeof bind_doing> } & ReturnType<typeof bind_system_skills>
+>;
+
+/** 主代理可写入变更、汇报进度并读写全局系统设定，子代理只额外获得专属目录。 */
 export function create_agent_workspace_runtime_api({
   skillDirectories,
   ...bindings
-}: WorkspaceBindings & ({ setDoing: ReturnType<typeof bind_doing> } | { workDirectory: string })) {
+}: WorkspaceBindings & (MainWorkspaceBindings | { workDirectory: string })) {
   return Object.freeze({
     ...bindings,
     ...("setDoing" in bindings && { writeChanges: write_changes }),

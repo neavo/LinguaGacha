@@ -13,9 +13,9 @@ const SYSTEM_SKILL_SETTING_KEYS = {
   instruction: "agent_instruction",
 } as const satisfies Record<AgentSystemSkillId, string>;
 
-/** 管理应用级角色与自定义指令覆盖值；正文仍由模型请求入口拼接进系统上下文。 */
+/** 管理应用级角色与自定义指令覆盖值；正文按动态系统节管线注入主代理上下文。 */
 export class AgentSystemSkillService {
-  /** 复用默认资源路径、应用配置写入口和 Agent 运行互斥。 */
+  /** 复用默认资源路径、应用配置写入口和全局技能写互斥。 */
   public constructor(
     private readonly paths: Pick<AppPathService, "get_agent_system_prompt_path">,
     private readonly settings: Pick<
@@ -38,7 +38,7 @@ export class AgentSystemSkillService {
     };
   }
 
-  /** 保存与重置共用版本检查和运行互斥；null 清除覆盖，空字符串保留用户选择。 */
+  /** UI 保存与重置共用版本检查和运行互斥；null 清除覆盖，空字符串保留用户选择。 */
   public save(id: AgentSystemSkillId, request: JsonRecord): Promise<AgentSystemSkillDocument> {
     return this.gate.run_skill_write(() => {
       if (
@@ -55,5 +55,22 @@ export class AgentSystemSkillService {
       this.settings.publish_settings_changed([key]);
       return this.read(id);
     });
+  }
+
+  /** 主代理受控写入：与 UI 写互斥，不要求 Agent 空闲；值未变时跳过写盘与广播。 */
+  public write_from_agent(id: AgentSystemSkillId, body: string | null): Promise<void> {
+    return this.gate.run_skill_write(
+      () => {
+        // `instruction` 无内置模板，空白与 `null` 统一存为 `null`；`personality` 保留 `""` 以区分显式清空与恢复默认。
+        const next = id === "instruction" && (body === null || body.trim() === "") ? null : body;
+        const key = SYSTEM_SKILL_SETTING_KEYS[id];
+        const current = this.settings.read_setting();
+        const previous = typeof current[key] === "string" ? current[key] : null;
+        if (previous === next) return;
+        this.settings.save_setting({ ...current, [key]: next });
+        this.settings.publish_settings_changed([key]);
+      },
+      { allowWhileAgentRunning: true },
+    );
   }
 }

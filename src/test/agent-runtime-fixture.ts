@@ -12,10 +12,7 @@ export function prepare_agent_runtime(app_root: string): string {
     paths.get_builtin_path("providers", "custom.json"),
   );
   fs.writeFileSync(path.join(app_root, "version.txt"), "1.2.3");
-  fs.writeFileSync(
-    paths.get_agent_system_prompt_path(),
-    "Test system prompt.\n{{agent_personality}}\n\n{{agent_instruction}}",
-  );
+  fs.writeFileSync(paths.get_agent_system_prompt_path(), "Test system prompt.");
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
   fs.writeFileSync(path.join(builtin_root, "subagent.md"), "Test subagent prompt.");
   return builtin_root;

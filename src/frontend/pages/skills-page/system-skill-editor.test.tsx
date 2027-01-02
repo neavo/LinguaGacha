@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import type { AgentSystemSkillId } from "@shared/agent-skills";
+import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { AppearanceContext } from "@frontend/app/appearance/appearance-context";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
@@ -14,13 +15,18 @@ import { create_text_resolver } from "@shared/i18n";
 import { SystemSkillEditor } from "./system-skill-editor";
 
 const t = create_text_resolver("zh-CN");
-const mocks = vi.hoisted(() => ({ api: vi.fn(), owner: null as "agent" | null }));
+const mocks = vi.hoisted(() => ({
+  api: vi.fn(),
+  owner: null as "agent" | null,
+  settings: {} as Record<string, unknown>,
+}));
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
   api_fetch: mocks.api,
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useRuntimeSnapshot: () => ({ projects: { project: { agent: mocks.owner === "agent" } } }),
+  useDesktopState: () => ({ settings_snapshot: mocks.settings }),
 }));
 
 const APPEARANCE = {
@@ -42,6 +48,7 @@ describe("应用级系统设定编辑", () => {
 
   beforeEach(async () => {
     mocks.owner = null;
+    mocks.settings = {};
     mocks.api.mockReset();
     back.mockReset();
     hold = undefined;
@@ -222,5 +229,60 @@ describe("应用级系统设定编辑", () => {
       body: null,
       revision: "11",
     });
+  });
+
+  it("监听全局配置广播同步外部改动，保留未保存草稿并在版本冲突时支持放弃或覆盖", async () => {
+    await render("personality");
+    // 1. 干净态（含 Agent 运行锁定只读态）收到外部配置广播时自动拉取最新正文。
+    mocks.owner = "agent";
+    disk = { body: "Agent updated role", revision: "2" };
+    mocks.settings = { updated: 1 };
+    await render("personality");
+    expect(read_skill_editor_document(view().state.doc.toString()).body).toBe("Agent updated role");
+    expect(status()).toBe(t("knowledge_page.editor.saved"));
+
+    // 2. 存在未保存草稿时，外部配置广播不覆盖本地草稿；自动保存撞版本冲突后可放弃或覆盖。
+    mocks.owner = null;
+    await render("personality");
+    await edit("Local draft");
+    disk = { body: "External edit", revision: "3" };
+    mocks.settings = { updated: 2 };
+    await render("personality");
+    expect(read_skill_editor_document(view().state.doc.toString()).body).toBe("Local draft");
+
+    mocks.api.mockRejectedValueOnce(
+      new DesktopApiError({
+        code: "data.revision_conflict",
+        message: "conflict",
+      }),
+    );
+    await act(async () => vi.advanceTimersByTime(DOCUMENT_AUTOSAVE_DELAY_MS));
+    expect(status()).toBe(t("knowledge_page.editor.conflict"));
+
+    const button = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>(".document-editor__recovery button")].find(
+        (b) => b.textContent === label,
+      )!;
+
+    // 覆盖保存使用最新 revision 提交草稿。
+    await act(async () => button(t("knowledge_page.editor.overwrite")).click());
+    expect(disk.body).toBe("Local draft");
+    expect(disk.revision).toBe("4");
+    expect(status()).toBe(t("knowledge_page.editor.saved"));
+
+    // 再次制造冲突并点击放弃，恢复为服务端最新正文。
+    await edit("Another draft");
+    disk = { body: "Server latest", revision: "5" };
+    mocks.api.mockRejectedValueOnce(
+      new DesktopApiError({
+        code: "data.revision_conflict",
+        message: "conflict",
+      }),
+    );
+    await act(async () => vi.advanceTimersByTime(DOCUMENT_AUTOSAVE_DELAY_MS));
+    expect(status()).toBe(t("knowledge_page.editor.conflict"));
+    await act(async () => button(t("knowledge_page.editor.discard")).click());
+    expect(read_skill_editor_document(view().state.doc.toString()).body).toBe("Server latest");
+    expect(status()).toBe(t("knowledge_page.editor.saved"));
   });
 });

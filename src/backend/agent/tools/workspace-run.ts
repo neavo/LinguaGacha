@@ -40,8 +40,8 @@ export function create_agent_workspace_run_tool(
       signal: AbortSignal,
     ) => ReturnType<AgentWorkspacePort["run"]>;
   } & (
-    | { restricted: true; refresh_skills?: never }
-    | { restricted?: false; refresh_skills: () => Promise<string | undefined> }
+    | { restricted: true; refresh_context?: never }
+    | { restricted?: false; refresh_context: (succeeded: boolean) => Promise<readonly string[]> }
   ),
 ): ToolRegistration {
   const restricted = options.restricted === true;
@@ -160,23 +160,23 @@ export function create_agent_workspace_run_tool(
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
         );
-      // 主会话脚本失败也可能已写入技能；子代理受限模式不允许改技能，跳过刷新。
-      let skills: string | undefined;
-      if (options.refresh_skills !== undefined) {
+      // 主会话脚本失败也可能已写入技能或系统设定；子代理受限模式不允许改技能与设定，跳过刷新。
+      let tails: readonly string[] = [];
+      if (options.refresh_context !== undefined) {
         try {
-          skills = await options.refresh_skills();
+          tails = await options.refresh_context(outcome.ok);
         } catch (error) {
-          if (outcome.ok) throw new Error("Agent skill refresh failed.", { cause: error });
+          if (outcome.ok) throw new Error("Agent context refresh failed.", { cause: error });
           throw new AggregateError(
             [outcome.error, error],
-            "Workspace execution and skill refresh failed.",
+            "Workspace execution and context refresh failed.",
             { cause: outcome.error },
           );
         }
       }
       if (!outcome.ok) throw outcome.error;
       const { execution, images } = outcome.value;
-      // 目录只追加到模型正文，保留首段 JSON 与工具卡片的结构化执行结果。
+      // 动态系统节尾块只追加到模型正文，保留首段 JSON 与工具卡片的结构化执行结果。
       const result = agent_tool_result(
         images.length ? { ...execution, images: summarize_images(images) } : execution,
       );
@@ -188,7 +188,7 @@ export function create_agent_workspace_run_tool(
         }
         output.push({ type: "image", mimeType: image.mimeType, data: image.data });
       }
-      if (skills !== undefined) output.push({ type: "text", text: skills });
+      for (const text of tails) output.push({ type: "text", text });
       return { ...result, output };
     },
   });

@@ -14,6 +14,16 @@ ws.setDoing(null);
 ws.setDoing(1);
 // @ts-expect-error 清空必须显式传入 null。
 ws.setDoing();
+const personality: Promise<string> = ws.readPersonality();
+const writePersonality: Promise<void> = ws.writePersonality("角色设定");
+ws.writePersonality(null);
+const instruction: Promise<string> = ws.readInstruction();
+const writeInstruction: Promise<void> = ws.writeInstruction("- 规则");
+ws.writeInstruction(null);
+// @ts-expect-error 写入角色设定只接受 string 或 null。
+ws.writePersonality(123);
+// @ts-expect-error 写入自定义指令不可省略参数。
+ws.writeInstruction();
 // @ts-expect-error emitImage 不接受额外选项参数。
 ws.emitImage("work/detail.png", { maxEdge: 1600 });
       const itemsPath: string = ws.contract.datasets.items.path;

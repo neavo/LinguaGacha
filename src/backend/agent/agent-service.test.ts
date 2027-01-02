@@ -46,6 +46,7 @@ import { LogWriter } from "../log/log-manager";
 import { find_runtime_model_by_id, resolve_model_for_usage } from "../model/model-config-resolver";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentSkillsService } from "./agent-skills-service";
+import { AgentSystemSkillService } from "./agent-system-skill-service";
 import type { AgentSkillPackage } from "./agent-skills";
 import {
   AGENT_SUBAGENT_BATCH_RESULT_MAX_BYTES,
@@ -100,10 +101,7 @@ const skill_test_fixture = (() => {
 
 const agent_resource_fixture = vi.hoisted(() => ({
   system_prompt: "system-prompt-fixture",
-  system_prompt_loader: vi.fn(
-    () =>
-      "system-prompt-fixture\n\n{{agent_personality}}\n\nfixed-after-personality-fixture\n\n{{agent_instruction}}",
-  ),
+  system_prompt_loader: vi.fn(() => "system-prompt-fixture"),
 }));
 const agent_model_registrar = vi.hoisted(() => vi.fn());
 const TEST_COMPACTION_CONTEXT_WINDOW = 65_001;
@@ -665,6 +663,10 @@ describe("AgentService", () => {
     expect(sys).toContain("<name>glossary-audit</name>");
     expect(sys).not.toContain("<name>corpus-search</name>");
     expect(sys).not.toContain("<location>");
+    expect(sys).toContain(
+      "<custom_personality>\ndefault-personality-fixture\n</custom_personality>",
+    );
+    expect(sys).not.toContain("<custom_instruction>");
     expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
       content: [
         { type: "text", text: rich },
@@ -676,27 +678,48 @@ describe("AgentService", () => {
       { kind: "assistant_message", parts: [{ kind: "text", text: "已完成" }], status: "success" },
     ]);
 
-    for (const value of ["custom-role", "", null] as const) {
+    // 周期内系统基线保持固定，人设与自定义指令变化通过用户消息尾块增量覆盖。
+    for (const [value, expected] of [
+      ["custom-role", "<custom_personality>\ncustom-role\n</custom_personality>"],
+      ["", "<custom_personality></custom_personality>"],
+      [null, "<custom_personality>\ndefault-personality-fixture\n</custom_personality>"],
+    ] as const) {
       set_personality(value);
       await service.send_message({ text: "续聊" });
       await wait_for_idle(service);
-      const body = value ?? "default-personality-fixture";
       expect(fake_state.system_prompts.at(-1)).toContain(
-        `system-prompt-fixture\n\n${body}\n\nfixed-after-personality-fixture`,
+        "<custom_personality>\ndefault-personality-fixture\n</custom_personality>",
       );
-      expect(fake_state.system_prompts.at(-1)).not.toContain("# 自定义指令");
+      expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
+        content: [
+          { type: "text", text: "续聊" },
+          { type: "text", text: expected },
+        ],
+      });
     }
 
     set_instruction("禁止自动创建 lg-* 技能");
     await service.send_message({ text: "带自定义指令" });
     await wait_for_idle(service);
-    expect(fake_state.system_prompts.at(-1)).toContain(
-      "fixed-after-personality-fixture\n\n# 自定义指令\n\n禁止自动创建 lg-* 技能",
-    );
+    expect(fake_state.system_prompts.at(-1)).not.toContain("<custom_instruction>");
+    expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
+      content: [
+        { type: "text", text: "带自定义指令" },
+        {
+          type: "text",
+          text: "<custom_instruction>\n禁止自动创建 lg-* 技能\n</custom_instruction>",
+        },
+      ],
+    });
     set_instruction("  ");
     await service.send_message({ text: "清空自定义指令" });
     await wait_for_idle(service);
-    expect(fake_state.system_prompts.at(-1)).not.toContain("# 自定义指令");
+    expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
+      content: [
+        { type: "text", text: "清空自定义指令" },
+        { type: "text", text: "<custom_instruction></custom_instruction>" },
+      ],
+    });
 
     // 会话中途配置有效搜索模型后，下一轮动态提示段热切换为可用态。
     set_search_model("exa", "exa-key");
@@ -728,26 +751,38 @@ describe("AgentService", () => {
       skill_test_fixture.loader.mockReturnValue(skill_test_fixture.skills);
       const f = await create_service();
       fake_state.mode = "tool_only";
-      f.read_items.mockImplementation(() => {
+      f.workspace.run.mockImplementationOnce(async (input) => {
         skill_test_fixture.loader.mockReturnValue([
           ...skill_test_fixture.skills,
           { ...skill_test_fixture.skills[0]!, name: "installed-skill" },
         ]);
+        if (outcome === "success") {
+          expect(await input.systemSkills?.read("personality")).toBe("default-personality-fixture");
+          await input.systemSkills?.write("instruction", "脚本写入的规则");
+        }
         if (outcome === "stop") void f.service.stop();
-        if (outcome === "failure") throw new Error("fail");
-        return [];
+        if (outcome === "failure") {
+          await input.systemSkills?.write("instruction", "失败前写入的规则");
+          throw new Error("fail");
+        }
+        return { images: [], execution: workspace_execution({ items: [] }) };
       });
       await f.service.send_message({ text: "安装技能" });
       await wait_for_idle(f.service);
       expect(f.service.get_snapshot().skills.map((s) => s.name)).toContain("installed-skill");
       if (outcome !== "stop") {
         const installed = "<name>installed-skill</name>";
+        const expected_instruction = outcome === "success" ? "脚本写入的规则" : "失败前写入的规则";
         expect(fake_state.system_prompts.at(-1)).not.toContain(installed);
+        expect(fake_state.system_prompts.at(-1)).not.toContain(expected_instruction);
         const tool = fake_state.model_contexts
           .at(-1)
           ?.findLast((message) => message.role === "toolResult");
-        // 成功时由工具交付，失败时保留原错误，由下一条用户消息补齐。
+        // 成功时由工具回执交付技能与设定更新，失败时保留原错误，由下一条用户消息补齐。
         expect(JSON.stringify(tool?.content).includes(installed)).toBe(outcome === "success");
+        expect(JSON.stringify(tool?.content).includes(expected_instruction)).toBe(
+          outcome === "success",
+        );
         fake_state.mode = "success";
         await f.service.send_message({ text: "继续" });
         await wait_for_idle(f.service);
@@ -756,6 +791,9 @@ describe("AgentService", () => {
           .at(-1)
           ?.findLast((message) => message.role === "user");
         expect(JSON.stringify(user?.content).includes(installed)).toBe(outcome === "failure");
+        expect(JSON.stringify(user?.content).includes(expected_instruction)).toBe(
+          outcome === "failure",
+        );
       }
       expect(f.runtime_gate.get_snapshot().agent).toBe(false);
     }
@@ -1956,14 +1994,37 @@ describe("AgentService", () => {
     const publish = vi.fn<Parameters<typeof AgentService.open>[0]["publish"]>();
     const log_append = vi.fn();
     const runtime_gate = new ProjectOperationGate();
+    const global_gate = new GlobalOperationGate(
+      undefined,
+      () => !runtime_gate.get_snapshot().agent,
+    );
+    const writable_settings = {
+      ...settings,
+      save_setting: vi.fn((next: JsonRecord) => {
+        if ("agent_personality" in next)
+          personality =
+            typeof next["agent_personality"] === "string" ? next["agent_personality"] : null;
+        if ("agent_instruction" in next)
+          instruction =
+            typeof next["agent_instruction"] === "string" ? next["agent_instruction"] : null;
+      }),
+      publish_settings_changed: vi.fn(),
+    };
     const skills = new AgentSkillsService(
       {
         get_agent_builtin_skill_dir: () => `${skill_test_fixture.app_root}/builtin-skills`,
         get_agent_user_skill_dir: () => skill_test_fixture.skill_root,
       },
-      { ...settings, save_setting: vi.fn(), publish_settings_changed: vi.fn() },
+      writable_settings,
       { warning: vi.fn() },
-      new GlobalOperationGate(undefined, () => !runtime_gate.get_snapshot().agent),
+      global_gate,
+    );
+    const system_skills = new AgentSystemSkillService(
+      {
+        get_agent_system_prompt_path: () => `${skill_test_fixture.app_root}/builtin/system.md`,
+      },
+      writable_settings,
+      global_gate,
     );
     await skills.refresh();
     const connections = new Map<string, NodeSqliteDatabase>();
@@ -2001,6 +2062,7 @@ describe("AgentService", () => {
       database,
       ...(acp && { acp }),
       skills,
+      systemSkills: system_skills,
       catalog,
       providers,
       images: { prepare, prepare_content: vi.fn() },

@@ -128,7 +128,7 @@ export class GlobalOperationGate {
   private readonly lifetime = new AbortController();
   private model_test: RuntimeLease | null = null;
   private auth_write = false;
-  private skill_write = false;
+  private skill_write = false; // UI 技能编辑与主代理系统设定写入共用的写锁
   private lifecycle: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -177,9 +177,13 @@ export class GlobalOperationGate {
     }
   }
 
-  /** 技能编辑与对话执行互斥。 */
-  public async run_skill_write<T>(operation: () => T | Promise<T>): Promise<T> {
-    if (this.skill_write || !this.agents_idle()) throw new AppError("runtime.busy");
+  /** 技能编辑与对话执行互斥；允许主代理写入系统设定时跳过对话空闲检查，但仍与其他技能写互斥。 */
+  public async run_skill_write<T>(
+    operation: () => T | Promise<T>,
+    options?: { allowWhileAgentRunning?: boolean },
+  ): Promise<T> {
+    if (this.skill_write || (!options?.allowWhileAgentRunning && !this.agents_idle()))
+      throw new AppError("runtime.busy");
     this.skill_write = true;
     try {
       return await operation();

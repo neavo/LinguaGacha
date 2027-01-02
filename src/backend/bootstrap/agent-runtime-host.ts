@@ -9,6 +9,7 @@ import type { PDFHost } from "../../shared/pdf";
 import { AgentImageService } from "../agent/agent-image-service";
 import { AgentService, load_agent_resources } from "../agent/agent-service";
 import { AgentSkillsService } from "../agent/agent-skills-service";
+import { AgentSystemSkillService } from "../agent/agent-system-skill-service";
 import { AgentExecutionRuntime } from "../agent/execution/runtime";
 import { AgentWorkspaceDirectories } from "../agent/workspace/directories";
 import { AgentWorkspaceRunner } from "../agent/workspace/runtime/runner";
@@ -36,6 +37,7 @@ export class AgentRuntimeHost {
   private constructor(
     public readonly services: BackendServices<AgentService>,
     public readonly skills: AgentSkillsService,
+    public readonly systemSkills: AgentSystemSkillService,
     private readonly directories: AgentWorkspaceDirectories,
     private readonly images: AgentImageService,
     private readonly execution: AgentExecutionRuntime,
@@ -84,6 +86,11 @@ export class AgentRuntimeHost {
       resources.logManager,
       services.globalGate,
     );
+    const systemSkills = new AgentSystemSkillService(
+      resources.paths,
+      resources.settings,
+      services.globalGate,
+    );
     const runner = new AgentWorkspaceRunner({
       execution,
       paths: resources.paths,
@@ -92,7 +99,14 @@ export class AgentRuntimeHost {
           skills.get_current().map((skill) => [skill.name, path.dirname(skill.filePath)]),
         ),
     });
-    const host = new AgentRuntimeHost(services, skills, directories, images, execution);
+    const host = new AgentRuntimeHost(
+      services,
+      skills,
+      systemSkills,
+      directories,
+      images,
+      execution,
+    );
     try {
       const protected_chat_ids = new Set<string>();
       const agent_resources = load_agent_resources(resources.paths);
@@ -105,6 +119,7 @@ export class AgentRuntimeHost {
           auth: services.modelAuth,
           acp: services.acp,
           skills,
+          systemSkills,
           catalog: services.modelCatalog,
           providers: services.modelProviders,
           images,

@@ -14,6 +14,7 @@ import type { AgentChatStorage, AgentChatRecord } from "../database/agent-chat-s
 import { create_agent_workspace_apply_tool } from "./tools/workspace-apply";
 import type { AgentFile, AgentDocument } from "../../shared/agent-workspace-file";
 import type { AgentSkillsService } from "./agent-skills-service";
+import type { AgentSystemSkillService } from "./agent-system-skill-service";
 import type { AgentFilesResponse } from "../../shared/agent-reference";
 import type { AgentImageService } from "./agent-image-service";
 import type { AgentFileAttachment } from "../../shared/agent";
@@ -98,12 +99,7 @@ import {
   type AgentSubagentView,
 } from "./agent-subagent";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
-import {
-  build_agent_system_prompt,
-  load_agent_personality,
-  load_agent_subagent_prompt,
-  load_agent_system_prompt,
-} from "./agent-system-prompt";
+import { load_agent_subagent_prompt, load_agent_system_prompt } from "./agent-system-prompt";
 import { AgentToolError, is_agent_cancellation } from "./tool-definition";
 
 import { AgentTokenSpeed } from "./agent-token-speed";
@@ -137,6 +133,7 @@ type AgentServiceOptions = {
     AgentSkillsService,
     "get_current" | "get_reference_skills" | "subscribe" | "refresh"
   >;
+  systemSkills: Pick<AgentSystemSkillService, "read" | "write_from_agent">; // 全局角色设定与自定义指令读写入口
   catalog: PiModelCatalogReader;
   providers: ModelProviderCatalogReader;
   batchRequests: Pick<BatchRequestService, "run">;
@@ -199,11 +196,10 @@ type AgentRun = {
   outcome?: Pick<AgentRunSummary, "status" | "error">; // 跟随本次运行，释放租约后仍可读取。
 };
 
-/** 启动时加载的基础提示词、子代理提示词与默认人格。 */
+/** 启动时加载的主代理基础提示词与子代理提示词。 */
 type LoadedAgentResources = Readonly<{
   baseSystemPrompt: string;
   subagentPrompt: string;
-  defaultPersonality: string;
 }>;
 
 /** 应用启动时读取必需资源，打开工程直接复用该快照。 */
@@ -213,7 +209,6 @@ export function load_agent_resources(
   return {
     baseSystemPrompt: load_agent_system_prompt(paths),
     subagentPrompt: load_agent_subagent_prompt(paths),
-    defaultPersonality: load_agent_personality(paths),
   };
 }
 
@@ -225,6 +220,7 @@ export class AgentService {
   private readonly batch_translation: AgentServiceOptions["batchTranslation"];
   private readonly settings: AgentServiceOptions["settings"];
   private readonly skills: AgentServiceOptions["skills"];
+  private readonly system_skills: AgentServiceOptions["systemSkills"];
   private readonly user_agent: string;
   private readonly runtime_gate: ProjectOperationGate;
   private readonly workspace: AgentWorkspacePort;
@@ -290,6 +286,7 @@ export class AgentService {
     this.batch_requests = options.batchRequests;
     this.settings = options.settings;
     this.skills = options.skills;
+    this.system_skills = options.systemSkills;
     this.unsubscribe_skills = this.skills.subscribe(() => this.publish_snapshot());
     this.user_agent = options.userAgent;
     this.runtime_gate = options.runtimeGate;
@@ -1433,22 +1430,15 @@ export class AgentService {
       tools: this.create_tools(chat_id),
       subagentTools: [this.create_workspace_run_tool("subagent")],
       continueText: () => this.read_continue_text(),
-      systemPrompt: () => {
-        const setting = this.settings.read_setting();
-        return build_agent_system_prompt(
-          resources.baseSystemPrompt,
-          typeof setting.agent_personality === "string"
-            ? setting.agent_personality
-            : resources.defaultPersonality,
-          typeof setting.agent_instruction === "string" ? setting.agent_instruction : "",
-        );
-      },
+      systemPrompt: () => resources.baseSystemPrompt,
       subagentPrompt: resources.subagentPrompt,
       unattended: this.options.unattended,
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
       searchPrompt: () =>
         format_search_prompt(resolve_agent_search_model(this.settings.read_setting()) !== null),
       skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
+      personalityPrompt: () => this.system_skills.read("personality").body,
+      instructionPrompt: () => this.system_skills.read("instruction").body,
       log,
       images: this.images,
       onChange: () => this.publish_snapshot(),
@@ -1470,9 +1460,9 @@ export class AgentService {
       ...(restricted
         ? { restricted: true }
         : {
-            refresh_skills: async () => {
+            refresh_context: async (succeeded) => {
               await this.skills.refresh();
-              return this.require_chat().plan_skills_refresh();
+              return succeeded ? await this.require_chat().plan_dynamic_sections_refresh() : [];
             },
           }),
       run: async ({ script, timeoutMs, callId, conversationId }, signal) => {
@@ -1501,6 +1491,18 @@ export class AgentService {
                         this.assert_execution(execution);
                         state.doing = text;
                       });
+                    },
+                    systemSkills: {
+                      read: (id) => {
+                        signal.throwIfAborted();
+                        this.assert_execution(execution);
+                        return this.system_skills.read(id).body;
+                      },
+                      write: async (id, content) => {
+                        signal.throwIfAborted();
+                        this.assert_execution(execution);
+                        await this.system_skills.write_from_agent(id, content);
+                      },
                     },
                     onFilesGenerated: () => {
                       execution.filesExported = true;

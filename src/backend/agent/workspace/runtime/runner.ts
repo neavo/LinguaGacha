@@ -13,6 +13,11 @@ import { execute_search_request } from "../../search/request";
 import type { SearchPort } from "../../search/schema";
 import { execute_image_request } from "../../tools/emit-image";
 import { execute_doing_request } from "../../tools/doing";
+import {
+  execute_read_system_skill_request,
+  execute_write_system_skill_request,
+  type WorkspaceSystemSkillsPort,
+} from "../../tools/system-skills";
 import { execute_print_pdf_request, type WorkspacePrintPDFPort } from "../../tools/print-pdf";
 import {
   execute_inspect_sources_request,
@@ -57,6 +62,7 @@ export type AgentWorkspaceRunRequest = AgentExecutionRequest &
     inspectSources?: WorkspaceInspectSourcesPort; // 父进程内绑定本次工作区执行，不经过 IPC 序列化
     emitImage?: (path: string, signal: AbortSignal) => Promise<void>;
     doing?: (text: string | null) => Promise<void>; // 本次执行借用会话写入口，不持有状态副本
+    systemSkills?: WorkspaceSystemSkillsPort; // 仅主代理注入应用级系统设定读写端口，子代理禁用
   }>;
 
 type WorkspaceProcessResult = {
@@ -287,6 +293,10 @@ export class AgentWorkspaceRunner {
           execute_search_request(request, request_signal, run_request.search),
         doing: (_id, request, request_signal) =>
           execute_doing_request(request, request_signal, run_request.doing),
+        read_system_skill: (_id, request, request_signal) =>
+          execute_read_system_skill_request(request, request_signal, run_request.systemSkills),
+        write_system_skill: (_id, request, request_signal) =>
+          execute_write_system_skill_request(request, request_signal, run_request.systemSkills),
         emit_image: (_id, request, request_signal) =>
           execute_image_request(request, request_signal, run_request.emitImage),
         get_output_paths: (_id, request, request_signal) =>

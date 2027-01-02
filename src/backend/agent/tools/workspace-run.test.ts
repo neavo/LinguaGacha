@@ -13,7 +13,7 @@ describe("workspace_run", () => {
   it("模型可见的工程接口与真实契约双向兼容", () => {
     const tool = create_agent_workspace_run_tool({
       run: async () => ({ images: [], execution: workspace_execution() }),
-      refresh_skills: async () => undefined,
+      refresh_context: async () => [],
     });
     const project = [...tool.description.matchAll(/```ts\n([\s\S]*?)\n```/gu)].find((m) =>
       m[1]!.includes("ProjectSourceInspection"),
@@ -52,7 +52,15 @@ describe("workspace_run", () => {
       // @ts-expect-error 受限模式不暴露工程变更写入接口。
       ws.writeChanges;
       // @ts-expect-error 受限模式不暴露主会话阶段汇报接口。
-      ws.setDoing;`,
+      ws.setDoing;
+      // @ts-expect-error 受限模式不暴露全局角色设定读写接口。
+      ws.readPersonality;
+      // @ts-expect-error 受限模式不暴露全局角色设定写入接口。
+      ws.writePersonality;
+      // @ts-expect-error 受限模式不暴露全局自定义指令读取接口。
+      ws.readInstruction;
+      // @ts-expect-error 受限模式不暴露全局自定义指令写入接口。
+      ws.writeInstruction;`,
     ]);
   });
 
@@ -70,8 +78,8 @@ describe("workspace_run", () => {
         images.push(image("work/a.webp", "YWJj"), image("work/b.webp", "ZGVm"));
       return { execution: workspace_execution(), images };
     });
-    const refresh_skills = vi.fn(async (): Promise<string | undefined> => undefined);
-    const tool = create_agent_workspace_run_tool({ run, refresh_skills });
+    const refresh_context = vi.fn(async (): Promise<readonly string[]> => []);
+    const tool = create_agent_workspace_run_tool({ run, refresh_context });
 
     const img_res = await tool.execute({ script: "1;" }, ...agent_tool_call("image"));
     expect(img_res.output).toContainEqual({
@@ -85,7 +93,10 @@ describe("workspace_run", () => {
     });
     expect(JSON.stringify(img_res.details)).not.toContain("aW1hZ2U=");
 
-    refresh_skills.mockResolvedValueOnce("目录");
+    refresh_context.mockResolvedValueOnce([
+      "目录",
+      "<custom_personality>\n新\n</custom_personality>",
+    ]);
     const multi_res = await tool.execute({ script: "1;" }, ...agent_tool_call("multi-image"));
     expect(multi_res.output?.slice(1)).toEqual([
       { type: "text", text: "[Image 1/2: work/a.webp]" },
@@ -93,6 +104,7 @@ describe("workspace_run", () => {
       { type: "text", text: "[Image 2/2: work/b.webp]" },
       { type: "image", mimeType: "image/webp", data: "ZGVm" },
       { type: "text", text: "目录" },
+      { type: "text", text: "<custom_personality>\n新\n</custom_personality>" },
     ]);
     await tool.execute({ script: "2;", timeout_seconds: 900 }, ...agent_tool_call("explicit"));
     expect(run.mock.calls[0]![0]).toMatchObject({
@@ -129,25 +141,25 @@ describe("workspace_run", () => {
     await expect(pending).resolves.toHaveProperty("details", workspace_execution());
   });
 
-  it("脚本成功或失败均刷新技能，单边与双边失败保留主回执与原始原因", async () => {
+  it("脚本成功或失败均触发上下文刷新，单边与双边失败保留主回执与原始原因", async () => {
     const script_err = new AgentToolError({ code: "script_failed", scriptPath: "work/run.mjs" });
     const refresh_err = new Error("刷新失败");
-    const refresh_skills = vi.fn(async () => undefined);
+    const refresh_context = vi.fn(async () => []);
 
     const failed = create_agent_workspace_run_tool({
       run: async () => {
         throw script_err;
       },
-      refresh_skills,
+      refresh_context,
     });
     await expect(failed.execute({ script: "throw 1;" }, ...agent_tool_call("a"))).rejects.toBe(
       script_err,
     );
-    expect(refresh_skills).toHaveBeenCalledOnce();
+    expect(refresh_context).toHaveBeenCalledExactlyOnceWith(false);
 
     const refresh_only = create_agent_workspace_run_tool({
       run: async () => ({ images: [], execution: workspace_execution() }),
-      refresh_skills: async () => {
+      refresh_context: async () => {
         throw refresh_err;
       },
     });
@@ -161,7 +173,7 @@ describe("workspace_run", () => {
       run: async () => {
         throw script_err;
       },
-      refresh_skills: async () => {
+      refresh_context: async () => {
         throw refresh_err;
       },
     });

@@ -17,6 +17,10 @@ import type { Static } from "typebox";
 import type { WorkspacePrintPDFRequest, WorkspacePrintPDFResult } from "../../tools/print-pdf";
 import type { WORKSPACE_IMAGE_REQUEST_SCHEMA } from "../../tools/emit-image";
 import type { WORKSPACE_DOING_REQUEST_SCHEMA } from "../../tools/doing";
+import type {
+  WORKSPACE_READ_SYSTEM_SKILL_REQUEST_SCHEMA,
+  WORKSPACE_WRITE_SYSTEM_SKILL_REQUEST_SCHEMA,
+} from "../../tools/system-skills";
 import type { UvConfiguration } from "../../uv/types";
 import type { WorkspaceSearchRequest, SearchResponse } from "../../search/schema";
 import type { AppErrorCode, AppErrorPublicDetails } from "../../../../shared/error";
@@ -36,6 +40,14 @@ export type WorkspaceOperations = {
   search: { request: WorkspaceSearchRequest; response: SearchResponse };
   emit_image: { request: Static<typeof WORKSPACE_IMAGE_REQUEST_SCHEMA>; response: null };
   doing: { request: Static<typeof WORKSPACE_DOING_REQUEST_SCHEMA>; response: null };
+  read_system_skill: {
+    request: Static<typeof WORKSPACE_READ_SYSTEM_SKILL_REQUEST_SCHEMA>;
+    response: string;
+  };
+  write_system_skill: {
+    request: Static<typeof WORKSPACE_WRITE_SYSTEM_SKILL_REQUEST_SCHEMA>;
+    response: null;
+  };
   print_pdf: { request: WorkspacePrintPDFRequest; response: WorkspacePrintPDFResult };
   inspect_sources: { request: WorkspaceInspectSourcesRequest; response: SourceInspection[] };
   render_image_text: {
