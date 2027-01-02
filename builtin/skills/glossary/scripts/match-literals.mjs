@@ -42,21 +42,23 @@ export async function matchLiterals(
       ["src", src],
       ["name_src", name_src ?? ""],
     ]) {
-      const evidence_keys = new Set();
+      let ranges_by_key; // 仅在需要收集原文范围时创建，映射命中模式 key 到本字段 ranges。
       matcher.scanKeys(text, (key) => {
         const result = results.get(key); // 身份来自本次编译的模式集合。
         result.field_item_counts[field] += 1;
         matched_results.add(result);
-        if (result.matches.length < max_matches) evidence_keys.add(key);
+        if (result.matches.length < max_matches) {
+          const ranges = [];
+          (ranges_by_key ??= new Map()).set(key, ranges);
+          // 合并时仅随样本保留命中字段，避免为回查上下文缓存整个工程。
+          result.matches.push({ item_id, field, ranges, ...(include_text ? { text } : {}) });
+        }
       });
       // 纯计数、无命中和证据已收齐的字段均无需原文坐标。
-      if (evidence_keys.size > 0) {
-        for (const { key, ranges } of matcher.match(text, evidence_keys)) {
-          // 合并时仅随样本保留命中字段，避免为回查上下文缓存整个工程。
-          results
-            .get(key)
-            .matches.push({ item_id, field, ranges, ...(include_text ? { text } : {}) });
-        }
+      if (ranges_by_key !== undefined) {
+        matcher.scan(text, (key, range) => {
+          ranges_by_key.get(key)?.push(range); // 跳过证据已收齐的同字段命中。
+        });
       }
     }
     if (matched_results.size > 0) matched_item_count += 1;
