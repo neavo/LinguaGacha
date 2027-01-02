@@ -40,7 +40,7 @@ import {
   type GlossarySourceMatch,
 } from "@shared/quality/glossary";
 import { read_item_translation_text_parts } from "@shared/item-text";
-import { compileLiteralPatterns } from "@shared/text/literal-matcher";
+import { compileLiteralPatterns, type LiteralPattern } from "@shared/text/literal-matcher";
 
 type ProofreadingEditDialogProps = {
   state: ProofreadingDialogState;
@@ -211,36 +211,36 @@ function build_glossary_field_marks(args: {
   t: ReturnType<typeof useI18n>["t"];
 }): AppTextMark[] {
   const source_field = args.field === "src" || args.field === "name_src";
-  const applications = args.applications.filter((application) =>
-    application.fields.some((field) =>
+  const patterns: LiteralPattern[] = [];
+  const mark_meta_by_id = new Map<string, Pick<AppTextMark, "tone" | "tooltip">>();
+  for (const application of args.applications) {
+    const matched_fields = application.fields.filter((field) =>
       source_field ? field.source_field === args.field : field.target_field === args.field,
-    ),
-  );
-  const matcher = compileLiteralPatterns(
-    applications.map((application) => ({
+    );
+    if (matched_fields.length === 0) continue;
+    const applied = matched_fields.every((field) => field.applied);
+    if (!source_field && !applied) continue; // 目标字段未落实术语时不存在待高亮译文。
+    patterns.push({
       key: application.entry_id,
       text: source_field ? application.src : application.dst,
       case_sensitive: source_field ? application.case_sensitive : true,
-    })),
-  );
-  const application_by_id = new Map(
-    applications.map((application) => [application.entry_id, application]),
-  );
-  return matcher.match(normalize_code_editor_match_text(args.text)).flatMap((match) => {
-    const application = application_by_id.get(match.key);
-    if (application === undefined) return [];
-    const applied = application.fields
-      .filter((field) =>
-        source_field ? field.source_field === args.field : field.target_field === args.field,
-      )
-      .every((field) => field.applied);
-    if (!source_field && !applied) return [];
-    return match.ranges.map((range) => ({
-      ...range,
-      tone: applied ? ("success" as const) : ("warning" as const),
+    });
+    mark_meta_by_id.set(application.entry_id, {
+      tone: applied ? "success" : "warning",
       tooltip: `${args.t(applied ? "proofreading_page.glossary.applied" : "proofreading_page.glossary.missing")}\n${format_proofreading_glossary_term(application)}`,
-    }));
-  });
+    });
+  }
+  if (patterns.length === 0) return [];
+
+  const marks: AppTextMark[] = [];
+  compileLiteralPatterns(patterns).scan(
+    normalize_code_editor_match_text(args.text),
+    (key, range) => {
+      const meta = mark_meta_by_id.get(key);
+      if (meta !== undefined) marks.push({ ...range, ...meta });
+    },
+  );
+  return marks;
 }
 
 /** 将当前草稿术语命中情况归纳为成功、部分或失败胶囊。 */

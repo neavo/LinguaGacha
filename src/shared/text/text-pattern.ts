@@ -1,7 +1,7 @@
 import {
   compileLiteralPatterns,
+  findLiteralTextRanges,
   normalizeLiteralText,
-  type LiteralMatcher,
   type TextRange,
 } from "./literal-matcher";
 
@@ -14,8 +14,9 @@ export type TextReplacementSyntax = "literal" | "javascript" | "backslash";
 export type CompiledTextPattern =
   | {
       readonly kind: "literal";
-      readonly matcher: LiteralMatcher;
-      readonly global: boolean;
+      readonly normalized_source: string; // 已按 `case_sensitive` 规范化的搜索字面量
+      readonly case_sensitive: boolean; // 决定输入文本的规范化策略
+      readonly global: boolean; // `true` 替换全部非重叠命中，`false` 只替换首个命中
     }
   | {
       readonly kind: "regex";
@@ -64,7 +65,8 @@ export function compile_text_pattern(
   if (options.mode === "literal") {
     return {
       kind: "literal",
-      matcher: compileLiteralPatterns([{ key: "pattern", text: source_text, case_sensitive }]),
+      normalized_source: normalizeLiteralText(source_text, case_sensitive),
+      case_sensitive,
       global,
     };
   }
@@ -223,11 +225,11 @@ export function normalize_text_keywords(args: {
 }
 
 /**
- * 用独立 RegExp 实例执行匹配，隔离 global / sticky lastIndex 对复用模式的影响
+ * 字面量直接按统一规范化做子串判断；正则复制实例以隔离 global / sticky lastIndex
  */
 export function matches_text_pattern(text: string, pattern: CompiledTextPattern): boolean {
   return pattern.kind === "literal"
-    ? pattern.matcher.matches(text)
+    ? normalizeLiteralText(text, pattern.case_sensitive).includes(pattern.normalized_source)
     : clone_text_pattern_regexp(pattern).test(text);
 }
 
@@ -244,7 +246,15 @@ export function replace_text_pattern(args: {
     if (args.replacement_syntax !== "literal") {
       throw new Error("Literal mode only supports literal replacement syntax.");
     }
-    const ranges = select_literal_replacement_ranges(args.text, args.pattern);
+    const ranges = findLiteralTextRanges({
+      text: args.text,
+      normalized_pattern: args.pattern.normalized_source,
+      case_sensitive: args.pattern.case_sensitive,
+      global: args.pattern.global,
+    });
+    if (ranges.length === 0) {
+      return { text: args.text, count: 0 };
+    }
     return {
       text: replace_literal_ranges(args.text, ranges, args.replacement_text),
       count: ranges.length,
@@ -315,24 +325,6 @@ function count_text_pattern_matches(text: string, pattern: CompiledTextPattern):
   }
 
   return Array.from(text.matchAll(regexp)).length;
-}
-
-/** 按原文顺序选择互不重叠的字面量范围；非全局模式只保留首个。 */
-function select_literal_replacement_ranges(
-  text: string,
-  pattern: Extract<CompiledTextPattern, { kind: "literal" }>,
-): TextRange[] {
-  const ranges = (pattern.matcher.match(text)[0]?.ranges ?? []).toSorted(
-    (left, right) => left.start - right.start || left.end - right.end,
-  );
-  const selected: TextRange[] = [];
-  for (const range of ranges) {
-    const previous = selected.at(-1);
-    if (previous !== undefined && range.start < previous.end) continue;
-    selected.push(range);
-    if (!pattern.global) break;
-  }
-  return selected;
 }
 
 /** 按原文 UTF-16 范围拼接替换结果，并原样保留未命中的片段。 */

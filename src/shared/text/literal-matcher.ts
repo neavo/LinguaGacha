@@ -9,21 +9,13 @@ export type TextRange = {
   end: number;
 };
 
-export type LiteralPatternMatch = {
-  key: string;
-  ranges: TextRange[];
-};
-
 export type LiteralMatcher = {
-  readonly patterns: readonly LiteralPattern[];
   /** 只判断是否存在任一命中，首个命中后立即停止。 */
   matches: (text: string) => boolean;
   /** 每个命中身份只访问一次；计数与分组无需构造原文坐标。 */
   scanKeys: (text: string, visit: (key: string) => void) => void;
-  /** 按扫描顺序流式返回命中及原文范围。 */
+  /** 按扫描顺序流式返回命中及原文范围；零命中时不建立坐标映射。 */
   scan: (text: string, visit: (key: string, range: TextRange) => void) => void;
-  /** 按 pattern 顺序聚合原文范围；keys 只选择需要收集范围的身份。 */
-  match: (text: string, keys?: ReadonlySet<string>) => LiteralPatternMatch[];
 };
 
 type AhoNode = {
@@ -45,108 +37,114 @@ type NormalizedText = {
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** 全仓字面量匹配的唯一规范化规则；大小写标志只控制 casefold。 */
+/** 全仓字面量匹配的唯一规范化规则；`case_sensitive` 只控制大小写折叠。 */
 export function normalizeLiteralText(text: string, case_sensitive: boolean): string {
   const normalized = text.normalize("NFKC");
   return case_sensitive ? normalized : fold_literal_text(normalized);
 }
 
-/** 在 NFKC 结果上统一德语展开及希腊词尾变体。 */
+/** 在 NFKC 结果上统一大小写（含 `ẞ` -> `ß`）、德语展开及希腊词尾变体。 */
 function fold_literal_text(normalized: string): string {
-  return normalized.replaceAll("ẞ", "ss").replaceAll("ß", "ss").toLowerCase().replaceAll("ς", "σ");
+  return normalized.toLowerCase().replaceAll("ß", "ss").replaceAll("ς", "σ");
+}
+
+/**
+ * 按原文顺序查找单字面量的互不重叠范围；未命中时直接返回，避免字素切分与坐标映射。
+ * 调用方须保证 `normalized_pattern` 已按相同的 `case_sensitive` 经 `normalizeLiteralText` 处理。
+ */
+export function findLiteralTextRanges(args: {
+  readonly text: string;
+  readonly normalized_pattern: string;
+  readonly case_sensitive: boolean;
+  readonly global: boolean;
+}): TextRange[] {
+  if (args.text === "" || args.normalized_pattern === "") return [];
+  if (!normalizeLiteralText(args.text, args.case_sensitive).includes(args.normalized_pattern)) {
+    return [];
+  }
+
+  const mapped = normalize_text_with_source_ranges(args.text, [args.case_sensitive]).get(
+    args.case_sensitive,
+  )!;
+  const ranges: TextRange[] = [];
+  const pattern_length = args.normalized_pattern.length;
+  let cursor = 0;
+
+  while (cursor < mapped.text.length) {
+    const match_start = mapped.text.indexOf(args.normalized_pattern, cursor);
+    if (match_start === -1) break;
+    const match_end = match_start + pattern_length - 1;
+    const start = mapped.starts[match_start]!;
+    const end = mapped.ends[match_end]!;
+    ranges.push({ start, end });
+    if (!args.global) break;
+    // `mapped.starts` 单调非递减；滑过已覆盖范围及同一展开字素的剩余字符，保证后续命中互不重叠。
+    cursor = match_end + 1;
+    while (cursor < mapped.text.length && mapped.starts[cursor]! < end) {
+      cursor += 1;
+    }
+  }
+  return ranges;
 }
 
 /** 编译大小写敏感与不敏感字面量；空文本跳过，重复身份直接拒绝。 */
 export function compileLiteralPatterns(patterns: LiteralPattern[]): LiteralMatcher {
-  const case_by_key = new Map<string, boolean>();
+  const seen_keys = new Set<string>();
   for (const pattern of patterns) {
-    if (case_by_key.has(pattern.key)) {
+    if (seen_keys.has(pattern.key)) {
       throw new Error(`Duplicate literal pattern key: ${pattern.key}.`);
     }
-    case_by_key.set(pattern.key, pattern.case_sensitive);
+    seen_keys.add(pattern.key);
   }
 
-  const active_patterns = patterns.filter((pattern) => pattern.text !== "");
   const buckets = [true, false].flatMap((case_sensitive) => {
-    const indexes = active_patterns.flatMap((pattern, index) =>
-      pattern.case_sensitive === case_sensitive ? [index] : [],
+    const bucket_patterns = patterns.filter(
+      (pattern) => pattern.text !== "" && pattern.case_sensitive === case_sensitive,
     );
     const matcher = build_aho_matcher(
-      indexes.map((index) => normalizeLiteralText(active_patterns[index]!.text, case_sensitive)),
+      bucket_patterns.map((pattern) => normalizeLiteralText(pattern.text, case_sensitive)),
     );
-    return matcher === null ? [] : [{ matcher, indexes, case_sensitive }];
+    return matcher === null
+      ? []
+      : [{ matcher, keys: bucket_patterns.map((pattern) => pattern.key), case_sensitive }];
   });
 
-  /** 仅为选中身份涉及的大小写桶构造坐标，两桶共享一次字素分割。 */
-  const scan_ranges = (
-    text: string,
-    visit: (index: number, range: TextRange) => void,
-    selected_keys?: ReadonlySet<string>,
-  ): void => {
-    const selected_modes =
-      selected_keys === undefined
-        ? undefined
-        : new Set([...selected_keys].map((key) => case_by_key.get(key)));
-    const selected_buckets =
-      selected_modes === undefined
-        ? buckets
-        : buckets.filter((bucket) => selected_modes.has(bucket.case_sensitive));
-    if (selected_buckets.length === 0 || text === "") return;
-    const inputs = normalize_text_with_source_ranges(
-      text,
-      selected_buckets.map((bucket) => bucket.case_sensitive),
-    );
-    for (const bucket of selected_buckets) {
-      collect_matches(
-        bucket.matcher,
-        inputs.get(bucket.case_sensitive)!,
-        bucket.indexes,
-        (index) => selected_keys === undefined || selected_keys.has(active_patterns[index]!.key),
-        visit,
-      );
-    }
-  };
-
   return {
-    patterns: active_patterns,
     /** 首次命中即结束，不分配原文坐标。 */
     matches(text) {
+      if (text === "") return false;
       return buckets.some(({ matcher, case_sensitive }) =>
         scan_aho_text(matcher, normalizeLiteralText(text, case_sensitive), () => true),
       );
     },
     /** 每桶身份去重，全部身份命中后停止扫描该桶。 */
     scanKeys(text, visit) {
-      for (const { matcher, indexes, case_sensitive } of buckets) {
+      if (text === "") return;
+      for (const { matcher, keys, case_sensitive } of buckets) {
         const seen = new Set<number>();
         scan_aho_text(matcher, normalizeLiteralText(text, case_sensitive), (index) => {
           if (!seen.has(index)) {
             seen.add(index);
-            visit(active_patterns[indexes[index]!]!.key);
+            visit(keys[index]!);
           }
-          return seen.size === indexes.length;
+          return seen.size === keys.length;
         });
       }
     },
-    /** 流式交付身份和原文范围，供包含关系判断使用。 */
+    /** 先在整串规范化文本上快筛命中桶，仅对实际命中的桶按需建立原文坐标映射。 */
     scan(text, visit) {
-      scan_ranges(text, (index, range) => visit(active_patterns[index]!.key, range));
-    },
-    /** 只聚合实际命中，按输入顺序返回各身份的全部范围。 */
-    match(text, selected_keys) {
-      const ranges_by_index = new Map<number, TextRange[]>();
-      scan_ranges(
-        text,
-        (index, range) => {
-          const ranges = ranges_by_index.get(index) ?? [];
-          ranges.push(range);
-          ranges_by_index.set(index, ranges);
-        },
-        selected_keys,
+      if (text === "" || buckets.length === 0) return;
+      const matched_buckets = buckets.filter(({ matcher, case_sensitive }) =>
+        scan_aho_text(matcher, normalizeLiteralText(text, case_sensitive), () => true),
       );
-      return [...ranges_by_index]
-        .sort(([left], [right]) => left - right)
-        .map(([index, ranges]) => ({ key: active_patterns[index]!.key, ranges }));
+      if (matched_buckets.length === 0) return;
+      const inputs = normalize_text_with_source_ranges(
+        text,
+        matched_buckets.map((bucket) => bucket.case_sensitive),
+      );
+      for (const bucket of matched_buckets) {
+        collect_matches(bucket.matcher, inputs.get(bucket.case_sensitive)!, bucket.keys, visit);
+      }
     },
   };
 }
@@ -219,23 +217,20 @@ function build_aho_matcher(patterns: string[]): AhoMatcher | null {
 function collect_matches(
   matcher: AhoMatcher,
   input: NormalizedText,
-  bucket_indexes: number[],
-  include: (pattern_index: number) => boolean,
-  visit: (pattern_index: number, range: TextRange) => void,
+  keys: readonly string[],
+  visit: (key: string, range: TextRange) => void,
 ): void {
   const previous_range_by_pattern = new Map<number, TextRange>();
   scan_aho_text(matcher, input.text, (bucket_index, text_index) => {
-    const pattern_index = bucket_indexes[bucket_index]!;
-    if (!include(pattern_index)) return false;
     const pattern_length = matcher.pattern_lengths[bucket_index]!;
     const folded_start = text_index - pattern_length + 1;
     const start = input.starts[folded_start]!;
     const end = input.ends[text_index]!;
-    const previous_range = previous_range_by_pattern.get(pattern_index);
+    const previous_range = previous_range_by_pattern.get(bucket_index);
     if (previous_range?.start === start && previous_range.end === end) return false;
     const range = { start, end };
-    previous_range_by_pattern.set(pattern_index, range);
-    visit(pattern_index, range);
+    previous_range_by_pattern.set(bucket_index, range);
+    visit(keys[bucket_index]!, range);
     return false;
   });
 }

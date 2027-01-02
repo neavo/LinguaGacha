@@ -3,6 +3,7 @@ import {
   compile_text_pattern,
   create_text_keyword_matcher,
   create_text_keywords_matcher,
+  matches_text_pattern,
   replace_text_pattern,
 } from "./text-pattern";
 
@@ -60,6 +61,8 @@ describe("text-pattern", () => {
       case_sensitive: false,
       global: true,
     })!;
+    expect(matches_text_pattern("Straße", folded)).toBe(true);
+    expect(matches_text_pattern("无关", folded)).toBe(false);
     expect(
       replace_text_pattern({
         text: "Straße",
@@ -71,6 +74,18 @@ describe("text-pattern", () => {
       text: "路",
       count: 1,
     });
+    expect(
+      replace_text_pattern({
+        text: "无关",
+        pattern: folded,
+        replacement_text: "路",
+        replacement_syntax: "literal",
+      }),
+    ).toEqual({
+      text: "无关",
+      count: 0,
+    });
+
     const overlap = compile_text_pattern({
       source_text: "aa",
       mode: "literal",
@@ -86,6 +101,24 @@ describe("text-pattern", () => {
       }),
     ).toEqual({
       text: "xa",
+      count: 1,
+    });
+
+    const single = compile_text_pattern({
+      source_text: "aa",
+      mode: "literal",
+      case_sensitive: true,
+      global: false,
+    })!;
+    expect(
+      replace_text_pattern({
+        text: "aa aa",
+        pattern: single,
+        replacement_text: "x",
+        replacement_syntax: "literal",
+      }),
+    ).toEqual({
+      text: "x aa",
       count: 1,
     });
   });

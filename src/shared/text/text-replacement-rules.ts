@@ -1,4 +1,5 @@
 import type { TextReplacementEntry } from "../../domain/quality";
+import { normalizeLiteralText } from "./literal-matcher";
 import {
   compile_text_pattern,
   replace_text_pattern,
@@ -36,17 +37,32 @@ export function compile_text_replacements(
 }
 
 /**
- * 应用文本替换规则，普通模式写入字面量，正则模式使用规则型反斜杠捕获语法
+ * 按规则顺序执行替换；字面量规则复用当前文本的规范化缓存快速跳过未命中项，文本改写后立即失效缓存。
  */
 export function apply_text_replacements(text: string, compiled: CompiledTextReplacements): string {
   let result = text;
+  let normalized_sensitive: string | null = null; // 当前 `result` 的 `case_sensitive=true` 规范化缓存
+  let normalized_insensitive: string | null = null; // 当前 `result` 的 `case_sensitive=false` 规范化缓存
+
   for (const rule of compiled) {
-    result = replace_text_pattern({
+    if (rule.pattern.kind === "literal") {
+      const normalized = rule.pattern.case_sensitive
+        ? (normalized_sensitive ??= normalizeLiteralText(result, true))
+        : (normalized_insensitive ??= normalizeLiteralText(result, false));
+      if (!normalized.includes(rule.pattern.normalized_source)) continue;
+    }
+
+    const next = replace_text_pattern({
       text: result,
       pattern: rule.pattern,
       replacement_text: rule.replacement_text,
       replacement_syntax: rule.replacement_syntax,
     }).text;
+    if (next !== result) {
+      result = next;
+      normalized_sensitive = null;
+      normalized_insensitive = null;
+    }
   }
   return result;
 }

@@ -35,4 +35,17 @@ describe("text-replacement-rules", () => {
       ]),
     ).toBe("Alice / $1");
   });
+
+  it("字面量与正则交错改写时及时失效规范化缓存，并保留空串正则语义", () => {
+    expect(
+      apply("foo", [
+        { src: "miss", dst: "ignored", regex: false, case_sensitive: false },
+        { src: "FOO", dst: "Straße", regex: false, case_sensitive: false },
+        { src: "strasse", dst: "", regex: false, case_sensitive: false },
+        { src: "nope", dst: "x", regex: false, case_sensitive: true },
+        { src: "^$", dst: "ＨＰ", regex: true, case_sensitive: true },
+        { src: "hp", dst: "体力", regex: false, case_sensitive: false },
+      ]),
+    ).toBe("体力");
+  });
 });
