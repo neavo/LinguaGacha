@@ -11,12 +11,19 @@ import { UV_INDEXES } from "./runtime";
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn }));
 
+const UV_OFFICIAL_PROBE = `${UV_INDEXES.official}/pip/`;
+const UV_MIRROR_PROBE = `${UV_INDEXES.mirror}/pip/`;
+
 let root = "";
-let package_source: "mirror" | "official";
+let probe_winner: "mirror" | "official" = "mirror"; // 控制就地探活哪一路返回 200。
 const call = vi.fn(async (request: WorkspaceRequest) => {
   if (request.kind === "acquire_resource") return 1;
   if (request.kind === "release_resource") return null;
-  return package_source;
+  throw new Error(`Unexpected workspace request: ${request.kind}`);
+});
+const fetch_mock = vi.fn(async (url: string) => {
+  const ok = probe_winner === "mirror" ? url === UV_MIRROR_PROBE : url === UV_OFFICIAL_PROBE;
+  return new Response(null, { status: ok ? 200 : 403 });
 });
 
 async function load_uv() {
@@ -31,7 +38,9 @@ async function load_uv() {
 beforeEach(() => {
   vi.resetModules();
   call.mockClear();
-  package_source = "mirror";
+  fetch_mock.mockClear();
+  probe_winner = "mirror";
+  vi.stubGlobal("fetch", fetch_mock);
   root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-uv-"));
   spawn.mockReset().mockImplementation(() => {
     const child = new EventEmitter();
@@ -42,6 +51,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -114,6 +124,7 @@ it("旧 lg-runtime 声明只摘除一次、失败可重试，干净工程只读�
 
   vi.resetModules();
   call.mockClear();
+  fetch_mock.mockClear();
   spawn.mockClear();
   fs.writeFileSync(
     path.join(project, "pyproject.toml"),
@@ -122,10 +133,11 @@ it("旧 lg-runtime 声明只摘除一次、失败可重试，干净工程只读�
   const fresh = await load_uv();
   await fresh.run(["--version"]);
   expect(call).not.toHaveBeenCalled();
+  expect(fetch_mock).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 
-it("只给取包命令补默认索引，显式来源、本地操作与程序参数不触发查询", async () => {
+it("只给取包命令补默认索引，显式来源、本地操作与程序参数不触发探活", async () => {
   const uv = await load_uv();
   const index = async (args: string[]) => {
     spawn.mockClear();
@@ -145,7 +157,7 @@ it("只给取包命令补默认索引，显式来源、本地操作与程序参�
   ]) {
     expect(await index(args), args.join(" ")).toBe(UV_INDEXES.mirror);
   }
-  call.mockClear();
+  fetch_mock.mockClear();
   for (const args of [
     ["--version"],
     ["-V", "run"],
@@ -163,10 +175,18 @@ it("只给取包命令补默认索引，显式来源、本地操作与程序参�
   ]) {
     expect(await index(args), args.join(" ")).toBeUndefined();
   }
-  expect(call.mock.calls).not.toContainEqual([{ kind: "resolve_package_source" }]);
-  package_source = "official";
+  expect(fetch_mock).not.toHaveBeenCalled();
+
+  probe_winner = "official";
   expect(await index(["sync"])).toBe(UV_INDEXES.official);
-  expect(call).toHaveBeenCalledWith({ kind: "resolve_package_source" });
+  expect(fetch_mock).toHaveBeenCalledWith(
+    UV_OFFICIAL_PROBE,
+    expect.objectContaining({ method: "HEAD" }),
+  );
+  expect(fetch_mock).toHaveBeenCalledWith(
+    UV_MIRROR_PROBE,
+    expect.objectContaining({ method: "HEAD" }),
+  );
 });
 
 it("uv.missing 纯只读检查依赖，不创建工程目录、不抢锁且不启动进程", async () => {
@@ -174,6 +194,7 @@ it("uv.missing 纯只读检查依赖，不创建工程目录、不抢锁且不�
   expect(uv.missing(["numpy==2.5.5"])).toEqual(["numpy==2.5.5"]);
   expect(fs.existsSync(uv.directory)).toBe(false);
   expect(call).not.toHaveBeenCalled();
+  expect(fetch_mock).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
 });
 
@@ -184,13 +205,14 @@ function prepare_venv(python: string): void {
   fs.writeFileSync(path.join(root, "project", ".venv", "pyvenv.cfg"), `home = ${root}\n`);
 }
 
-it(".venv 已就绪时普通 uv run 自动补 --no-sync 免写锁，变更选项仍持锁", async () => {
+it(".venv 已就绪时普通 uv run 自动补 --no-sync 免写锁，变更选项仍持锁并触发探活", async () => {
   const uv = await load_uv();
   const python = venv_python_path(uv.directory);
   prepare_venv(python);
 
   await uv.run(["run", "python", "work/a.py"]);
   expect(call).not.toHaveBeenCalled();
+  expect(fetch_mock).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenLastCalledWith(
     "application-uv",
     ["--no-config", "run", "--no-sync", "python", "work/a.py"],
@@ -201,9 +223,10 @@ it(".venv 已就绪时普通 uv run 自动补 --no-sync 免写锁，变更选项
 
   for (const flags of [["--exact"], ["--with", "numpy"], ["--no-sync", "-wnumpy"]]) {
     call.mockClear();
+    fetch_mock.mockClear();
     await uv.run(["run", ...flags, "python"]);
     expect(call).toHaveBeenCalledWith({ kind: "acquire_resource", resource: "uv" });
-    expect(call).toHaveBeenCalledWith({ kind: "resolve_package_source" });
+    expect(fetch_mock).toHaveBeenCalledTimes(2);
   }
 });
 
@@ -219,8 +242,10 @@ it("uv.python 直调 .venv 解释器支持内联代码、capture 与冷启动初
 
   prepare_venv(python);
   call.mockClear();
+  fetch_mock.mockClear();
   await uv.python("print('ok')", { capture: true });
   expect(call).not.toHaveBeenCalled();
+  expect(fetch_mock).not.toHaveBeenCalled();
   expect(spawn).toHaveBeenLastCalledWith(
     python,
     ["-c", "print('ok')"],

@@ -1,15 +1,21 @@
 import { createRequire } from "node:module";
 import path from "node:path";
-import { request_package_source } from "../package-source";
+import { select_package_source } from "../package-source";
 import { command_arguments, create_command_queue, run_command } from "../workspace/runtime/command";
 import { acquire_workspace_resource } from "../workspace/runtime/request-channel";
 import { find_missing_npm_specs } from "./dependencies";
 import { NPM_REGISTRIES, npm_configuration } from "./runtime";
 import type { NpmApi } from "./types";
 
-const enqueue = create_command_queue();
+const enqueue = create_command_queue(); // 同进程内的 npm 调用串行执行，避免并发改写共享工程与交错日志。
+// npm 轻量探活地址，用标准 ping 接口核对官方源与镜像可达性。
+const NPM_PROBE_URLS = Object.freeze({
+  official: `${NPM_REGISTRIES.official}-/ping`,
+  mirror: `${NPM_REGISTRIES.mirror}-/ping`,
+});
 // 可能解析或下载包的命令，别名由随附 npm 自身展开。
 const PACKAGE_COMMANDS = new Set(["install", "ci", "update", "search", "view", "exec"]);
+// 不改写共享工程的只读命令，执行时免申请跨工程写锁。
 const READ_ONLY_COMMANDS = new Set(["help", "list", "view", "search", "explain", "whoami"]);
 
 /** 随附 npm 的配置加载器，未提供类型声明，只描述这里读取的部分。 */
@@ -74,7 +80,7 @@ export const npm: NpmApi = Object.freeze({
     const { agentNpmCliDirectory, nodeRoot } = npm_configuration();
     return find_missing_npm_specs(nodeRoot, agentNpmCliDirectory, items);
   },
-  /** 入队前固定参数，取包命令缺省 `registry` 时使用应用默认源。 */
+  /** 入队前固定参数，取包命令缺省 `registry` 时就地探活选源。 */
   async run(args: readonly string[]): Promise<void> {
     const argv = command_arguments(args, "npm");
     const { agentNpmCliDirectory: npm_path, nodeRoot } = npm_configuration();
@@ -82,7 +88,10 @@ export const npm: NpmApi = Object.freeze({
       // 只在没有任何配置层设置 registry 时注入，环境变量因此不会压过用户声明。
       const { defaultRegistry, writes } = await inspect_command(npm_path, argv, nodeRoot);
       const env = defaultRegistry
-        ? { ...process.env, npm_config_registry: NPM_REGISTRIES[await request_package_source()] }
+        ? {
+            ...process.env,
+            npm_config_registry: NPM_REGISTRIES[await select_package_source(NPM_PROBE_URLS, "GET")],
+          }
         : undefined;
       const release = writes ? await acquire_workspace_resource("npm") : undefined;
       try {

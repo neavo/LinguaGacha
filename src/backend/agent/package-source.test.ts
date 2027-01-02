@@ -1,73 +1,108 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
-import { AgentPackageSources } from "./package-source";
+import { select_package_source } from "./package-source";
 
-const TEST_IP = "203.0.113.1";
-const IPIP = (location: string) => `当前 IP：${TEST_IP}  来自于：${location}\n`;
-type Reply = string | Error | Response;
-
-function create_sources(replies: Readonly<{ ipip: Reply; ipwho: Reply }>) {
-  const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-    init?.signal?.throwIfAborted();
-    const target = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-    const reply = target.includes("ipip") ? replies.ipip : replies.ipwho;
-    if (reply instanceof Error) throw reply;
-    return reply instanceof Response ? reply : new Response(reply);
-  });
-  const log = vi.fn<(message: string) => void>();
-  const sources = new AgentPackageSources({ log, fetch, t: (key) => `translated ${key}` });
-  return { sources, fetch, log };
-}
-
-it("两路地区判定覆盖港澳台、单路失败、冲突回退镜像与非法代码，日志脱敏公网 IP", async () => {
-  for (const [ipip, ipwho, expected] of [
-    [IPIP("中国 香港"), JSON.stringify({ success: true, country_code: "HK" }), "official"],
-    [new Error("timeout"), JSON.stringify({ success: true, country_code: "US" }), "official"],
-    [IPIP("新加坡"), JSON.stringify({ success: false, message: "limit" }), "official"],
-    [IPIP("日本 东京"), JSON.stringify({ success: true, country_code: "CN" }), "mirror"],
-    [
-      new Error("offline"),
-      new Response(JSON.stringify({ success: true, country_code: "US" }), { status: 429 }),
-      "mirror",
-    ],
-    ["blocked", JSON.stringify({ success: true, country_code: "XX" }), "mirror"],
-    [IPIP("火星 基地"), "not json", "mirror"],
-    ["blocked", '{"success":true,"country_code":"419"}', "mirror"],
-  ] as const) {
-    const { sources } = create_sources({ ipip, ipwho });
-    await expect(sources.resolve(new AbortController().signal)).resolves.toBe(expected);
-  }
-
-  const { sources, log } = create_sources({
-    ipip: IPIP("中国 湖北 武汉  电信"),
-    ipwho: JSON.stringify({ success: true, country_code: "US", ip: TEST_IP }),
-  });
-  await expect(sources.resolve(new AbortController().signal)).resolves.toBe("mirror");
-  expect(log).toHaveBeenCalledExactlyOnceWith(
-    ["ipwho.is = Global", "myip.ipip.net = China", "translated app.log.package_source.mirror"].join(
-      "\n",
-    ),
-  );
+const PROBE_URLS = Object.freeze({
+  official: "https://official.example/probe",
+  mirror: "https://mirror.example/probe",
 });
 
-it("并发与后续调用共享一次查询，单边取消不影响其它脚本，关闭后拒绝查询", async () => {
-  const { sources, fetch } = create_sources({
-    ipip: IPIP("美国"),
-    ipwho: JSON.stringify({ success: true, country_code: "US" }),
-  });
-  const pending = Promise.withResolvers<Response>();
-  fetch.mockImplementationOnce(() => pending.promise);
-  const controller = new AbortController();
-  const stopped = new Error("stop");
-  const cancelled = sources.resolve(controller.signal);
-  const other = sources.resolve(new AbortController().signal);
-  controller.abort(stopped);
-  await expect(cancelled).rejects.toBe(stopped);
-  pending.resolve(new Response(JSON.stringify({ success: true, country_code: "US" })));
-  await expect(other).resolves.toBe("official");
-  await expect(sources.resolve(new AbortController().signal)).resolves.toBe("official");
-  expect(fetch).toHaveBeenCalledTimes(2);
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
-  sources.close();
-  await expect(sources.resolve(new AbortController().signal)).rejects.toThrow();
+/** 构造带未消费响应体的 Response，便于断言连接池槽位释放。 */
+function create_response(status: number, body = "{}") {
+  const response = new Response(body, { status });
+  const cancel = vi.spyOn(response.body!, "cancel");
+  return { response, cancel };
+}
+
+it("最快返回 HTTP 2xx 的源胜出，并立即中止慢路与释放响应体", async () => {
+  const signals = new Map<string, AbortSignal>();
+  const slow = Promise.withResolvers<Response>();
+  const fast = create_response(200);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method).toBe("GET");
+      signals.set(url, init!.signal!);
+      return url === PROBE_URLS.mirror ? fast.response : slow.promise;
+    }),
+  );
+
+  await expect(select_package_source(PROBE_URLS, "GET")).resolves.toBe("mirror");
+  expect(signals.get(PROBE_URLS.official)?.aborted).toBe(true);
+  expect(fast.cancel).toHaveBeenCalledOnce();
+
+  // 官方源更快时同样立即胜出并中止慢路镜像探活。
+  signals.clear();
+  const slow_mirror = Promise.withResolvers<Response>();
+  const fast_official = create_response(200);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method).toBe("HEAD");
+      signals.set(url, init!.signal!);
+      return url === PROBE_URLS.official ? fast_official.response : slow_mirror.promise;
+    }),
+  );
+
+  await expect(select_package_source(PROBE_URLS, "HEAD")).resolves.toBe("official");
+  expect(signals.get(PROBE_URLS.mirror)?.aborted).toBe(true);
+  expect(fast_official.cancel).toHaveBeenCalledOnce();
+});
+
+it("单边 403 或网络异常时采用另一路 2xx 源，并释放非 2xx 响应体", async () => {
+  const forbidden = create_response(403, "blocked");
+  const mirror_ok = create_response(200);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      url === PROBE_URLS.official ? forbidden.response : mirror_ok.response,
+    ),
+  );
+  await expect(select_package_source(PROBE_URLS, "HEAD")).resolves.toBe("mirror");
+  expect(forbidden.cancel).toHaveBeenCalledOnce();
+  expect(mirror_ok.cancel).toHaveBeenCalledOnce();
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === PROBE_URLS.mirror) throw new TypeError("fetch failed");
+      return new Response(null, { status: 204 });
+    }),
+  );
+  await expect(select_package_source(PROBE_URLS, "GET")).resolves.toBe("official");
+});
+
+it("双路均失败或超时时回退 official 并中止在途请求", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === PROBE_URLS.official) throw new Error("network down");
+      return new Response("forbidden", { status: 403 });
+    }),
+  );
+  await expect(select_package_source(PROBE_URLS, "GET")).resolves.toBe("official");
+
+  vi.useFakeTimers();
+  const signals: AbortSignal[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init!.signal!;
+          signals.push(signal);
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    ),
+  );
+  const pending = select_package_source(PROBE_URLS, "HEAD");
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(pending).resolves.toBe("official");
+  expect(signals).toHaveLength(2);
+  expect(signals.every((signal) => signal.aborted)).toBe(true);
 });

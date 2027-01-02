@@ -1,6 +1,6 @@
 import path from "node:path";
 import { default_native_fs as fs } from "../../../native/native-fs";
-import { request_package_source } from "../package-source";
+import { select_package_source } from "../package-source";
 import { command_arguments, create_command_queue, run_command } from "../workspace/runtime/command";
 import { acquire_workspace_resource } from "../workspace/runtime/request-channel";
 import { DEFAULT_PYTHON_VERSION, UV_INDEXES, uv_configuration } from "./runtime";
@@ -9,9 +9,15 @@ import type { UvApi, UvPythonCaptureResult } from "./types";
 
 const enqueue = create_command_queue(); // 初始化与命令共用队列，避免并发创建共享工程。
 let legacy_runtime_checked = false; // 当前根脚本只检查一次老用户残留声明。
+// PyPI 轻量探活地址，以 `pip` 简单索引页核对官方源与镜像可达性。
+const UV_PROBE_URLS = Object.freeze({
+  official: `${UV_INDEXES.official}/pip/`,
+  mirror: `${UV_INDEXES.mirror}/pip/`,
+});
 // 显式来源策略，出现后不再追加默认索引，避免混合两种来源。
 const INDEX_OPTIONS = ["--default-index", "--index", "--index-url", "-i", "--extra-index-url"];
 const HELP_OPTIONS = new Set(["--help", "-h", "--version", "-V"]);
+// 仅读取信息的只读子命令，执行时免写锁与默认索引注入。
 const READ_ONLY_COMMANDS = new Set([
   "help",
   "pip list",
@@ -254,7 +260,8 @@ async function run_uv(args: readonly string[]): Promise<void> {
           else await execute(["remove", "--frozen", "lg-runtime"]);
           legacy_runtime_checked = true;
         }
-        if (defaultIndex) env["UV_DEFAULT_INDEX"] = UV_INDEXES[await request_package_source()];
+        if (defaultIndex)
+          env["UV_DEFAULT_INDEX"] = UV_INDEXES[await select_package_source(UV_PROBE_URLS, "HEAD")];
         if (writes) await execute(argv);
       } finally {
         await release();

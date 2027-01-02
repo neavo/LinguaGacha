@@ -1,9 +1,10 @@
+/** 宿主经 IPC 交给根脚本的 npm 实现与共享工程路径。 */
 export type NpmConfiguration = Readonly<{
   agentNpmCliDirectory: string; // 随包 npm 实现。
   nodeRoot: string; // 跨版本保留的用户 npm 工程。
 }>;
 
-// 自动默认源只替换 npm 内建的 registry 默认值，地区判定见 `package-source`。
+// 自动默认源只替换 npm 内建的 registry 默认值，就地探活选源见 `package-source`。
 export const NPM_REGISTRIES = Object.freeze({
   official: "https://registry.npmjs.org/",
   mirror: "https://registry.npmmirror.com/",

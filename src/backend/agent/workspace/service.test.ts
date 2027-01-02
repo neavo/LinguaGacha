@@ -176,7 +176,7 @@ describe("AgentWorkspaceService", () => {
     });
   });
 
-  it("恢复变更目录并透传搜索、包源与生成通知", async () => {
+  it("恢复变更目录并透传搜索与生成通知", async () => {
     const f = await create_fixture();
     await run_ws(f);
     const work_file = path.join(f.workspace_root, AGENT_WORKSPACE_WORK_ROOT, "state.json");
@@ -207,9 +207,6 @@ describe("AgentWorkspaceService", () => {
     expect(onFilesGenerated).toHaveBeenCalledOnce();
     expect(f.run.mock.lastCall![0].search).toBe(search);
     expect(fs.readFileSync(work_file, "utf8")).toBe("keep");
-    const sig = new AbortController().signal;
-    await f.run.mock.lastCall![0].packageSource?.(sig);
-    expect(f.package_sources.resolve).toHaveBeenCalledWith(sig);
 
     const changes_dir = path.join(f.workspace_root, "changes");
     fs.rmSync(changes_dir, { recursive: true });

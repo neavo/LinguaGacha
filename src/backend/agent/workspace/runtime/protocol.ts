@@ -34,10 +34,6 @@ export type WorkspaceOperations = {
     response: null;
   };
   search: { request: WorkspaceSearchRequest; response: SearchResponse };
-  resolve_package_source: {
-    request: { kind: "resolve_package_source" };
-    response: "official" | "mirror";
-  };
   emit_image: { request: Static<typeof WORKSPACE_IMAGE_REQUEST_SCHEMA>; response: null };
   doing: { request: Static<typeof WORKSPACE_DOING_REQUEST_SCHEMA>; response: null };
   print_pdf: { request: WorkspacePrintPDFRequest; response: WorkspacePrintPDFResult };

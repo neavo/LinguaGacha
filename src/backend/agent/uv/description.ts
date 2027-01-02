@@ -26,7 +26,7 @@ export const UV_DESCRIPTION = [
   "- 命令在工作区根目录执行，不经 shell，不读取 stdin，已设置 `PYTHONUTF8=1` 和 `PYTHONUNBUFFERED=1`。",
   '- 优先用 `uv.python` 调用 `.venv` 解释器，需要临时依赖（`--with`）或调用包 CLI 时，用 `uv.run(["run", ...])`。',
   '- 用 `uv.missing(specs)` 检查依赖，再用 `uv.run(["add", ...missing])` 安装缺失的包，禁止使用 `uv pip` 和 `uv init`。',
-  `- 安装时未指定索引则使用 PyPI 或镜像 \`${UV_INDEXES.mirror}\`，若工程配置损坏，修复 \`uv.directory\` 下的 \`pyproject.toml\`。`,
+  `- 安装时未指定索引则使用 PyPI 或镜像 \`${UV_INDEXES.mirror}\`。若工程配置损坏，修复 \`uv.directory\` 下的 \`pyproject.toml\`。`,
   "",
   "```ts",
   format_uv_typescript_api(),

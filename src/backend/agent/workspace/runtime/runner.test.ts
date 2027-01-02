@@ -102,42 +102,39 @@ describe("AgentWorkspaceRunner", () => {
 
   it("宿主 IPC 支持并发、取消丢弃迟到响应、透传 AppError 并拒绝非法请求", async () => {
     let pending_sig: AbortSignal | undefined;
-    let finish_pending: (v: "mirror") => void = () => undefined;
+    const font = { family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] };
+    let finish_pending: (v: (typeof font)[]) => void = () => undefined;
     let calls = 0;
     const print_host = vi.fn(async () => ({ path: "work/result.pdf" }));
-    const fonts_host = vi.fn(async () => [
-      { family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] },
-    ]);
+    const fonts_host = vi.fn(async (signal: AbortSignal) => {
+      if (++calls === 1) return [font];
+      if (calls === 2)
+        throw new AppError("data.revision_conflict", {
+          message: "changed",
+          public_details: { expected_revision: 2 },
+        });
+      pending_sig = signal;
+      return await new Promise<(typeof font)[]>((r) => {
+        finish_pending = r;
+      });
+    });
     request = {
       ...request,
       printPDF: print_host,
       listImageTextFonts: fonts_host,
-      packageSource: async (signal) => {
-        if (++calls === 1) return "official";
-        if (calls === 2)
-          throw new AppError("data.revision_conflict", {
-            message: "changed",
-            public_details: { expected_revision: 2 },
-          });
-        pending_sig = signal;
-        return await new Promise<"mirror">((r) => {
-          finish_pending = r;
-        });
-      },
     };
     const { child, result } = await start_run();
-    child.emit("message", { type: "request", id: 1, request: { kind: "resolve_package_source" } });
-    child.emit("message", { type: "request", id: 2, request: { kind: "resolve_package_source" } });
+    child.emit("message", { type: "request", id: 1, request: { kind: "list_image_text_fonts" } });
+    child.emit("message", { type: "request", id: 2, request: { kind: "list_image_text_fonts" } });
     child.emit("message", {
       type: "request",
       id: 3,
       request: { kind: "export_pdf", file_path: "a.pdf" },
     });
-    child.emit("message", { type: "request", id: 4, request: { kind: "resolve_package_source" } });
-    child.emit("message", { type: "request", id: 5, request: { kind: "list_image_text_fonts" } });
-    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(5));
+    child.emit("message", { type: "request", id: 4, request: { kind: "list_image_text_fonts" } });
+    await vi.waitFor(() => expect(child.send).toHaveBeenCalledTimes(4));
     expect(child.send).toHaveBeenCalledWith(
-      { type: "response", id: 1, result: { ok: true, value: "official" } },
+      { type: "response", id: 1, result: { ok: true, value: [font] } },
       expect.any(Function),
     );
     expect(child.send).toHaveBeenCalledWith(
@@ -166,26 +163,15 @@ describe("AgentWorkspaceRunner", () => {
       },
       expect.any(Function),
     );
-    expect(child.send).toHaveBeenCalledWith(
-      {
-        type: "response",
-        id: 5,
-        result: {
-          ok: true,
-          value: [{ family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] }],
-        },
-      },
-      expect.any(Function),
-    );
     expect(print_host).not.toHaveBeenCalled();
-    expect(fonts_host).toHaveBeenCalledOnce();
+    expect(fonts_host).toHaveBeenCalledTimes(3);
 
     child.emit("message", { type: "cancel", id: 4 });
     expect(pending_sig?.aborted).toBe(true);
-    finish_pending("mirror");
+    finish_pending([font]);
     child.emit("close", 0);
     await result;
-    expect(child.send).toHaveBeenCalledTimes(5);
+    expect(child.send).toHaveBeenCalledTimes(4);
   });
 
   it("进程退出或监管失败均等待在途宿主请求收尾，运行期与登记期取消经监管器回收", async () => {
@@ -222,11 +208,11 @@ describe("AgentWorkspaceRunner", () => {
     handles = [];
     const sup = Promise.withResolvers<{ exitCode: number | null; signal: string | null }>();
     settle = () => sup.promise;
-    const op = Promise.withResolvers<"official">();
+    const op = Promise.withResolvers<{ family: string; styles: string[]; fullNames: string[] }[]>();
     const started = Promise.withResolvers<void>();
     request = {
       ...request,
-      packageSource: async () => {
+      listImageTextFonts: async () => {
         started.resolve();
         return await op.promise;
       },
@@ -235,7 +221,7 @@ describe("AgentWorkspaceRunner", () => {
     r2.child.emit("message", {
       type: "request",
       id: 1,
-      request: { kind: "resolve_package_source" },
+      request: { kind: "list_image_text_fonts" },
     });
     await started.promise;
     let settled2 = false;
@@ -249,7 +235,7 @@ describe("AgentWorkspaceRunner", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(settled2).toBe(false);
-    op.resolve("official");
+    op.resolve([]);
     expect(await out2).toBe(failure);
     expect(handles.map((h) => h.fd)).toEqual([-1, -1]);
 

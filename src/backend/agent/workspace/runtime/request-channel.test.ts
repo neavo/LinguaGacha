@@ -10,13 +10,14 @@ it("关联乱序响应、取消单条请求、透传发送失败并还原宿主 
     sent.push(m);
   }, pending);
 
-  const first = channel.call({ kind: "resolve_package_source" });
+  const first = channel.call({ kind: "list_image_text_fonts" });
   const controller = new AbortController();
   const second = channel.call({ kind: "print_pdf", html: "<p>2</p>" }, controller.signal);
-  const third = channel.call({ kind: "resolve_package_source" });
+  const third = channel.call({ kind: "list_image_text_fonts" });
 
-  channel.accept({ type: "response", id: 1, result: { ok: true, value: "official" } });
-  await expect(first).resolves.toBe("official");
+  const fonts = [{ family: "KaiTi", styles: ["Regular"], fullNames: ["楷体"] }];
+  channel.accept({ type: "response", id: 1, result: { ok: true, value: fonts } });
+  await expect(first).resolves.toEqual(fonts);
   expect(pending).toHaveBeenLastCalledWith(true);
 
   const reason = new Error("stop");
@@ -49,5 +50,5 @@ it("关联乱序响应、取消单条请求、透传发送失败并还原宿主 
     },
     () => undefined,
   );
-  await expect(broken.call({ kind: "resolve_package_source" })).rejects.toThrow("IPC closed");
+  await expect(broken.call({ kind: "list_image_text_fonts" })).rejects.toThrow("IPC closed");
 });

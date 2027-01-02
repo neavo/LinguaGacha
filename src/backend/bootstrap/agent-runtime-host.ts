@@ -10,11 +10,9 @@ import { AgentImageService } from "../agent/agent-image-service";
 import { AgentService, load_agent_resources } from "../agent/agent-service";
 import { AgentSkillsService } from "../agent/agent-skills-service";
 import { AgentExecutionRuntime } from "../agent/execution/runtime";
-import { AgentPackageSources } from "../agent/package-source";
 import { AgentWorkspaceDirectories } from "../agent/workspace/directories";
 import { AgentWorkspaceRunner } from "../agent/workspace/runtime/runner";
 import { AgentWorkspaceService } from "../agent/workspace/service";
-import { t_main_log } from "../log/log-text";
 import { collect_failure, type BackendResources } from "./backend-resources";
 import { BackendServices, type BackendServicesOptions } from "./backend-services";
 
@@ -41,7 +39,6 @@ export class AgentRuntimeHost {
     private readonly directories: AgentWorkspaceDirectories,
     private readonly images: AgentImageService,
     private readonly execution: AgentExecutionRuntime,
-    private readonly package_sources: AgentPackageSources,
   ) {}
 
   /** 装配工作区、共享执行环境、技能与工程 Agent 工厂；初始化失败自动逆序清理。 */
@@ -95,18 +92,7 @@ export class AgentRuntimeHost {
           skills.get_current().map((skill) => [skill.name, path.dirname(skill.filePath)]),
         ),
     });
-    const package_sources = new AgentPackageSources({
-      t: t_main_log,
-      log: (message) => resources.logManager.info(message, { source: "agent_package_source" }),
-    });
-    const host = new AgentRuntimeHost(
-      services,
-      skills,
-      directories,
-      images,
-      execution,
-      package_sources,
-    );
+    const host = new AgentRuntimeHost(services, skills, directories, images, execution);
     try {
       const protected_chat_ids = new Set<string>();
       const agent_resources = load_agent_resources(resources.paths);
@@ -153,7 +139,6 @@ export class AgentRuntimeHost {
             },
             logManager: project.log,
             run: runner.run.bind(runner),
-            packageSources: package_sources,
             imageTextHost: options.imageTextHost,
             pdfHost: options.pdfHost,
             openDirectory: options.openDirectory,
@@ -174,7 +159,7 @@ export class AgentRuntimeHost {
     }
   }
 
-  /** 取消上传与图片准备，随后等待工程、工作区清理、执行环境和包源探测依次退出。 */
+  /** 取消上传与图片准备，随后等待工程、工作区清理与执行环境依次退出。 */
   public async dispose(failures: unknown[], requests_drained?: Promise<void>): Promise<void> {
     for (const project of this.services.projects.values())
       await collect_failure(failures, () => project.agent?.cancel_uploads());
@@ -182,6 +167,5 @@ export class AgentRuntimeHost {
     await collect_failure(failures, () => this.services.dispose(requests_drained));
     await collect_failure(failures, () => this.directories.drain_prune());
     await collect_failure(failures, () => this.execution.close());
-    await collect_failure(failures, () => this.package_sources.close());
   }
 }

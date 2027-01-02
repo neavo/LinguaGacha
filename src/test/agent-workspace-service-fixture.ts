@@ -18,7 +18,6 @@ import { create_empty_quality_rule_block } from "../backend/project/project-data
 import { project_knowledge_file } from "../backend/project/project-knowledge";
 import type { ProjectWriteStore } from "../backend/project/project-write-store";
 import type { AgentImageService } from "../backend/agent/agent-image-service";
-import type { PackageSource } from "../backend/agent/package-source";
 import { AgentWorkspaceDirectories } from "../backend/agent/workspace/directories";
 import { AGENT_WORKSPACE_PATHS } from "../backend/agent/workspace/paths";
 import { project_workspace_quality_rules_state } from "../backend/agent/workspace/snapshot";
@@ -106,7 +105,6 @@ export async function create_fixture(native_fs?: NativeFs) {
     readSectionRevisions: () => ({ ...revisions }),
   };
   const run = vi.fn<AgentWorkspaceRunPort>(async () => workspace_execution());
-  const package_sources = { resolve: vi.fn(async (): Promise<PackageSource> => "mirror") };
   const knowledge: { stored: string | null } = { stored: null };
   const write_store = vi.fn<ProjectWriteStore["apply_agent_workspace_changes"]>(async (req) => {
     const outcome = resolve_agent_workspace_writes({
@@ -233,7 +231,6 @@ export async function create_fixture(native_fs?: NativeFs) {
     writeStore: { apply_agent_workspace_changes: write_store },
     logManager: new LogWriter(log_append).scope({ project_path: projectPath }),
     run,
-    packageSources: package_sources,
     openDirectory: open_directory,
     pickSavePath: pick_save_path,
     ...(native_fs === undefined ? {} : { nativeFs: native_fs }),
@@ -252,7 +249,6 @@ export async function create_fixture(native_fs?: NativeFs) {
     languages,
     query_warnings,
     run,
-    package_sources,
     write_store,
     knowledge,
     quality,

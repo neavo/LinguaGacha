@@ -34,7 +34,6 @@ import type { ProjectWriteStore } from "../../project/project-write-store";
 import type { ProofreadingQueryService } from "../../proofreading/proofreading-query-service";
 import type { ProjectOperationGate } from "../../runtime-operation-gate";
 import type { AgentImageService } from "../agent-image-service";
-import type { AgentPackageSources } from "../package-source";
 import { watch_agent_process_output } from "../process-output";
 import { is_agent_cancellation } from "../tool-definition";
 import { create_image_output, summarize_images } from "../tools/emit-image";
@@ -129,7 +128,6 @@ export class AgentWorkspaceService {
       writeStore: Pick<ProjectWriteStore, "apply_agent_workspace_changes">;
       logManager: Pick<LogWriter, "warning" | "scope">;
       run: AgentWorkspaceRunPort;
-      packageSources: Pick<AgentPackageSources, "resolve">;
       generation: Pick<
         TranslationFileGenerationService,
         "generate_staging_files" | "read_output_paths"
@@ -434,7 +432,6 @@ export class AgentWorkspaceService {
           }),
       emitImage: image_output.emitImage,
       ...(request.search === undefined ? {} : { search: request.search }),
-      packageSource: (source_signal) => this.options.packageSources.resolve(source_signal),
       inspectSources: async (sources, source_signal) => {
         const resolved = sources.map((source) => this.resolve_source_path(source));
         const result = await this.options.files.inspect_sources(resolved, undefined, source_signal);

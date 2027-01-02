@@ -32,7 +32,6 @@ import type { Supervisor } from "../../../../native/supervisor";
 import { read_agent_process_output } from "../../process-output";
 import { default_native_fs } from "../../../../native/native-fs";
 import type { AppPathService } from "../../../app/app-path-service";
-import type { PackageSource } from "../../package-source";
 import {
   AGENT_WORKSPACE_ENTRY_ENV,
   type WorkspaceError,
@@ -58,7 +57,6 @@ export type AgentWorkspaceRunRequest = AgentExecutionRequest &
     inspectSources?: WorkspaceInspectSourcesPort; // 父进程内绑定本次工作区执行，不经过 IPC 序列化
     emitImage?: (path: string, signal: AbortSignal) => Promise<void>;
     doing?: (text: string | null) => Promise<void>; // 本次执行借用会话写入口，不持有状态副本
-    packageSource?: (signal: AbortSignal) => Promise<PackageSource>; // 应用共用的默认源查询
   }>;
 
 type WorkspaceProcessResult = {
@@ -291,10 +289,6 @@ export class AgentWorkspaceRunner {
           execute_doing_request(request, request_signal, run_request.doing),
         emit_image: (_id, request, request_signal) =>
           execute_image_request(request, request_signal, run_request.emitImage),
-        resolve_package_source: (_id, _request, request_signal) => {
-          if (!run_request.packageSource) throw new Error("Package source unavailable.");
-          return run_request.packageSource(request_signal);
-        },
         get_output_paths: (_id, request, request_signal) =>
           execute_get_output_paths_request(request, request_signal, run_request.getOutputPaths),
         generate_files: (_id, request, request_signal) =>

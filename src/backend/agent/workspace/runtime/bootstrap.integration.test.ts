@@ -679,34 +679,6 @@ it.each([false, true])(
   },
 );
 
-it("取消包源查询时通过真实 IPC 解除宿主请求", async () => {
-  const closed_proxy = async () => "PROXY 127.0.0.1:9";
-  const started = Promise.withResolvers<AbortSignal>();
-  const controller = new AbortController();
-  const pending = run(
-    "import { npm } from '@lg/npm'; await npm.run(['view', 'lg-missing']);",
-    controller.signal,
-    closed_proxy,
-    {
-      packageSource: async (signal) => {
-        started.resolve(signal);
-        return await new Promise((_resolve, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-        );
-      },
-    },
-  );
-  const rejected = expect(pending).rejects.toThrow("stop");
-  let source_signal: AbortSignal | undefined;
-  try {
-    source_signal = await Promise.race([started.promise, pending.then(() => undefined)]);
-  } finally {
-    controller.abort(new Error("stop"));
-  }
-  await rejected;
-  expect(source_signal?.aborted).toBe(true);
-});
-
 it("doing 在真实 IPC 回包后已生效，程序仍运行且后续失败保留阶段", async () => {
   let text: string | null = null;
   let release = (): void => undefined;
@@ -1012,7 +984,6 @@ async function run(
     | "getOutputPaths"
     | "emitImage"
     | "doing"
-    | "packageSource"
     | "search"
     | "workDirectory"
   > = {},

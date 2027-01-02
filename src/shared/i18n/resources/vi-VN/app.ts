@@ -299,10 +299,6 @@ export const vi_vn_app = {
   },
   log: {
     app_version: "LinguaGacha v{VERSION} …",
-    package_source: {
-      official: "Theo kiểm tra mạng, npm và uv dùng nguồn chính thức …",
-      mirror: "Theo kiểm tra mạng, npm và uv dùng nguồn mirror tại Trung Quốc …",
-    },
     default_preset_loaded: "Đã tự động tải mẫu mặc định: {NAMES} …",
     system_closed_dropped: "Hệ thống nhật ký đã tắt, bỏ qua nhật ký mới: {MESSAGE}",
     provider: "Nhà cung cấp",
