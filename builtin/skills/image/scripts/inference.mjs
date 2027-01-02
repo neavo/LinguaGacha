@@ -28,6 +28,7 @@ function python() {
  */
 const CLOSE_TIMEOUT_MS = 30_000; // 关闭常驻 Python 推理进程的等待超时。
 const MAX_SHORT_EXIT_CODE = 0xffff; // 短退出码保留十进制，便于与 Python 的退出码对照。
+const DEVICE_PATTERN = /^(?:auto|cpu|gpu:(?:0|[1-9]\d*))$/u; // 与 Python 侧一致的设备参数格式。
 const GIB = 1024 ** 3; // 整机 RAM 分档门槛的字节换算单位。
 /**
  * 按逻辑核数与整机 RAM 选择 CPU 推理通道数（1/2/3 × 4 线程），
@@ -43,6 +44,13 @@ const MODEL_REQUIREMENTS = Object.freeze({
   prepare: ["text_mask", "inpaint"],
   edit_regions: ["text_mask", "inpaint"],
 });
+
+/** 校验推理设备参数，只接受 `auto`、`cpu` 或 0 基非负整数 `gpu:<序号>`。 */
+export function validate_device(device) {
+  if (typeof device !== "string" || !DEVICE_PATTERN.test(device)) {
+    throw new Error("Invalid image device; expected 'auto', 'cpu', or 'gpu:<index>'");
+  }
+}
 
 let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
 let webgpu_fallback; // 仅本次脚本的自动选卡请求沿用原生崩溃原因。
@@ -92,13 +100,13 @@ function runtime_config(command, device) {
 
 /** Python 逐条处理命令，只有 WebGPU 会话需要在首个模型加载前等宿主授权。 */
 class Helper {
+  device; // 首个触发推理的命令绑定的设备策略，纯排版/预览命令保持未绑定。
   release; // 正常退出后归还租约，降级时收到通知就提前归还。
   failure; // 保留子进程和管道的原始错误。
   webgpu_exit = false; // 只在命令未收到回执就断流时记录，最终以进程退出状态为准。
 
   /** 隔离宿主 Python 配置，禁写技能目录，管道固定使用 UTF-8。 */
-  constructor(device) {
-    this.device = device; // 按请求策略复用会话，手动 CPU 不继承自动降级原因。
+  constructor() {
     const script = fileURLToPath(new URL("./helper.py", import.meta.url));
     this.child = spawn(python(), ["-I", "-B", "-X", "utf8", script], {
       windowsHide: true,
@@ -224,8 +232,7 @@ export async function run_with_webgpu_fallback(action) {
 
 /** 图片作业按调用顺序串行；同设备策略下跨调用复用常驻 Python 推理进程。 */
 export function pixels(command, args, device = "auto") {
-  if (device !== "auto" && device !== "cpu")
-    throw new Error("Invalid image device; expected 'auto' or 'cpu'");
+  validate_device(device);
   const result = tail.then(async () => {
     if (shutdown_failure) throw shutdown_failure;
     const runtime = runtime_config(command, device);
@@ -234,11 +241,12 @@ export function pixels(command, args, device = "auto") {
       (active_session.failure ||
         active_session.child.exitCode !== null ||
         active_session.child.signalCode !== null ||
-        (runtime && active_session.device !== device))
+        (runtime && active_session.device !== undefined && active_session.device !== device))
     ) {
       await close_active_session();
     }
-    active_session ??= new Helper(device);
+    active_session ??= new Helper();
+    if (runtime) active_session.device = device; // 仅推理命令绑定设备策略，避免无推理命令触发重启。
     active_session.set_idle(false);
     try {
       const value = await active_session.run(command, args, runtime);

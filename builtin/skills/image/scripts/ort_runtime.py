@@ -157,8 +157,41 @@ def _select_device(devices, platform):
     return best
 
 
-def _probe(host_dir, cache_dir):
-    """注册 EP 后枚举真实设备，D3D12 的适配器索引与高性能偏好配套使用。"""
+def _parse_device(device):
+    """校验设备策略并返回手动适配器序号，自动或 CPU 模式返回 None。"""
+    if device in ("auto", "cpu"):
+        return None
+    if isinstance(device, str):
+        match = re.fullmatch(r"gpu:(0|[1-9][0-9]*)", device)
+        if match:
+            return int(match[1])
+    raise ValueError(
+        f"Invalid device {device!r}; expected 'auto', 'cpu', or 'gpu:<index>'"
+    )
+
+
+def _describe_gpu(known, requested, platform):
+    """构造回执中的适配器名称与面向用户的设备描述，无确切映射时不冒充硬件名。"""
+    if known is None:
+        if requested != "auto":
+            return requested, f"WebGPU（{requested}）"
+        return "WebGPU", "WebGPU"
+    meta = known.device.metadata
+    name = (
+        meta.get("Description")
+        or known.device.vendor
+        or meta.get("pci_bus_id")
+        or "WebGPU"
+    )
+    parts = [requested, name] if requested != "auto" else [name]
+    memory = _vram(meta, platform)
+    if memory:
+        parts.append(f"{memory / 1024**3:.1f} GB")
+    return name, f"WebGPU（{'，'.join(parts)}）"
+
+
+def _probe(host_dir, cache_dir, adapter_index=None):
+    """注册 EP 后枚举真实设备；`adapter_index` 为 None 时自动选独显，否则透传给 Dawn 后端选卡。"""
     import onnxruntime_ep_webgpu as ep
 
     version = importlib.metadata.version("onnxruntime-ep-webgpu")
@@ -167,21 +200,67 @@ def _probe(host_dir, cache_dir):
     ort.register_execution_provider_library("webgpu", str(library))
     devices = [d for d in ort.get_ep_devices() if d.ep_name == ep.get_ep_name()]
     summary = [
-        {"type": d.device.type.name, "vendor": d.device.vendor, **d.device.metadata}
+        {
+            "type": d.device.type.name,
+            "vendor": d.device.vendor,
+            **(
+                {"vendor_id": f"0x{d.device.vendor_id:04x}"}
+                if d.device.vendor_id
+                else {}
+            ),
+            **(
+                {"device_id": f"0x{d.device.device_id:04x}"}
+                if d.device.device_id
+                else {}
+            ),
+            **d.device.metadata,
+        }
         for d in devices
     ]
     _debug(f"devices: {summary}")
-    device = _select_device(devices, sys.platform)
-    if device is None:
-        return None
+    gpu_devices = [d for d in devices if d.device.type == ort.OrtHardwareDeviceType.GPU]
+    if adapter_index is None:
+        selected = _select_device(gpu_devices, sys.platform)
+        if selected is None:
+            return None
+        target_index = (
+            _adapter_index(selected.device.metadata)
+            if sys.platform == "win32"
+            else None
+        )
+        # 仅在序号明确映射（Windows）或单卡唯一确定时透传硬件信息，多卡无映射时不冒充硬件名。
+        known = selected if target_index is not None or len(gpu_devices) == 1 else None
+        ep_device = selected
+    else:
+        if not gpu_devices:
+            raise RuntimeError(f"未检测到可用 WebGPU 设备（gpu:{adapter_index}）")
+        target_index = adapter_index
+        if sys.platform == "win32":
+            known = next(
+                (
+                    d
+                    for d in gpu_devices
+                    if _adapter_index(d.device.metadata) == adapter_index
+                ),
+                None,
+            )
+        else:
+            known = (
+                gpu_devices[0] if adapter_index == 0 and len(gpu_devices) == 1 else None
+            )
+        # EP C++ 创建后端时忽略传入的 OrtEpDevice 身份，仅按 dawnBackendType + adapterIndex 选物理卡。
+        ep_device = known or gpu_devices[0]
+
     options = {"powerPreference": "high-performance"}
     if sys.platform == "win32":
         options["dawnBackendType"] = "D3D12"
-        index = _adapter_index(device.device.metadata)
-        if index is not None:  # 0 也是有效适配器索引，与 Dawn 高性能枚举槽位一一对应。
-            options["adapterIndex"] = str(index)
-    _debug(f"selected: {device.device.metadata} options={options}")
-    return device, options
+    elif sys.platform.startswith("linux"):
+        # 显式限定 Vulkan 防止 Dawn 混入 OpenGL 后端；macOS 省略（EP C++ 暂不接受 "Metal"）。
+        options["dawnBackendType"] = "Vulkan"
+    if target_index is not None:  # 0 也是有效适配器索引，与 Dawn 后端枚举槽位一一对应。
+        options["adapterIndex"] = str(target_index)
+    _debug(f"selected: {known.device.metadata if known else None} options={options}")
+    return (ep_device, options), known
 
 
 def _session(path, threads, gpu=None):
@@ -231,20 +310,22 @@ class VisionRuntime:
     ):
         """首次模型请求才探测设备，未触发推理的命令无需租约。"""
         self.models = models  # 模型键到本地 ONNX 文件路径的映射。
-        self.device = device  # 请求的推理设备策略（`"auto"` 或 `"cpu"`）。
-        self.fallback = fallback  # 原生崩溃后由 Node 传回，沿用进程内降级的回执格式。
-        self.host_dir = host_dir  # 宿主可执行文件目录，用于读取兼容的 DXC DLL。
+        self.device = device  # 推理设备策略（"auto"、"cpu" 或 "gpu:<序号>"）。
+        self.adapter_index = _parse_device(device)  # 手动显卡序号，否则 None。
+        self.fallback = fallback  # 原生崩溃后由 Node 传回，沿用进程内降级回执。
+        self.host_dir = host_dir  # 宿主可执行文件目录，用于借用兼容 DXC DLL。
         self.cache_dir = ep_cache_dir  # WebGPU EP 修补缓存目录。
         self.workers = workers  # CPU 推理通道并发数。
         self.send = send  # 向 Node 控制管道发送 JSON 事件的回调。
         self.pool = ThreadPoolExecutor(max_workers=workers)  # 视觉模型统一调度线程池。
         self.cpu = threading.local()  # 各工作线程按当前阶段独占缓存 CPU 会话。
-        self.lock = threading.Lock()  # 串行化阶段切换、设备选卡与 WebGPU 会话访问。
+        self.lock = threading.Lock()  # 串行化阶段切换、设备选卡与 WebGPU 访问。
         self.used = False  # 记录本条命令是否实际执行过视觉模型推理。
-        self.gpu = None  # 已选中的 WebGPU 设备与会话选项，降级后清空。
+        self.gpu = None  # 已选中的 WebGPU 设备与会话选项，降级或失败后清空。
+        self.error = None  # 选卡、租约或手动 GPU 致命错误，供并发批次直接重抛。
         self.sessions = {}  # 当前阶段的 WebGPU 会话缓存，只在锁内创建和使用。
-        self.stage = None  # 当前缓存会话所属阶段（`"scan"` 或 `"prepare"`）。
-        self.selection = None  # 进程内只选卡一次，降级后不再探测。
+        self.stage = None  # 当前缓存会话所属阶段（"scan" 或 "prepare"）。
+        self.selection = None  # 已生效的设备回执摘要；WebGPU 首次建会话成功后写入。
 
     def _fallback(self, stage, error):
         """保留完整堆栈供排查，避免把长篇驱动错误写进工具回执。"""
@@ -255,39 +336,43 @@ class VisionRuntime:
         self.send(event="log", text=f"WebGPU 不可用，已切换至 CPU（{reason}）")
 
     def _select(self):
-        """只在探测期间标记 WebGPU。取得租约后由 Node 跟踪，租约失败直接中止。"""
+        """探测候选设备并按需申请租约；WebGPU 返回待发布的 `(回执摘要, 启用日志)`，等首个会话创建成功后再发送。"""
         reason = "WebGPU 降级" if self.fallback else "手动指定"
-        if self.device == "auto":
+        candidate = None
+        if self.device != "cpu":
             self.send(event="probe_gpu", active=True)
             try:
-                self.gpu = _probe(self.host_dir, self.cache_dir)
+                candidate = _probe(self.host_dir, self.cache_dir, self.adapter_index)
             except Exception as error:  # noqa: BLE001 可选 EP 的异常没有公共基类。
+                if self.device != "auto":
+                    raise
                 self._fallback("probe", error)
-                return
+                return None
             finally:
                 self.send(event="probe_gpu", active=False)
             reason = (
                 "未检测到可用 GPU" if sys.platform == "darwin" else "未检测到独立显卡"
             )
-        if self.gpu:
+        if candidate is not None:
+            gpu, known = candidate
             # Node 逐条发命令，当前命令结束前，stdin 只可能收到这一次租约应答。
             self.send(event="acquire_gpu")
             line = sys.stdin.readline()
             if not line or not json.loads(line).get("lease_ack"):
                 raise EOFError("GPU lease channel closed")
-            meta = self.gpu[0].device.metadata
-            name = meta.get("Description") or self.gpu[0].device.vendor or "WebGPU"
-            self.selection = {"device": "webgpu", "adapter": name}
-            memory = _vram(meta, sys.platform)
-            suffix = f"，{memory / 1024**3:.1f} GB" if memory else ""
-            self.send(event="log", text=f"推理设备：WebGPU（{name}{suffix}）")
-        else:
-            self.selection = {"device": "cpu"}
-            if self.fallback:
-                self.selection["fallback"] = self.fallback
-            text = f"推理设备：CPU（{reason}，{self.workers}×{VISION_THREADS} 并发）"
-            _debug(text)
-            self.send(event="log", text=text)
+            adapter, detail = _describe_gpu(known, self.device, sys.platform)
+            self.gpu = gpu
+            return (
+                {"device": "webgpu", "adapter": adapter},
+                f"推理设备：{detail}",
+            )
+        self.selection = {"device": "cpu"}
+        if self.fallback:
+            self.selection["fallback"] = self.fallback
+        text = f"推理设备：CPU（{reason}，{self.workers}×{VISION_THREADS} 并发）"
+        _debug(text)
+        self.send(event="log", text=text)
+        return None
 
     def _cpu(self, kind, run, data):
         """线程池负责分派任务，同一线程逐次复用当前阶段的本模型会话。"""
@@ -299,6 +384,8 @@ class VisionRuntime:
     def _run(self, kind, run, data):
         """锁内完成阶段缓存切换与 GPU 推理，排队任务出锁后可并行重试 CPU。"""
         with self.lock:
+            if self.error is not None:
+                raise self.error
             stage = "scan" if kind == "layout" else "prepare"
             if self.stage and self.stage != stage:
                 # 扫描阶段仅保留 `layout`；准备与编辑阶段释放 `layout`，允许 `text_mask` 与 `inpaint` 同阶段共存不互踢。
@@ -306,18 +393,32 @@ class VisionRuntime:
                 self.cpu = threading.local()
                 _debug(f"released {self.stage} sessions")
             self.stage = stage
+            pending_gpu = None  # 仅首次选卡后暂存待发布的 `(回执摘要, 启用日志)`。
             if self.selection is None:
-                if self.gpu:  # 已选卡却未取得租约，宿主已中止本次命令。
-                    raise EOFError("GPU lease channel closed")
-                self._select()
+                try:
+                    pending_gpu = self._select()
+                except BaseException as error:
+                    self.error = error
+                    raise
             if self.gpu:
                 try:
                     if kind not in self.sessions:
                         self.sessions[kind] = _session(
                             self.models[kind], VISION_THREADS, self.gpu
                         )
+                    if pending_gpu is not None:
+                        # 首个 WebGPU 会话创建成功后再落盘回执与启用日志，避免越界选卡误打成功日志。
+                        selection, text = pending_gpu
+                        self.selection = selection
+                        _debug(text)
+                        self.send(event="log", text=text)
                     return run(self.sessions[kind], data)
-                except Exception as error:  # noqa: BLE001 仅捕获 GPU 会话与输出错误，CPU 重试原样抛出。
+                except BaseException as error:
+                    if self.device != "auto" or not isinstance(error, Exception):
+                        self.error = error
+                        self.sessions.clear()
+                        self.gpu = None
+                        raise
                     self._fallback(kind, error)
                 # 必须先离开 except，避免异常堆栈仍引用会话时提前归还租约。
                 self.sessions.clear()

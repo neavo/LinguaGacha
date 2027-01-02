@@ -11,6 +11,14 @@ import { MEDIA_MODELS, require_models } from "./models.mjs";
 import { speech_result } from "./speech.mjs";
 
 const SURROUND_CENTER = /\b[57]\.1\b/u; // 5.1、7.1 音轨只取中置声道，实测错误明显少于常规下混。
+const DEVICE_PATTERN = /^(?:auto|cpu|gpu:(?:0|[1-9]\d*))$/u; // 与 Python 侧一致的设备参数格式。
+
+/** 校验推理设备参数，只接受 `auto`、`cpu` 或 0 基非负整数 `gpu:<序号>`。 */
+export function validate_device(device) {
+  if (typeof device !== "string" || !DEVICE_PATTERN.test(device)) {
+    throw new Error("device 只接受 auto、cpu 或 gpu:<非负整数>");
+  }
+}
 
 // 两个技能从同一用户环境解析 Python。解释器布局变更时，须同步修改 `image/scripts/inference.mjs`。
 /** 使用显式准备的共享解释器，计算期间不安装或同步依赖。 */
@@ -31,7 +39,7 @@ export function python() {
  * 图片与媒体共用宿主 GPU 租约。只有进程退出或主动放弃 GPU 后才能归还租约。
  * 调整探测信号、降级条件或租约收尾时，须同步修改 `image/scripts/inference.mjs`。
  */
-const CLOSE_TIMEOUT_MS = 30_000;
+const CLOSE_TIMEOUT_MS = 30_000; // 关闭 Python 推理进程的等待超时。
 const MAX_SHORT_EXIT_CODE = 0xffff; // 短退出码保留十进制，便于与 Python 的退出码对照。
 
 let gpu_pending = Promise.resolve(); // 本技能的 GPU 作业共用队尾，覆盖原生资源收尾。
@@ -192,8 +200,9 @@ async function helper(command, args, runtime) {
   }
 }
 
-/** 自动选卡串行到进程退出。排队期间若前一项已降级，直接复用原因执行 CPU 作业。 */
+/** 自动选卡与手动指定显卡串行到进程退出；仅自动模式沿用原生崩溃降级原因并回退 CPU。 */
 function run_vision_operation(device, action) {
+  validate_device(device);
   const runtime = runtime_config(["detection", "recognition"], {
     device,
     workers: cpu_workers(),
@@ -202,6 +211,7 @@ function run_vision_operation(device, action) {
   });
   if (device === "cpu") return action(runtime);
   const result = gpu_pending.then(async () => {
+    if (device !== "auto") return action(runtime); // 手动选卡失败直接报错，不读也不写自动降级状态。
     if (!webgpu_fallback) {
       try {
         return await action(runtime);

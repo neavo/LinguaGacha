@@ -53,11 +53,13 @@ console.log({ missingPip, missingModels });
 - **补齐缺口**：有缺口时先告知用户待更新的共享依赖或模型（全套模型约 460 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await media.prepare_models()`），失败时如实报告原始错误；依赖变更从**下一次** `workspace_run` 生效（原始音视频随后执行 `media.inspect(来源)`）。
 - **自定义 FFmpeg**：默认使用随附的 `imageio-ffmpeg`；仅用户指定或排障时，可通过环境变量 `LG_FFMPEG` 覆盖可执行文件路径。
 
-设备选择与降级：
+设备策略与降级：
 
-- **默认策略**：对白识别与对齐固定使用 CPU，不占 `gpu` 租约；`prepare`、`scan`、`refine` 的画面检测默认省略 `device`，自动启用独显或 macOS GPU 及平台视频硬解，不可用时各自自动回退至 CPU（出现 `runtime.fallback` 时向用户说明原因并沿用结果）。
-- **GPU 租约**：画面检测内部按需申请 `gpu` 租约（不可重入，外层不得重复申请）；多工程排队期间可能暂时无输出，不要重跑。
-- **强制 CPU**：仅用户指定 CPU 或排查设备问题时传入 `device: 'cpu'`（同步跳过 WebGPU 与视频硬解）。
+- **分工与租约**：对白识别与对齐固定使用 CPU，不占 `gpu` 租约；画面检测内部按需申请 `gpu` 租约（不可重入，外层不得重复申请），多工程排队期间可能暂时无输出，不要重跑。
+- **画面检测 `device` 选项**：`media.prepare`、`media.scan`、`media.refine` 均在末尾选项对象支持 `device`；未指定时省略，仅在用户要求指定设备或排查异常时显式传入：
+  - `'auto'`（默认）：自动启用独显或 macOS GPU 及平台视频硬解，不可用时各自自动回退 CPU（出现 `runtime.fallback` 时向用户说明原因并沿用结果）。
+  - `'gpu:<序号>'`：按 `0` 起算指定物理显卡（不限独显），失败直接报错且不回退 CPU；视频硬解仍自动选择。
+  - `'cpu'`：强制纯 CPU，同步跳过 WebGPU 与视频硬解。
 
 ## 本地识别
 

@@ -3,7 +3,7 @@
 本指南仅供主代理在触发以下情形之一时按需读取，常规自动翻译流程不使用：
 
 1. QA `mergeQa` 返回非空 `repairsByAsset`；
-2. 识图连续续跑 2 次后仍存在失败页，或需强制 CPU 排查设备故障；
+2. 识图连续续跑 2 次后仍存在失败页，或需排查设备故障；
 3. 维护已有 `.image` 资产或迁移旧契约图片包；
 4. 用户明确指定页面或问题要求手工精修（多边形调掩码、补录漏检区域或逐区样式精修）。
 
@@ -13,7 +13,7 @@
 
 |动作|调用与约束|
 |---|---|
-|原区重擦|`image.editRegions(preparedDir, [{ pageId, regionId, erase }], outDir, archivePath)`；`erase` 仅切 `'auto'` / `'contour'`|
+|原区重擦|`image.editRegions(preparedDir, [{ pageId, regionId, erase }], outDir, archivePath, options?)`；`erase` 仅切 `'auto'` / `'contour'`|
 |调整样式|`image.setStyles(preparedDir, [{ pageId, regionId, ... }])`；字段省略保持原值，`null`（或 `angle: 0`）清除恢复自动（`textColor` 不可为 `null`）|
 
 `setStyles` 支持的区域样式字段（每次可合写多项）：
@@ -35,7 +35,7 @@
 
 ## 2. 排障与失败页兜底
 
-- **强制 CPU**：仅用户指定或排查设备异常时使用——`image.scan(sources, dir, 'cpu')`，`image.prepareAndPack` 与 `image.editRegions` 选项传 `{ device: 'cpu' }`。
+- **指定推理设备**：仅用户指定设备或排查异常时，向 `image.scan`、`image.prepareAndPack`、`image.editRegions` 的末尾选项对象传入 `{ device }`（如 `{ device: 'cpu' }` 或 `{ device: 'gpu:0' }`，取值规则见主技能「环境与模型」）。
 - **识图重试 2 次仍失败的个别页**：按 `collected.failedPages[]` 中的 `refFile` 与 `sheetFiles` 局部 `ws.emitImage` 看图补齐该页 `selected`/`translations`，或记录未决原因，不重跑成功页。
 
 ## 3. 准备可编辑目录与常规维护
@@ -67,7 +67,7 @@ if ((await stat(source)).isDirectory()) {
 仅在**用户明确指定页面或问题要求精修**，或维护已有 `.image` 资产时按需使用（不依赖 `scanDir`）：
 
 1. **输出刻度定位图**：调用 `image.inspectPage(preparedDirOrSource, { pageId, regionIds? }, previewPath)`（`previewPath` 须为新 PNG 路径），结合 `ws.emitImage(previewPath)` 核对整页 `0~1000` 归一化刻度网格、绿线（排版区）、洋红线（消字区）与返回的 `regions[].boxNorm`。
-2. **批量编辑并封包**：用 `0~1000` 归一化顶点（每个多边形至少 `3` 点）汇总同资产操作，调用 `image.editRegions(preparedDir, edits, outDir, archivePath)` 一次性编辑并封包：
+2. **批量编辑并封包**：用 `0~1000` 归一化顶点（每个多边形至少 `3` 点）汇总同资产操作，调用 `image.editRegions(preparedDir, edits, outDir, archivePath, options?)` 一次性编辑并封包：
 
 |操作|`edits` 元素|
 |---|---|

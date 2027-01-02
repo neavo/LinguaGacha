@@ -78,11 +78,6 @@ async function identify(file) {
   };
 }
 
-/** 先校验调用方选择的设备，再准备计算资源。 */
-function validate_device(device) {
-  if (device !== "auto" && device !== "cpu") throw new Error("device 只接受 auto、cpu");
-}
-
 /** 先原子落盘再同步内存清单，保证写入失败时不污染内存状态。 */
 async function commit_manifest(file, manifest, fields) {
   await save(file, { ...manifest, ...fields });
@@ -118,10 +113,10 @@ async function detect(source, directory, manifestFile, manifest, options) {
  * 以 1 fps 检测并识别画面文字，按位置和内容分段。
  * 区间写入 `media.json` 的 `text`，代表裁图写入 `text/<id>.jpg`。
  * 准备时自动执行。复核已导入的资产时工作目录没有裁图，调用它重新生成。
- * 检测自动选卡，文字识别固定使用 CPU。区间编号和框只在本次结果内有效。
+ * `device` 可选 `auto`（默认）、`gpu:<序号>` 或 `cpu`；文字识别固定使用 CPU。区间编号和框只在本次结果内有效。
  */
 export async function scan(directory, { device = "auto" } = {}) {
-  validate_device(device);
+  pipeline.validate_device(device);
   directory = path.resolve(directory);
   const manifestFile = path.join(directory, "media.json");
   const manifest = await read_work_manifest(manifestFile);
@@ -141,7 +136,7 @@ export async function scan(directory, { device = "auto" } = {}) {
  * 准备原文条目与证据，不请求付费模型。有音轨时只支持 `ASR_LANGUAGES` 中的语种，省略默认 `auto`。
  * 来源身份写入 `media.json` 的 `source`，之后按它找回原文件。
  * 依次执行对白识别与画面检测，各自完成后立即保存，中断后用相同参数续跑。
- * `device` 可选 `auto`（默认，独显/macOS 自动走 WebGPU 并支持降级）或 `cpu`。
+ * `device` 可选 `auto`（默认，独显/macOS 自动走 WebGPU 并支持降级）、`gpu:<序号>`（手动选卡，失败不降级）或 `cpu`。
  */
 export async function prepare(
   source,
@@ -152,7 +147,7 @@ export async function prepare(
   directory = path.resolve(directory);
   if (!Array.isArray(rerun) || rerun.some((step) => !["speech", "text"].includes(step)))
     throw new Error("rerun 只接受 speech、text");
-  validate_device(device);
+  pipeline.validate_device(device);
   const info = await inspect(source);
   if (!Number.isInteger(track) || track < 0 || (info.audio.length && track >= info.audio.length))
     throw new Error("音轨不存在");
@@ -250,9 +245,10 @@ export async function sheets(directory, { ids } = {}) {
 /**
  * 在原文件上以 4 fps 校准带 `box` 的 `screen` 行的同内容边界，直接写回 `items.json`。
  * 边界不在原时间前后 1 秒内时保持原值，这些行在 `unresolved` 中返回。
+ * `device` 可选 `auto`（默认）、`gpu:<序号>` 或 `cpu`。
  */
 export async function refine(directory, rows, { device = "auto" } = {}) {
-  validate_device(device);
+  pipeline.validate_device(device);
   directory = path.resolve(directory);
   const manifest = await read_work_manifest(path.join(directory, "media.json"));
   if (manifest.video === null) throw new Error("纯音频素材没有画面");

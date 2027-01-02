@@ -11,11 +11,19 @@ import {
   read_image_book,
   select_image_regions,
 } from "@lg/image";
-import { pixels, run_with_webgpu_fallback } from "./inference.mjs";
+import { pixels, run_with_webgpu_fallback, validate_device } from "./inference.mjs";
 
 /** 识图和 QA 按行读取 JSON 对象，不接受数组或空值。 */
 export const is_record = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** 校验末尾选项对象并提取推理设备，拦截误传旧式位置字符串（如 `'cpu'`）。 */
+function read_device_option(options) {
+  if (!is_record(options)) throw new Error("Expected options object");
+  const { device = "auto" } = options;
+  validate_device(device);
+  return device;
+}
 
 /** 路径、批次名和正文都须包含非空白字符。 */
 export const is_non_empty_string = (value) => typeof value === "string" && value.trim() !== "";
@@ -73,8 +81,9 @@ function build_image_directory(output, build) {
   });
 }
 
-/** 整册共享识别会话。选字前只生成原稿与候选区域。 */
-export async function scan(sources, directory, device = "auto") {
+/** 整册共享识别会话。选字前只生成原稿与候选区域；`options` 支持 `{ device }`。 */
+export async function scan(sources, directory, options = {}) {
+  const device = read_device_option(options);
   if (sources.length === 0) throw new Error("At least one source image is required");
   return build_image_directory(directory, async (stage) => {
     await mkdir(path.join(stage, "originals"), { recursive: true });
@@ -123,11 +132,11 @@ export async function inspect_page(directory, target, output) {
   });
 }
 
-/** 在既有准备目录上批量执行多边形掩码编辑、按需补消字与漏检区域新建，原子发布新准备目录。 */
+/** 在既有准备目录上批量执行多边形掩码编辑、按需补消字与漏检区域新建，原子发布新准备目录；`options` 支持 `{ device }`。 */
 export async function edit_regions(directory, edits, output, options = {}) {
+  const device = read_device_option(options);
   if (!Array.isArray(edits) || edits.length === 0)
     throw new Error("Expected a non-empty list of region edits");
-  const { device = "auto" } = options;
   const previousRoot = path.resolve(directory);
   const previousPackage = path.join(previousRoot, "package");
   read_image_package_manifest(previousPackage); // 提前拦截非法源目录。
@@ -147,9 +156,10 @@ export async function edit_regions(directory, edits, output, options = {}) {
   });
 }
 
-/** 从扫描结果准备全册消字与排版材料并原子发布。 */
+/** 从扫描结果准备全册消字与排版材料并原子发布；`options` 支持 `{ device, readingDirection, spreadPageIds }`。 */
 export async function prepare_book(directory, selected, output, options = {}) {
-  const { device = "auto", readingDirection, spreadPageIds } = options;
+  const device = read_device_option(options);
+  const { readingDirection, spreadPageIds } = options;
   const root = path.resolve(directory);
 
   return build_image_directory(output, async (stage) => {

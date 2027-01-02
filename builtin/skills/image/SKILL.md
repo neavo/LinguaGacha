@@ -50,7 +50,10 @@ console.log({ missingPip: uv.missing(image.PIP_DEPENDENCIES), missingModels: ima
 ```
 
 - **补齐缺口**：先告知用户待更新的共享依赖与模型（全套约 170 MB，跨工程复用），再在独立调用中只补缺项（`await uv.run(['add', ...missingPip])`、`await image.prepare_models()`），从**下一次** `workspace_run` 生效。
-- **设备策略**：默认自动选 GPU/CPU（故障自动降级 CPU 并按 `runtime.fallback` 向用户说明）；仅在用户指定 CPU 或排查设备异常时按 [维护、排障与精修指南](references/maintenance.md) 传参。
+- **设备策略**：仅 `image.scan`、`image.prepareAndPack`、`image.editRegions` 支持在末尾选项对象传入 `{ device }`；未指定时省略，仅在用户要求指定设备或排查异常时显式传入：
+  - `'auto'`（默认）：自动启用独显或 macOS GPU，不可用时自动回退 CPU（出现 `runtime.fallback` 时向用户说明原因）。
+  - `'gpu:<序号>'`：按 `0` 起算指定物理显卡（不限独显），失败直接报错且不回退 CPU。
+  - `'cpu'`：强制纯 CPU。
 
 ## 1. 扫描与请求打包
 
@@ -87,7 +90,7 @@ console.log({ totalPages: session.totalPages, skipped: session.skippedEmptyPages
 ## 3. 统一译名、消字封包与回填
 
 1. **跨页一致性与术语准备**（多页时）：纯文本一次性扫查 `collected.batches[].translations` 中专名、称谓与标点（如 `—` vs `～`）分裂项，就地统一 `dst` 并沉淀术语表候选，保存最终 `collected` 至 `work/image/recognize-merged.json`（不回看原图）；回填完成后直接提交术语表。
-2. **消字与封包**：读取 `import-plan.json` 与 `recognize-merged.json`，按 `collected.batches[i].selected`（零候选页传 `[]`）调 `image.prepareAndPack(scan.directory, selected, outDir, archivePath, options)`（`options` 可选 `{ readingDirection, spreadPageIds }`；`spreads` 按 `scan.pages` 映射为 `spreadPageIds`，未命中报错），保留返回的 `directory`（`preparedDir`）至交付完成。
+2. **消字与封包**：读取 `import-plan.json` 与 `recognize-merged.json`，按 `collected.batches[i].selected`（零候选页传 `[]`）调 `image.prepareAndPack(scan.directory, selected, outDir, archivePath, options)`（`options` 可选 `{ readingDirection, spreadPageIds, device }`；`spreads` 按 `scan.pages` 映射为 `spreadPageIds`，未命中报错），保留返回的 `directory`（`preparedDir`）至交付完成。
 3. **提交资产**：核对 `packed.pages` 与来源页数一致后，按 `project-operation` 单独提交 `files.creates`（更新走 `files.replaces`）。
 4. **回填工程条目**：资产提交生效后重读 `items` 与 `recognize-merged.json`，调 `image.buildImportUpdates(packedBatches, collected, items)`（`packedBatches` 项含 `{ name, asset_path, directory }`），核对 `stats.unmatched === 0 && stats.mismatched === 0` 后提交 `items.updates`（`bubble` 写 `dst` 置 `PROCESSED`，`block` 写预译 `dst` 显式保持 `EXCLUDED`，已继承非空译文保留原译文与原状态）。
 
