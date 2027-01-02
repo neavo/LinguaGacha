@@ -5,6 +5,8 @@
  * （如 Kirikiri、RealLive、YU-RIS、LiveMaker）中因高 Ascent 触发的「剃头 / 剃脚」及同名系统字体冲突。
  */
 
+import { readFileSync } from "node:fs";
+
 const TTF = Object.freeze({
   sfntTrueType: 0x00010000, // TrueType SFNT 魔数
   sfntTrue: 0x74727565, // Apple 'true' 魔数
@@ -20,13 +22,14 @@ const TTF = Object.freeze({
   nameIds: new Set([1, 2, 4, 6, 16]), // 仅解码核心名称记录
 });
 
-/** 将 Buffer 或 Uint8Array 归一化为 Buffer，拦截非法输入类型。 */
+/** 将文件路径、Buffer 或 Uint8Array 归一化为 Buffer，拦截非法输入类型。 */
 function toBuffer(input, label) {
+  if (typeof input === "string") return readFileSync(input);
   if (Buffer.isBuffer(input)) return input;
   if (input instanceof Uint8Array) {
     return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   }
-  throw new TypeError(`${label} 必须为 Buffer 或 Uint8Array`);
+  throw new TypeError(`${label} 必须为文件路径、Buffer 或 Uint8Array`);
 }
 
 /** 按 ASCII / UTF-16 码元升序比较表标签（SFNT 表目录要求严格按标签字节升序排列）。 */

@@ -32,7 +32,7 @@
 |模块|核心导出|适用引擎与职责|
 |---|---|---|
 |[scripts/encoding.mjs](../scripts/encoding.mjs)|`isSjisLeadByte`、`decodeCp932`、`encodeCp932`、`decodeGbk`、`encodeGbk`、`createSjisTunnel`|严格 `CP932`/`GBK` 编解码（遇表外字立即抛错）；通用 SJIS 隧道（原生 CP932 直出、`0xF0..0xF7` 优先静态槽、`0xF8..0xF9` 预留动态槽、避 `0x5C`/`0x7F`，导出标准 C 表头供 `lg_proxy_core.h` 消费）|
-|[scripts/font.mjs](../scripts/font.mjs)|`readTtfMetrics`、`calibrateTtfFont`、`verifyCalibratedTtf`|从只读 `LGBaseFont` 现场生成独立族名与垂直度量校准副本，并独立校验全表/整文件校验和、三组度量、`stripColr` 与 `cmap` 0 缺字|
+|[scripts/font.mjs](../scripts/font.mjs)|`readTtfMetrics`、`calibrateTtfFont`、`verifyCalibratedTtf`|接受文件路径或 `Buffer` 输入，从只读 `LGBaseFont` 现场生成独立族名与垂直度量校准副本，并独立校验全表/整文件校验和、三组度量、`stripColr` 与 `cmap` 0 缺字|
 |[scripts/proxy-dll.mjs](../scripts/proxy-dll.mjs)|`parsePeExports`、`buildProxyScaffold`、`ZIG_CC_X86_BASE_ARGS`|确定性解析本机 32 位 `SysWOW64\winmm.dll`（193 导出含 `#2 NONAME`）或 `version.dll`（17 导出）；`parsePeExports` 返回 `{ dllName, baseOrdinal, entries }`，`buildProxyScaffold` 返回 `{ def, forwarderC, coreH, exportCount }`（含全量转发 `.def`、跳板 `.c` 与 `lg_proxy_core.h`）|
 
 # 四、32 位代理 DLL 标准构建与交付规范
