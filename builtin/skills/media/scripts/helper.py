@@ -21,7 +21,6 @@ import numpy as np
 
 # 隔离模式不含脚本目录，所有 Python 辅助模块随技能自包含分发。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import ocr
 
 IN_FLIGHT = 2  # 视觉推理分支的最少在途批数，解码、检测与后处理充分重叠；高并发 CPU 时随 worker 数放宽。
 
@@ -42,8 +41,7 @@ DET_BATCH = 4  # 连续画面检测的合批大小，兼顾 GPU 吞吐与显存�
 DET_QUEUE_MAX = 2  # 后台解码预读队列容量，限制在途原始帧内存。
 REC_BATCH = 8  # 单桶文字行识别合批上限。
 REC_WIDTH_STEP = 64  # 识别宽度向上对齐步长，收敛输入形状。
-REC_MAX_BUCKET = 1024  # 超过该宽度的超长行按原宽单发，不截断。
-REC_STRIDE = 8  # PP-OCRv6-Manga 识别主干的宽度下采样步长。
+REC_MAX_BUCKET = 512  # 对齐 LGOCR-20270102 最大训练宽桶；超长行按步长对齐单发，不截断。
 PIXEL_GATE_SIZE = (64, 24)  # 像素相似快路径的灰度缩略图尺寸。
 PIXEL_GATE_MAD = 6.0  # 像素快路径平均绝对误差上限。
 PIXEL_GATE_NCC = 0.96  # 像素快路径归一化相关系数下限。
@@ -55,8 +53,6 @@ LINE_GAP = (
     0.6  # 行间距小于较矮一行高度的该倍数时视为同一块（经验值），两行硬字幕合成一块。
 )
 TRACK_IOU = 0.5  # 位置只用于唯一匹配候选，内容由像素快路径与按需 OCR 另行判断。
-REC_VERTICAL_RATIO = 1.5  # 高竖框旋转后再交给共享 Manga 识别前处理。
-TEXT_DIFFERENCE = 0.25  # 字符编号的编辑距离比例，空识别不能作为内容相同的证据。
 CROP_MARGIN = 0.3  # 裁图四周留出块高的该倍数。
 JPEG_QUALITY = 90  # 裁图缓存质量，供图集拼装与局部复核读取。
 SHEET_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
@@ -81,7 +77,7 @@ REFINE_DECODE_GAP = 2  # 顺序读过短空档，摊薄 FFmpeg 启动与寻帧�
 
 def initialize(command):
     """按命令导入依赖。各用途只准备自己的 Python 包，纯音频识别不能因缺少图像依赖而失败。"""
-    global cv2, pyclipper, fsmn_vad
+    global cv2, pyclipper, fsmn_vad, ocr
     if command == "speech":
         import fsmn_vad
     elif command == "align":
@@ -92,6 +88,7 @@ def initialize(command):
         # 预处理在独立线程执行，限制 OpenCV 线程数避免与同进程 ORT 推理超订。
         cv2.setNumThreads(2)
         if command in ("scan", "refine"):
+            import ocr
             import pyclipper
 
 
@@ -571,64 +568,49 @@ class DetectedBlock(NamedTuple):
 
 def detect_blocks(prob_map, frame):
     """由单帧概率图解析几何分组，让区域筛选与 OCR 是否成功无关。"""
-    found = ocr.media_detection_boxes(prob_map, frame.shape[0], frame.shape[1])
+    found = ocr.detection_boxes(prob_map, frame.shape[0], frame.shape[1])
     return group_lines(found)
 
 
 def read_member_lines(runtime, items):
-    """按 64px 固定桶宽合批识别多组 `(图像, 成员行四边形)`，返回各组按行对齐的字符编号元组。"""
+    """按 64px 桶宽分组、按步长对齐合批识别多组 `(图像, 成员行四边形)`，返回按行对齐的前景特征元组。"""
     grouped = [
-        [() for _ in members] for _, members in items
-    ]  # 退化框原位保留空识别，维持与成员行一一对应。
-    flat_imgs, mapping = [], []
+        [ocr.EMPTY_FEATURES for _ in members] for _, members in items
+    ]  # 退化框原位保留空前景特征，维持与成员行一一对应。
+    # 宽度相近的行按 64px 向上分桶合批；超过最大宽桶的超长行单发，不截断文字。
+    groups, buckets = [], {}
     for index, (image, members) in enumerate(items):
         for line_index, points in enumerate(members):
-            tensor = ocr.recognition_input(
-                image, points, vertical_ratio=REC_VERTICAL_RATIO
-            )
-            if tensor is None:
+            img = ocr.recognition_input(image, points)
+            if img is None:
                 continue
-            flat_imgs.append(tensor[0])  # (3, 48, W)
-            mapping.append((index, line_index))
-    if not flat_imgs:
-        return [tuple(lines) for lines in grouped]
-
-    # 宽度相近的行按 64px 向上分桶合批；超长行直接按原宽单发，不截断文字。
-    groups, buckets = [], {}
-    for pos, img in enumerate(flat_imgs):
-        w = img.shape[2]
-        if w > REC_MAX_BUCKET:
-            groups.append((w, [(pos, img, w)]))
-        else:
-            bw = max(REC_WIDTH_STEP, math.ceil(w / REC_WIDTH_STEP) * REC_WIDTH_STEP)
-            buckets.setdefault(bw, []).append((pos, img, w))
-    for bw, group in buckets.items():
+            w = img.shape[2]
+            if w > REC_MAX_BUCKET:
+                groups.append([(index, line_index, img)])
+            else:
+                bw = math.ceil(w / REC_WIDTH_STEP) * REC_WIDTH_STEP
+                buckets.setdefault(bw, []).append((index, line_index, img))
+    for group in buckets.values():
         for i in range(0, len(group), REC_BATCH):
-            groups.append((bw, group[i : i + REC_BATCH]))
+            groups.append(group[i : i + REC_BATCH])
 
-    height = flat_imgs[0].shape[1]
     pending = []
-    for bw, sub in groups:
-        if len(sub) == 1:
-            # 单行无需向右补零，直接按原宽推理，避免无谓填充与截断。
-            pending.append((sub, runtime.submit_recognition(sub[0][1][None])))
-            continue
-        batch_arr = np.zeros((len(sub), 3, height, bw), np.float32)
-        valid_steps = []
-        for b, (_, img, w) in enumerate(sub):
-            batch_arr[b, :, :, :w] = img
-            valid_steps.append(max(1, math.ceil(w / REC_STRIDE)))
+    for sub in groups:
+        # 无论单行、超长行还是多行合批，统一按组内最大宽度向上对齐 `RECOGNITION_STRIDE`。
+        valid_steps = [
+            math.ceil(img.shape[2] / ocr.RECOGNITION_STRIDE) for _, _, img in sub
+        ]
+        pad_w = max(valid_steps) * ocr.RECOGNITION_STRIDE
+        batch_arr = np.zeros((len(sub), 3, ocr.RECOGNITION_HEIGHT, pad_w), np.float32)
+        for b, (_, _, img) in enumerate(sub):
+            batch_arr[b, :, :, : img.shape[2]] = img
         pending.append(
             (sub, runtime.submit_recognition(batch_arr, valid_steps=valid_steps))
         )
 
-    flat_tokens = [None] * len(flat_imgs)
     for sub, future in pending:
-        for (pos, _, _), tokens in zip(sub, future.result(), strict=True):
-            flat_tokens[pos] = tuple(tokens)
-
-    for (index, line_index), tokens in zip(mapping, flat_tokens):
-        grouped[index][line_index] = tokens
+        for (index, line_index, _), features in zip(sub, future.result(), strict=True):
+            grouped[index][line_index] = features
     return [tuple(lines) for lines in grouped]
 
 
@@ -672,30 +654,10 @@ def group_lines(boxes):
     ]
 
 
-def similar_line(a, b):
-    """保留所有字符参与容错比较。空识别总是未知。"""
-    if not a or not b:
-        return False
-    limit = math.floor(max(len(a), len(b)) * TEXT_DIFFERENCE)
-    if abs(len(a) - len(b)) > limit:
-        return False
-    previous = list(range(len(b) + 1))
-    for i, token in enumerate(a, 1):
-        current = [i]
-        for j, other in enumerate(b, 1):
-            current.append(
-                min(
-                    current[-1] + 1, previous[j] + 1, previous[j - 1] + (token != other)
-                )
-            )
-        previous = current
-    return previous[-1] <= limit
-
-
 def same_content(a, b):
-    """布局变化或任何成员行未知时拆开，避免整块合并吞掉局部变化。"""
+    """布局变化或任何成员行无有效前景时拆开，避免整块合并吞掉局部变化。"""
     return (
-        bool(a) and len(a) == len(b) and all(similar_line(x, y) for x, y in zip(a, b))
+        bool(a) and len(a) == len(b) and all(ocr.same_line(x, y) for x, y in zip(a, b))
     )
 
 
@@ -916,7 +878,7 @@ def scan(runtime, ffmpeg, source, width, height, out):
                     if stop_decode.is_set():
                         return
                     batch_meta.append((second, frame))
-                    batch_inputs.append(ocr.media_detection_input(frame)[0])
+                    batch_inputs.append(ocr.detection_input(frame)[0])
                     if len(batch_meta) == DET_BATCH:
                         if not put_item(
                             ("batch", (batch_meta, np.stack(batch_inputs)))
@@ -1057,7 +1019,7 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
     ]
     observations = [
         {} for _ in rows
-    ]  # False 表示无候选，None 表示未知，tuple 保存有效 OCR。
+    ]  # False 表示无候选，None 表示未知，tuple 保存有效前景特征。
     remaining = [
         len({ref, *edges["start"], *edges["end"]})
         for ref, edges in zip(references, windows)
@@ -1069,7 +1031,7 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
         """两个边界使用同一内容参照，窗口取完后释放该行的观察结果。"""
         values = observations[index]
         reference = values.get(references[index])
-        if reference:
+        if isinstance(reference, tuple):
             for key, times in windows[index].items():
                 if not times:
                     continue
@@ -1125,7 +1087,7 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
                     value = False
                 elif len(choices) == 1:
                     lines = recognized[choices[0]]
-                    if lines and all(lines):
+                    if lines and all(len(line) > 0 for line in lines):
                         value = lines
                 observations[index][at] = value
                 remaining[index] -= 1
@@ -1144,7 +1106,7 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
                 (
                     at,
                     frame,
-                    runtime.submit_detection(ocr.media_detection_input(frame)),
+                    runtime.submit_detection(ocr.detection_input(frame)),
                 )
             )
         settle(0)

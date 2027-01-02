@@ -22,6 +22,7 @@ VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU �
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
 DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 时，以 1 GiB 专用显存为界。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
+PROBABILITY_EPS = 1e-5  # 容忍 SIMD 与 GPU 超越函数近似的少量 ULP 漂移。
 
 
 def _debug(message):
@@ -296,8 +297,11 @@ def _check(array, shape, *, probability=False):
     if array.shape != shape or array.dtype != np.float32:
         raise ValueError(f"Expected float32 {shape}, got {array.dtype} {array.shape}")
     if probability:
-        if not (array.min() >= 0 and array.max() <= 1):  # NaN 也不能通过比较。
-            raise ValueError("Invalid probability map")
+        low, high = float(array.min()), float(array.max())
+        if not (
+            low >= -PROBABILITY_EPS and high <= 1.0 + PROBABILITY_EPS
+        ):  # NaN 也不能通过比较。
+            raise ValueError(f"Invalid probability map: [{low}, {high}]")
     elif not np.isfinite(array).all():
         raise ValueError("Non-finite model output")
 

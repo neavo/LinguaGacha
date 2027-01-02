@@ -13,7 +13,6 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +22,7 @@ VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU �
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
 DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 时，以 1 GiB 专用显存为界。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
+PROBABILITY_EPS = 1e-5  # 容忍 SIMD 与 GPU 超越函数近似的少量 ULP 漂移。
 
 
 def _debug(message):
@@ -297,8 +297,11 @@ def _check(array, shape, *, probability=False):
     if array.shape != shape or array.dtype != np.float32:
         raise ValueError(f"Expected float32 {shape}, got {array.dtype} {array.shape}")
     if probability:
-        if not (array.min() >= 0 and array.max() <= 1):  # NaN 也不能通过比较。
-            raise ValueError("Invalid probability map")
+        low, high = float(array.min()), float(array.max())
+        if not (
+            low >= -PROBABILITY_EPS and high <= 1.0 + PROBABILITY_EPS
+        ):  # NaN 也不能通过比较。
+            raise ValueError(f"Invalid probability map: [{low}, {high}]")
     elif not np.isfinite(array).all():
         raise ValueError("Non-finite model output")
 
@@ -311,19 +314,18 @@ def _detect(session, data):
     return output
 
 
-def _recognize(session, data, valid_steps=None):
-    """按有效宽度截断右侧补零。CTC 先合并连续编号再去 blank，保留被 blank 隔开的同字。"""
-    logits = session.run(None, {session.get_inputs()[0].name: data})[0]
-    _, length, classes = logits.shape
-    if length < 1 or classes < 2:
-        raise ValueError(f"Invalid recognition output: {logits.shape}")
-    _check(logits, (len(data), length, classes))
-    tokens = []
-    for i, row in enumerate(logits.argmax(axis=-1)):
-        if valid_steps is not None:
-            row = row[: valid_steps[i]]
-        tokens.append([token for token, _ in groupby(row.tolist()) if token])
-    return tokens
+def _recognize(session, data, valid_steps):
+    """只读取 `feat` 与 `fg`（跳过 logits 分配），并按有效步数与前景门控裁剪特征序列。"""
+    import ocr
+
+    steps = data.shape[3] // ocr.RECOGNITION_STRIDE
+    feat, fg = session.run(["feat", "fg"], {session.get_inputs()[0].name: data})
+    _check(feat, (len(data), steps, ocr.RECOGNITION_DIFF_DIM))
+    _check(fg, (len(data), steps), probability=True)
+    return [
+        ocr.trim_foreground(feat[i, :step], fg[i, :step])
+        for i, step in enumerate(valid_steps)
+    ]
 
 
 class VisionRuntime:
@@ -459,18 +461,28 @@ class VisionRuntime:
             raise ValueError(f"Unexpected detection input: {data.shape}")
         return self.primary.submit(self._run, "detection", _detect, data)
 
-    def submit_recognition(self, data, *, valid_steps=None):
-        """按桶宽合批，识别线程只返回用于跟踪的字符编号。"""
+    def submit_recognition(self, data, *, valid_steps):
+        """按步长对齐合批提交识别，单 CPU 线程返回逐行前景裁剪后的字形特征矩阵。"""
+        import ocr
+
         if (
             data.ndim != 4
-            or data.shape[1:3] != (3, RECOGNITION_HEIGHT)
+            or data.dtype != np.float32
+            or data.shape[1:3] != (3, ocr.RECOGNITION_HEIGHT)
             or not data.size
+            or data.shape[3] < ocr.RECOGNITION_MIN_WIDTH
+            or data.shape[3] % ocr.RECOGNITION_STRIDE != 0
         ):
-            raise ValueError(f"Unexpected recognition input: {data.shape}")
-        if valid_steps is not None and (
-            len(valid_steps) != len(data) or min(valid_steps) < 1
+            raise ValueError(f"Unexpected recognition input: {data.dtype} {data.shape}")
+        max_steps = data.shape[3] // ocr.RECOGNITION_STRIDE
+        if (
+            len(valid_steps) != len(data)
+            or min(valid_steps) < 1
+            or max(valid_steps) > max_steps
         ):
-            raise ValueError(f"Unexpected recognition valid_steps: {valid_steps}")
+            raise ValueError(
+                f"Unexpected recognition valid_steps: {valid_steps} (max={max_steps})"
+            )
         return self.light.submit(
             self._cpu,
             "recognition",
@@ -479,7 +491,6 @@ class VisionRuntime:
         )
 
 
-RECOGNITION_HEIGHT = 48
 VAD_STATE_SHAPE = (1, 128, 19, 1)  # 每层 FSMN 跨音频块的循环缓存。
 VAD_CACHES = 4
 

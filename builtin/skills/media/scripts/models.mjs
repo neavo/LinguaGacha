@@ -79,12 +79,6 @@ async function read_remote_sha256(model) {
   }
 }
 
-// 媒体技能视频硬字幕使用独立的 Manga OCR 检测与识别权重。
-const MANGA_URLS = [
-  "https://modelscope.cn/models/neavo7/PP-OCRv6-Manga/resolve/master",
-  "https://huggingface.co/neavo/PP-OCRv6-Manga/resolve/main",
-];
-
 const COHERE_REPO = "Cohere-Transcribe-2.0-Nano-ONNX"; // 远端模型仓库名。
 const COHERE_DIR = "cohere_transcribe_2_0_nano_onnx"; // 本地共享模型目录名。
 const COHERE_URLS = [
@@ -95,12 +89,19 @@ const FSMN_URLS = [
   "https://modelscope.cn/models/neavo7/FSMN-VAD-ONNX/resolve/master",
   "https://huggingface.co/neavo/FSMN-VAD-ONNX/resolve/main",
 ]; // VAD 权重主备镜像根地址。
+const LGOCR_REPO = "LGOCR-20270102"; // 远端 OCR 模型仓库名。
+const LGOCR_DIR = "lg_ocr_20270102"; // 本地共享 OCR 模型目录名。
+const LGOCR_URLS = [
+  `https://modelscope.cn/models/neavo7/${LGOCR_REPO}/resolve/master`,
+  `https://huggingface.co/neavo/${LGOCR_REPO}/resolve/main`,
+]; // 视频画面文字检测与识别权重主备镜像根地址。
 const mirrors = (bases, file) => bases.map((base) => `${base}/${file}`); // 将仓库相对路径拼为完整主备镜像地址列表。
 
 /**
  * 模型清单。已有文件保持不变，缺失时从远端主分支取得当前权重。
  * Cohere Transcribe 2.0 Nano 来自 Cohere / Cohere Labs，模型许可为 Apache-2.0。
  * FSMN-Monophone VAD 来自 Alibaba / FunASR，模型许可为 Apache-2.0。
+ * PP-OCRv6_small_det 来自 PaddlePaddle，LGOCR-20270102 基于 PP-OCRv6 架构训练，模型许可均为 Apache-2.0。
  */
 export const MEDIA_MODELS = Object.freeze({
   vad: {
@@ -133,12 +134,12 @@ export const MEDIA_MODELS = Object.freeze({
     urls: mirrors(COHERE_URLS, "alignment_tokenizer/tokenizer.json"),
   },
   detection: {
-    file: "pp_ocrv6_manga/det/manga_det.onnx",
-    urls: mirrors(MANGA_URLS, "det/manga_det.onnx"),
+    file: `${LGOCR_DIR}/pp_ocrv6_small_det.onnx`,
+    urls: mirrors(LGOCR_URLS, "det/pp_ocrv6_small_det.onnx"),
   },
   recognition: {
-    file: "pp_ocrv6_manga/rec/manga_rec.onnx",
-    urls: mirrors(MANGA_URLS, "rec/manga_rec.onnx"),
+    file: `${LGOCR_DIR}/model_int8.onnx`,
+    urls: mirrors(LGOCR_URLS, "onnx/model_int8.onnx"),
   },
 });
 
